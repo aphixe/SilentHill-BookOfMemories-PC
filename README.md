@@ -23,7 +23,6 @@ Known problems:
 
 - Very bright surfaces, like faces under strong light, can show small teal flecks.
 - Small dark patches may appear in some blood decals and shadows.
-- Text entry through the Vita's on-screen keyboard is not implemented.
 - Multiplayer is not implemented.
 - Long play sessions have had little testing.
 
@@ -101,7 +100,7 @@ and settings are kept.
 | D-pad | T V Q X (up, down, left, right) |
 | Touch screen | Hold Left Alt and use the mouse |
 
-In menus, the arrow keys move, Enter is Cross and Esc is Start.
+In menus, the arrow keys move, Enter is Cross and Esc is Start. When the game asks for a character name, type it in the text dialog and press Enter or click OK.
 
 | Key | Action |
 |---|---|

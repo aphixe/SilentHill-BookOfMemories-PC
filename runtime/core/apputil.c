@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include "guestwatch.h"
 #include "hle.h"
+#include "imedlg.h"
 #include "net.h"
 #include "overlay.h"   /* (overlay_toast_titled: the network check's notice) */
 #include "platform.h"
@@ -407,6 +408,88 @@ void savedlg_answer(int seq, int choice) {
 	pthread_mutex_unlock(&sd_mu);
 }
 
+/* ---- the text-input dialog (sceImeDialog): the system's on-screen keyboard and text field. SceImeDialogParam: type
+ * +0x14 (0 default, 1 basic latin, 2 number, 3 extended number, 4 URL, 5 mail), option +0x18 (1 multiline), dialogMode
+ * +0x20, textBoxMode +0x24 (1 password), title +0x28, maxTextLength +0x2c, initialText +0x30, inputTextBuffer +0x34
+ * (UTF-16, maxTextLength + 1 units), enterLabel +0x84 (0 OK, 1 Send, 2 Search, 3 Go). The game polls until it finishes. On OK the text goes to inputTextBuffer, terminated, and GetResult reads result 0, button ENTER (2); Cancel
+ * (Circle, Esc) is USER_CANCELED (1) with button CLOSE (1) and leaves the buffer alone. The overlay draws it
+ * (build_ime_dialog); with nobody to answer (sd_auto) it answers OK after a few GetStatus polls with the initial text,
+ * or RECOMP_IME_TEXT's. */
+static pthread_mutex_t ime_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+	int open, status, result, button, seq, polls;
+	int type, multiline, password, label;
+	unsigned maxlen; uint32_t out;   /* the game's buffer (guest address) */
+	char title[520], text[IME_MAX_TEXT * 4 + 4];
+} ime;
+static void ime_finish(int result, int button, const char *how) {   /* (locked) */
+	ime.result = result; ime.button = button; ime.status = ST_FINISHED;
+	fprintf(stderr, "    ime dialog: %s\n", how);
+}
+static void h_ime_init(Cpu *c) {
+	if (!A0) { RET(0x80020402u); return; }
+	const uint32_t prm = A0, title = RD32(prm + 0x28), init = RD32(prm + 0x30), out = RD32(prm + 0x34);
+	const unsigned maxlen = RD32(prm + 0x2c);
+	if (!out || !maxlen || maxlen > IME_MAX_TEXT) { RET(0x80102001u); return; }   /* SCE_IME_DIALOG_ERROR_PARAM */
+	pthread_mutex_lock(&ime_mu);
+	if (ime.open) { pthread_mutex_unlock(&ime_mu); RET(0x80020401u); return; }   /* BUSY */
+	ime.open = 1; ime.status = ST_RUNNING; ime.result = 0; ime.button = 0; ime.polls = 0; ime.seq++;
+	ime.type = (int)RD32(prm + 0x14); ime.multiline = RD32(prm + 0x18) & 1; ime.password = RD32(prm + 0x24) == 1;
+	ime.label = G(prm)[0x84] <= 3 ? G(prm)[0x84] : 0; ime.maxlen = maxlen; ime.out = out;
+	ime.title[0] = 0; if (title) cdlg_utf16_to_utf8(G(title), IME_MAX_TEXT, ime.title, sizeof ime.title);
+	ime.text[0] = 0; if (init) cdlg_utf16_to_utf8(G(init), maxlen, ime.text, sizeof ime.text);   /* (cut to the limit: the field starts valid) */
+	fprintf(stderr, "    ime dialog: opened, limit %u UTF-16 units, type %d\n", maxlen, ime.type);
+	pthread_mutex_unlock(&ime_mu);
+	RET(0);
+}
+static void ime_ok(const char *text) {   /* (locked) the game's buffer gets the text, cut to maxTextLength */
+	cdlg_utf8_to_utf16(text, G(ime.out), ime.maxlen);
+	ime_finish(0, 2, "accepted");
+}
+static void h_ime_status(Cpu *c) {
+	pthread_mutex_lock(&ime_mu);
+	if (ime.open && ime.status == ST_RUNNING && ++ime.polls >= 3 && sd_auto()) { const char *e = getenv("RECOMP_IME_TEXT"); ime_ok(e ? e : ime.text); }
+	const int s = ime.open ? ime.status : ST_NONE;
+	pthread_mutex_unlock(&ime_mu);
+	RET(s);
+}
+static void h_ime_result(Cpu *c) {   /* (SceImeDialogResult *): result +0, button +4 */
+	if (!A0) { RET(0x80020402u); return; }
+	pthread_mutex_lock(&ime_mu);
+	const int open = ime.open, done = open && ime.status == ST_FINISHED;
+	if (done) { WR32(A0, ime.result); WR32(A0 + 4, ime.button); }
+	pthread_mutex_unlock(&ime_mu);
+	RET(done ? 0 : open ? 0x80020410u : 0x80020404u);
+}
+static void h_ime_term(Cpu *c) { pthread_mutex_lock(&ime_mu); ime.open = 0; ime.status = ST_NONE; pthread_mutex_unlock(&ime_mu); RET(0); }
+static void h_ime_abort(Cpu *c) {
+	pthread_mutex_lock(&ime_mu);
+	const int ok = ime.open && ime.status == ST_RUNNING;
+	if (ok) ime_finish(2, 0, "aborted by the game");   /* ABORTED, no button */
+	pthread_mutex_unlock(&ime_mu);
+	RET(ok ? 0 : 0x80020404u);
+}
+int imedlg_view(ImeDlgView *v) {
+	pthread_mutex_lock(&ime_mu);
+	static const char *const labels[] = {"OK", "Send", "Search", "Go"};
+	v->kind = ime.open && ime.status == ST_RUNNING; v->seq = ime.seq; v->type = ime.type; v->multiline = ime.multiline; v->password = ime.password;
+	v->maxlen = ime.maxlen; v->text = ime.text;
+	memcpy(v->title, ime.title, sizeof v->title); snprintf(v->enter_label, sizeof v->enter_label, "%s", labels[ime.label]);
+	return v->kind;
+}
+void imedlg_release(void) { pthread_mutex_unlock(&ime_mu); }
+void imedlg_answer(int seq, int ok, const char *text) {
+	pthread_mutex_lock(&ime_mu);
+	if (ime.open && seq == ime.seq && ime.status == ST_RUNNING) { if (ok) ime_ok(text); else ime_finish(1, 1, "cancelled"); }
+	pthread_mutex_unlock(&ime_mu);
+}
+int imedlg_active(void) {
+	pthread_mutex_lock(&ime_mu);
+	const int active = ime.open && ime.status == ST_RUNNING;
+	pthread_mutex_unlock(&ime_mu);
+	return active;
+}
+
 /* ---- trophies: a context and a handle that accept everything */
 static void h_trophy_create(Cpu *c) { if (A0) WR32(A0, 1); RET(0); }
 
@@ -531,6 +614,8 @@ const HleEntry hle_apputil[] = {
 	{"SceCommonDialog_33626E2C", h_eula_dlg_init}, {"SceCommonDialog_B7D4C911", h_eula_dlg_status},
 	{"SceCommonDialog_D1858A78", h_eula_dlg_result}, {"SceCommonDialog_BEBAEF25", h_eula_dlg_term}, {"SceCommonDialog_B55CF0E3", h_eula_dlg_term},
 	{"sceCommonDialogUpdate", h_zero},
+	{"sceImeDialogInit", h_ime_init}, {"sceImeDialogGetStatus", h_ime_status}, {"sceImeDialogGetResult", h_ime_result},
+	{"sceImeDialogTerm", h_ime_term}, {"sceImeDialogAbort", h_ime_abort},
 	{"sceAppMgrIsGameProgram", h_is_game},   /* 1: a game -- libfios2 picks its default file mode by it */
 	{"sceAppUtilSaveDataSlotGetParam", h_save_slot_param}, {"sceAppUtilSaveDataSlotCreate", h_save_slot_create}, {"sceAppUtilSaveDataSlotDelete", h_save_slot_delete}, {"sceAppUtilSaveDataSlotSetParam", h_save_slot_set_param},
 	{"sceAppUtilSaveDataDataSave", h_save_data_save},
