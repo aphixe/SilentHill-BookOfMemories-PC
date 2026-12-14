@@ -12,3 +12,4 @@ TEST_FRAMES = 900
 [versions."1.00"]
 sha256 = "4693b338434d8f7fdd913002672f530a145eab1ecda6bd1eae68668465d3fc5c"
 status = "supported"
+GAME_ADDRS = "optional_query_lr=0x813cddbb"

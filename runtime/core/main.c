@@ -22,6 +22,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include "rt.h"
+#include "hooks.h"
 #include "platform.h"
 #include "hle.h"
 #include "gfx_coverage.h"
@@ -330,6 +331,13 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 	if (!name) {   /* another module's function (its table isn't the caller's) */
 		GuestFn f = guest_lookup(addr & ~1u);
 		if (f) { f(c); return; }
+#ifdef RECOMP_GAME_ADDRS
+		/* PCSE00011 #6. The query wrapper initializes its stack result to zero,
+		 * passes &result in r1, then reloads it immediately after BLX r2.
+		 * Preserve that default only for this missing virtual method. */
+		if (!addr && !c->r[2] && c->r[1] == c->r[13] && c->r[14] &&
+		    c->r[14] == game_addr("optional_query_lr")) return;
+#endif
 		fprintf(stderr, "call to %#x: neither recompiled code nor an import (lr %#x)\n", addr, c->r[14]);
 		/* the guest call chain: recompiled functions are C functions, so the native stack IS the
 		 * guest's (fn_<address> frames, innermost first); the registers say what was called through */

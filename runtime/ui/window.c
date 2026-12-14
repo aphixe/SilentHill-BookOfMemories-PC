@@ -954,7 +954,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 	  aspect_mode = !strcmp(b, "stretch") ? ASPECT_STRETCH : !strcmp(b, "fill") ? ASPECT_FILL : ASPECT_FIT; }   /* window_set_aspect also saves: read it in directly instead, nothing changed yet */
 	if (settings_int("fullscreen", 0)) SDL_SetWindowFullscreen(win, true);
 	fullscreen_render_scale(settings_int("fullscreen", 0));
-	if (gpu) overlay_init(gpu, win, SDL_GetGPUSwapchainTextureFormat(gpu, win));
+	/* A minimized Vulkan window may have no swapchain until restored.
+	 * ImGui requires a valid target format even before its first frame. */
+	SDL_GPUTextureFormat overlay_fmt = gpu ? SDL_GetGPUSwapchainTextureFormat(gpu, win) : SDL_GPU_TEXTUREFORMAT_INVALID;
+	if (overlay_fmt != SDL_GPU_TEXTUREFORMAT_INVALID) overlay_init(gpu, win, overlay_fmt);
 	SDL_Gamepad *pad = 0;
 	int pad_back = 0, pad_start = 0, pad_combo_latch = 0;
 	uint64_t last_overlay_t = 0;
@@ -1409,6 +1412,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 		uint64_t t_blit2 = now_us();
 		if (wlock && !self_paced) gfx_lock_enter();
 		if (got_swap && ww && wh) { win_pw = ww; win_ph = wh; }
+		if (got_swap && swap && overlay_fmt == SDL_GPU_TEXTUREFORMAT_INVALID) {
+			overlay_fmt = SDL_GetGPUSwapchainTextureFormat(gpu, win);
+			if (overlay_fmt != SDL_GPU_TEXTUREFORMAT_INVALID) overlay_init(gpu, win, overlay_fmt);
+		}
 		/* the frame to show, picked after the drawable wait: whatever the game flipped while this loop
 		 * waited for vsync goes out now, not a refresh later */
 		pthread_mutex_lock(&lock);
