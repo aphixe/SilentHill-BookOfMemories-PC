@@ -47,3 +47,13 @@ void recomp_hook_sh_t_prep(Cpu *c) { sh_trace("prep(c2c)", c); }
 void recomp_hook_sh_t_start(Cpu *c) { sh_trace("start(1ba)", c); recomp_hook_sh_loading_end(c); }
 void recomp_hook_sh_t_stop(Cpu *c) { sh_trace("stop(14e)", c); }
 void recomp_hook_sh_t_thread(Cpu *c) { sh_trace("thread(550)", c); }
+
+/* The type comparison calls the object's virtual getter at 0x8131fe4e.
+ * When the getter is missing, use the comparison's existing false path
+ * for a missing type argument. Leave the existing null checks in place. */
+void recomp_hook_sh_type_compare(Cpu *c) {
+	uint32_t object = c->r[0];
+	if (!object || !c->r[1]) return;
+	uint32_t vtable = RD32(object);
+	if (!vtable || !RD32(vtable)) c->r[1] = 0;
+}

@@ -2,7 +2,7 @@
 NAME = "Silent Hill: Book of Memories"
 REGION = "US"
 MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libult libscemp4"
-HOOKS = "0x81196faa:sh_logo_thread 0x81273ff0:sh_render_gate 0x81274786:sh_render_gate 0x81273394:sh_render_gate 0x8127346a:sh_render_gate 0x8127416a:sh_render_gate 0x8127831c:sh_render_gate 0x8119714e:sh_loading_end 0x8123d042:sh_t_cache 0x8123cbae:sh_t_uncache 0x81196c2c:sh_t_prep 0x811971ba:sh_t_start 0x81196550:sh_t_thread"
+HOOKS = "0x81196faa:sh_logo_thread 0x81273ff0:sh_render_gate 0x81274786:sh_render_gate 0x81273394:sh_render_gate 0x8127346a:sh_render_gate 0x8127416a:sh_render_gate 0x8127831c:sh_render_gate 0x8119714e:sh_loading_end 0x8123d042:sh_t_cache 0x8123cbae:sh_t_uncache 0x81196c2c:sh_t_prep 0x811971ba:sh_t_start 0x81196550:sh_t_thread 0x8131fe2e:sh_type_compare"
 IHOOKS = "0x81197144:sh_logo_done"
 RUN_ENV = "RECOMP_IO_OPEN_DELAY_MS=30"
 TEST_ENV = "RECOMP_CLOCK=fixed RECOMP_STALL_PROF=2000"
