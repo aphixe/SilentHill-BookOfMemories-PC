@@ -48,6 +48,41 @@ void recomp_hook_sh_t_start(Cpu *c) { sh_trace("start(1ba)", c); recomp_hook_sh_
 void recomp_hook_sh_t_stop(Cpu *c) { sh_trace("stop(14e)", c); }
 void recomp_hook_sh_t_thread(Cpu *c) { sh_trace("thread(550)", c); }
 
+/* #10: a failed fragment program creation left the output slot null.
+ * The game appended the empty entry anyway, then drew with no fragment
+ * program (psp2rend.cpp:4874). Keep the old cache length so a later
+ * attempt can fill this slot. r10 holds the program being appended. */
+void recomp_ihook_sh_fragment_cache(Cpu *c, int reg) {
+	if (!c->r[10] && c->r[1]) --c->r[1];
+}
+
+/* This renderer serializes its draws on one GXM context. Only mark a
+ * missing bind on this material path. A valid bind clears the marker,
+ * including a cache hit. The other renderer paths are unaffected. */
+static uint32_t sh_missing_fragment_ctx;
+void recomp_ihook_sh_fragment_bind(Cpu *c, int reg) {
+	__atomic_store_n(&sh_missing_fragment_ctx, c->r[1] ? 0 : c->r[0], __ATOMIC_RELAXED);
+}
+static int sh_missing_fragment(void) {
+	uint32_t cx = __atomic_load_n(&sh_missing_fragment_ctx, __ATOMIC_RELAXED);
+	return cx && cx == RD32(0x816aff44u) && !RD32(cx + 0x1a0); /* no precomputed fragment state */
+}
+/* Use the existing empty batch and disabled draw paths, before issuing
+ * sceGxmDraw. Preserve real draw errors when a program is available. */
+void recomp_ihook_sh_batch_count(Cpu *c, int reg) {
+	if (sh_missing_fragment()) c->r[5] = 0;
+}
+void recomp_ihook_sh_draw_gate(Cpu *c, int reg) {
+	if (sh_missing_fragment()) c->r[0] = 1;
+}
+void recomp_ihook_sh_draw_enabled(Cpu *c, int reg) {
+	if (!sh_missing_fragment()) return;
+	static int logged;
+	if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+		fprintf(stderr, "    sh: skipping draw without a fragment program (psp2rend.cpp:4874)\n");
+	c->r[0] = 0;
+}
+
 /* #9: psp2rend.cpp:4656/4696. Both loops ignore the reservation result.
  * An unsuccessful reservation can leave the previous draw's pointer in
  * the output slot. Invalidate it and use the game's missing-parameter

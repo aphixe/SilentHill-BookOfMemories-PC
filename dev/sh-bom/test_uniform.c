@@ -3,8 +3,10 @@
  */
 #include "hooks.h"
 #include <assert.h>
-static uint32_t slots[2];
+static uint32_t slots[2], context, precomputed;
 static uint32_t *test_slot(uint32_t addr) {
+	if (addr == 0x816aff44u) return &context;
+	if (addr == context + 0x1a0) return &precomputed;
 	assert(addr == 0x81d898c4u || addr == 0x81d898c8u);
 	return &slots[addr == 0x81d898c8u];
 }
@@ -17,6 +19,31 @@ uint32_t recomp_cur_tid(void) { return 1; }
 uint8_t *recomp_mem;
 
 int main(void) {
+	Cpu draw = {0};
+	context = 0x10514250;
+	draw.r[1] = 7;
+	recomp_ihook_sh_fragment_cache(&draw, 1);
+	assert(draw.r[1] == 6);
+	draw.r[10] = 1234;
+	recomp_ihook_sh_fragment_cache(&draw, 1);
+	assert(draw.r[1] == 6);
+	for (int pass = 0; pass < 4; pass++) {
+		/* Missing material, precomputed state, other context, good rebind. */
+		precomputed = pass == 1;
+		draw.r[0] = context + (pass == 2 ? 64 : 0);
+		draw.r[1] = pass == 3 ? 1234 : 0;
+		recomp_ihook_sh_fragment_bind(&draw, 1);
+		draw.r[5] = 42;
+		recomp_ihook_sh_batch_count(&draw, 5);
+		assert(draw.r[5] == (pass ? 42 : 0));
+		draw.r[0] = 0;
+		recomp_ihook_sh_draw_gate(&draw, 0);
+		assert(draw.r[0] == (pass ? 0 : 1));
+		draw.r[0] = 1;
+		recomp_ihook_sh_draw_enabled(&draw, 0);
+		assert(draw.r[0] == (pass ? 1 : 0));
+	}
+	puts("Fragment cache, draw gating and recovery passed");
 	for (int stage = 0; stage < 2; stage++) {
 		void (*reserve)(Cpu *, int) = stage ? recomp_ihook_sh_fragment_reserve : recomp_ihook_sh_vertex_reserve;
 		void (*param)(Cpu *, int) = stage ? recomp_ihook_sh_fragment_param : recomp_ihook_sh_vertex_param;
