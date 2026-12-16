@@ -48,6 +48,25 @@ void recomp_hook_sh_t_start(Cpu *c) { sh_trace("start(1ba)", c); recomp_hook_sh_
 void recomp_hook_sh_t_stop(Cpu *c) { sh_trace("stop(14e)", c); }
 void recomp_hook_sh_t_thread(Cpu *c) { sh_trace("thread(550)", c); }
 
+/* #9: psp2rend.cpp:4656/4696. Both loops ignore the reservation result.
+ * An unsuccessful reservation can leave the previous draw's pointer in
+ * the output slot. Invalidate it and use the game's missing-parameter
+ * branch when there is no destination for this stage's uniforms. */
+enum { SH_VERTEX_BUF = 0x81d898c4u, SH_FRAGMENT_BUF = 0x81d898c8u };
+static void sh_check_reserve(uint32_t slot, uint32_t result) {
+	if (!result && RD32(slot)) return;
+	WR32(slot, 0);
+	static unsigned logged;
+	unsigned bit = slot == SH_VERTEX_BUF ? 1u : 2u;
+	if (!(__atomic_fetch_or(&logged, bit, __ATOMIC_RELAXED) & bit))
+		fprintf(stderr, "    sh: missing %s uniform buffer (reserve result %#x), skipping uploads for this draw\n",
+		        slot == SH_VERTEX_BUF ? "vertex" : "fragment", result);
+}
+void recomp_ihook_sh_vertex_reserve(Cpu *c, int reg) { sh_check_reserve(SH_VERTEX_BUF, c->r[0]); }
+void recomp_ihook_sh_fragment_reserve(Cpu *c, int reg) { sh_check_reserve(SH_FRAGMENT_BUF, c->r[0]); }
+void recomp_ihook_sh_vertex_param(Cpu *c, int reg) { if (!RD32(SH_VERTEX_BUF)) c->r[9] = 0; }
+void recomp_ihook_sh_fragment_param(Cpu *c, int reg) { if (!RD32(SH_FRAGMENT_BUF)) c->r[10] = 0; }
+
 /* The type comparison calls the object's virtual getter at 0x8131fe4e.
  * When the getter is missing, use the comparison's existing false path
  * for a missing type argument. Leave the existing null checks in place. */
