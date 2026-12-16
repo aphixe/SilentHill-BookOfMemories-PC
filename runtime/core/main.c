@@ -337,6 +337,16 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 		 * Preserve that default only for this missing virtual method. */
 		if (!addr && !c->r[2] && c->r[1] == c->r[13] && c->r[14] &&
 		    c->r[14] == game_addr("optional_query_lr")) return;
+		/* PCSE00011 #8. The type query already treats a null descriptor as
+		 * a failed match. Take that path if its virtual getter is absent. */
+		if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[5] && !c->r[6] &&
+		    c->r[14] && c->r[14] == game_addr("type_query_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    type query: missing virtual getter (lr %#x, object %#x); returning no match\n", c->r[14], c->r[0]);
+			c->r[0] = 0;
+			return;
+		}
 #endif
 		fprintf(stderr, "call to %#x: neither recompiled code nor an import (lr %#x)\n", addr, c->r[14]);
 		/* the guest call chain: recompiled functions are C functions, so the native stack IS the
