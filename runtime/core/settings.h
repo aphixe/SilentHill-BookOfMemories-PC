@@ -17,6 +17,7 @@
  *   aspect        window.c    fit | stretch | fill      how the 960x544 picture meets the window
  *   post_aa       post.c      0 | 1 (default 1)         FXAA on the finished frame (RECOMP_POST_AA wins)
  *   sharpen       post.c      0..1 (default 0.35)       CAS sharpening at output resolution, 0 off (RECOMP_SHARPEN wins)
+ *   frame_gen     framegen.c  0 | 1 (default 0)         frames made between the game's own, where the display refreshes faster (RECOMP_FRAME_GEN wins)
  *   anisotropy    gfx_gpu.c   1 | 2 | 4 | 8 | 16 (default 16)   anisotropic texture filtering (RECOMP_ANISO wins)
  *   input_mode    window.c    auto | pad | kbm (default auto)   keyboard+mouse or the pad; auto: the device last used
  *   mouse_look    window.c    0 | 1 (default 1)          keyboard+mouse: the mouse captured as the look (Alt frees it)
@@ -24,10 +25,14 @@
  *   mouse_invert  window.c    0 | 1 (default 0)          the look's y inverted
  *   bind_<action> window.c    an SDL key name           keyboard+mouse bindings (kb_binds: move_up/down/left/right,
  *                                                       cross, circle, square, triangle, l, r, start, select, up/down/left/right)
+ *   padbind_<action>  window.c  an SDL gamepad button name (south, leftshoulder, dpup, ...) or lefttrigger | righttrigger | none:
+ *                             the controller's buttons (ui/padbind.h: cross, circle, square, triangle, l, r, start, select, up, down,
+ *                             left, right, l2, r2, l3, r3); absent: the default, "shoulder_buttons" included
+ *   bindings_own  window.c    1 in a game's own file: this game's bind_* and padbind_* are its own (the menu's "Different buttons for this game")
  *   camera        camera.c    light | webcam | dark (default light)   what the Vita's camera sees: a lamp toggled with F7, the computer's camera, or a dark room (RECOMP_CAMERA wins)
  *   raw_look      window.c    0 | 1 (default 1; 0 in a scripted run)   Mouse aim: Direct, a game's raw mouse-look hook (hooks.c),
  *                             or Stick, the right-stick stand-in (a game without the hook gets it either way); F8 switches
- *   save_dialog   apputil.c   ask | auto (default ask)   the save-data dialog: the overlay asks (slot list, yes/no), or every question answers itself (the focused slot, YES); RECOMP_SAVE_DIALOG wins
+ *   save_dialog   apputil.c   ask | auto (default ask)   the system dialogs: the overlay asks (save slot list, yes/no, message buttons, text input), or every question answers itself (the focused slot, YES, the first button, the initial text); RECOMP_SAVE_DIALOG wins
  *   shadow_filter gfx_gpu.c   0 | 1 | 2 (default 1)     shadow-map samples averaged: 0 the game's one, 1 soft, 2 softer (RECOMP_SHADOW_FILTER wins)
  *   aspect_ratio  window.c    native | 21:9 | 32:9 | window   a wider view, for games with a camera hook (RECOMP_ASPECT_HOOK=1; hooks.c aspect_widen)
  *   hud_layout    gfx_gpu.c   edges | 16:9 | stretch (default edges)   with a wider view: the 2D elements at their own shape, anchored
@@ -35,6 +40,9 @@
  *   full_res_world gfx_gpu.c  0 | 1 (default 1)          the buffers a game draws below the screen's resolution at the full one (RECOMP_TARGET_SCALE; read at each scene)
  *   ssao          ssao.c      0 | 1 (default 1)          ambient occlusion on the main 3D scene, for a game that names it (RECOMP_SSAO; RECOMP_SSAO_ON wins)
  *   ssao_strength ssao.c      0..2 (default 1.0)         how dark (read every frame)
+ *   game_language apputil.c   auto | japanese | english_us | french | ... (ui/languages.h; default auto: English US)   the language the
+ *                             game is told the system speaks, read when it asks at boot (a game's own option: each supports other languages;
+ *                             RECOMP_GAME_LANGUAGE wins). The date and time formats, enter button and time zone stay as they were.
  *   open_psid     apputil.c   32 hex digits: this install's console id (sceKernelGetOpenPsId), random, made once; a game
  *                             with saves from before keeps the old fixed one in its own file
  *   online_id     np.c        the player's name online, after "ntv_" (at most 10 letters, digits, '-' or '_'; empty:
@@ -76,6 +84,7 @@ void settings_set_int(const char *key, int v);
 void settings_set_float(const char *key, double v);
 void settings_set_str(const char *key, const char *v);
 void settings_set_own(const char *key, const char *v);   /* into the game's own file whatever the key: this game's value apart from the shared one */
+void settings_clear_own(const char *key);   /* drops the game's own value of a key: the shared one reads again */
 void settings_save(void);   /* writes the changed files now, merged with them as they are on disk (the setters don't) */
 int settings_shared_dir(char *buf, int n);   /* the shared file's folder, with its separator (0: none -- a test, or RECOMP_SETTINGS) */
 int settings_game_option(const char *name);   /* this game's pack offers that option (RECOMP_GAME_OPTIONS, its RUN_ENV: "fov,online") */

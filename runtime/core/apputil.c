@@ -12,18 +12,19 @@
 #include <time.h>
 #include <unistd.h>
 #include "guestwatch.h"
+#include "languages.h"
 #include "hle.h"
-#include "imedlg.h"
 #include "net.h"
 #include "overlay.h"   /* (overlay_toast_titled: the network check's notice) */
 #include "platform.h"
+#include "commondlg.h"
 #include "savedlg.h"
 #include "settings.h"
 
 /* ---- common dialogs: one that was opened finishes at once with an OK result, as if the player
  * confirmed it; each kind has its own state (a dialog never opened reports NONE). The save-data
- * dialog is the exception: a real one, below. */
-enum { DLG_TROPHY, DLG_NETCHECK, DLG_MSG, DLG_EULA, DLG_N };
+ * dialog, the message dialog and the text-input dialog are the exceptions: real ones, below. */
+enum { DLG_TROPHY, DLG_NETCHECK, DLG_EULA, DLG_N };
 static int dialog_open[DLG_N];
 #define DIALOG(kind, name) \
 	static void h_##name##_init(Cpu *c) { dialog_open[kind] = 1; RET(0); } \
@@ -31,7 +32,6 @@ static int dialog_open[DLG_N];
 	static void h_##name##_term(Cpu *c) { dialog_open[kind] = 0; RET(0); }
 DIALOG(DLG_TROPHY, trophy_dlg)
 DIALOG(DLG_NETCHECK, net_dlg)
-DIALOG(DLG_MSG, msg_dlg)
 DIALOG(DLG_EULA, eula_dlg)
 static void h_dialog_result(Cpu *c) { if (A0) WR32(A0, 0); RET(0); }
 /* SceNetCheckDialogResult {result, psnModeSucceeded, ...}: online (net.h), connected and, in the PSN modes, signed in (np.c's
@@ -105,6 +105,40 @@ static void h_save_slot_param(Cpu *c) {   /* (slot id, SceAppUtilSaveDataSlotPar
 	if (A1) memcpy(G(A1), p, SLOT_PARAM_SIZE);
 	RET(0);
 }
+/* (SceAppUtilWorkBuffer *work {buf, size}, cond {type: 0 existing slots, 1 empty ones; from, range; sort key: 0 id,
+ * 1 userParam, 2 size, 3 modified time; order: 0 ascending, 1 descending}, result {hitNum, slotList}, mount point): the
+ * slots in [from, from + range) that match, as SceAppUtilSaveDataSlot {id, status, userParam, emptyParam} (16 bytes)
+ * written into the work buffer, which the result's slotList points at -- the caller passes the work buffer only (sized
+ * for range slots) and reads hitNum and slotList back. Borderlands 2 keeps its save's padding in the slot's userParam
+ * (the save file is its whole 64 KB buffer; the size is the file's minus userParam's top half): with the stub, which
+ * answered success and filled nothing, every save it had written read back as corrupt (2026-11-23) */
+static void h_save_slot_search(Cpu *c) {
+	const uint32_t work = A0, cond = A1, res = A2;
+	if (!work || !cond || !res) { RET(0x80100600u); return; }   /* SCE_APPUTIL_ERROR_PARAMETER */
+	const uint32_t wbuf = RD32(work), wsize = RD32(work + 4), type = RD32(cond), from = RD32(cond + 4), range = RD32(cond + 8);
+	const uint32_t key = RD32(cond + 12), desc = RD32(cond + 16) == 1;
+	typedef struct { uint32_t id, status; int32_t user, kb; uint8_t when[12]; } Hit;
+	enum { MAXHIT = 256 }; Hit hit[MAXHIT]; uint32_t n = 0;
+	for (uint32_t id = from; id < from + range && id < from + 4096u && n < MAXHIT; id++) {
+		uint8_t p[SLOT_PARAM_SIZE]; const int exists = slot_read(id, p);
+		if (exists != (type == 0)) continue;
+		Hit h = { id, 0, 0, 0, {0} };
+		if (exists) { memcpy(&h.status, p, 4); memcpy(&h.user, p + 0x304, 4); memcpy(&h.kb, p + 0x308, 4); for (int k = 0; k < 6; k++) { h.when[2 * k] = p[0x30c + 2 * k + 1]; h.when[2 * k + 1] = p[0x30c + 2 * k]; } }   /* (the date's halves big end first: compares in order) */
+		hit[n++] = h;
+	}
+	for (uint32_t i = 1; i < n; i++) for (uint32_t j = i; j > 0; j--) {   /* (a stable insertion sort: a few dozen slots) */
+		const Hit *a = &hit[j - 1], *b = &hit[j];
+		int cmp = key == 1 ? (a->user > b->user) - (a->user < b->user) : key == 2 ? (a->kb > b->kb) - (a->kb < b->kb)
+		        : key == 3 ? memcmp(a->when, b->when, sizeof a->when) : (a->id > b->id) - (a->id < b->id);
+		if (cmp == 0) cmp = (a->id > b->id) - (a->id < b->id);
+		if (desc ? cmp >= 0 : cmp <= 0) break;
+		Hit t = hit[j]; hit[j] = hit[j - 1]; hit[j - 1] = t;
+	}
+	const uint32_t room = wbuf ? wsize / 16 : 0, put = n < room ? n : room;
+	for (uint32_t i = 0; i < put; i++) { const uint32_t e = wbuf + 16 * i; WR32(e, hit[i].id); WR32(e + 4, hit[i].status); WR32(e + 8, (uint32_t)hit[i].user); WR32(e + 12, 0); }
+	WR32(res, put); WR32(res + 4, put ? wbuf : 0);
+	RET(0);
+}
 static void h_save_slot_set_param(Cpu *c) { RET(slot_write(A0, A1) == 0 ? 0 : 0x80100600u); }   /* (slot id, param, mount point): a slot not yet created is created */
 /* (SceAppUtilSaveDataFileSlot * (id +0, slotParam +4), SceAppUtilSaveDataFile[], count, mount point, *required KB)
  * file: path +0, buf +4, size +8, offset +16 (64-bit), mode +24; 64 bytes each */
@@ -135,6 +169,43 @@ static void h_save_data_remove(Cpu *c) {   /* (slot, SceAppUtilSaveDataRemoveIte
 		for (char *q = hp + strlen(fs_root()); *q; q++) if (*q == '\\') *q = '/';
 		unlink(hp);
 	}
+	RET(0);
+}
+/* safe memory (sceAppUtilSaveSafeMemory / LoadSafeMemory (buf, size, SceOff offset: r2-r3)): 64 KiB the console keeps for a
+ * game apart from its saves, read back as zeros until written; <fs>/safemem.bin here. Each returns the bytes it moved.
+ * Unimplemented, a save went nowhere (Need for Speed Most Wanted saves 16 times by its title screen). */
+#define SAFE_MEM_SIZE 0x10000
+static int safe_mem_range(uint32_t size, uint64_t off) { return off <= SAFE_MEM_SIZE && size <= SAFE_MEM_SIZE - off; }
+static void safe_mem_path(char *buf, size_t n) { snprintf(buf, n, "%s/safemem.bin", fs_root()); }
+static void h_save_safe_memory(Cpu *c) {
+	const uint64_t off = (uint64_t)c->r[3] << 32 | c->r[2];
+	if (!A0 || !safe_mem_range(A1, off)) { RET(0x80100600u); return; }   /* SCE_APPUTIL_ERROR_PARAMETER */
+	char p[1024]; safe_mem_path(p, sizeof p);
+	int fd = open(p, O_RDWR | O_CREAT, 0644); if (fd < 0) { RET(0x80100600u); return; }
+	if (ftruncate(fd, SAFE_MEM_SIZE) != 0) {}
+	ssize_t w = pwrite(fd, G(A0), A1, (off_t)off); close(fd);
+	RET(w == (ssize_t)A1 ? A1 : 0x80100600u);
+}
+static void h_load_safe_memory(Cpu *c) {
+	const uint64_t off = (uint64_t)c->r[3] << 32 | c->r[2];
+	if (!A0 || !safe_mem_range(A1, off)) { RET(0x80100600u); return; }
+	memset(G(A0), 0, A1);
+	char p[1024]; safe_mem_path(p, sizeof p);
+	int fd = open(p, O_RDONLY); if (fd >= 0) { if (pread(fd, G(A0), A1, (off_t)off) < 0) {} close(fd); }
+	RET(A1);
+}
+/* sceAppUtilSaveDataGetQuota(*quotaKiB, *usedKiB, mount): it returned 0 and left both unwritten, so a game read its own stack
+ * as how much room it has. The quota: room enough for any Vita game's saves (the card's 1 GiB); used: what savedata0 holds */
+static void h_save_quota(Cpu *c) {
+	uint64_t used = 0; char d[1024]; snprintf(d, sizeof d, "%s/savedata0", fs_root());
+	DIR *dir = opendir(d);
+	if (dir) {
+		struct dirent *e;
+		while ((e = readdir(dir))) { char f[2048]; struct stat st; snprintf(f, sizeof f, "%s/%s", d, e->d_name); if (!stat(f, &st) && S_ISREG(st.st_mode)) used += (uint64_t)st.st_size; }
+		closedir(dir);
+	}
+	if (A0) WR32(A0, 1024 * 1024);
+	if (A1) WR32(A1, (uint32_t)((used + 1023) / 1024));
 	RET(0);
 }
 
@@ -408,10 +479,163 @@ void savedlg_answer(int seq, int choice) {
 	pthread_mutex_unlock(&sd_mu);
 }
 
+/* ---- the message dialog (sceMsgDialog): the system's own message card -- the game's text (or one of the
+ * system's) with its buttons, an error code, or a progress bar. The same console states as the save-data dialog:
+ * Init -> RUNNING until a button is pressed (or the game's Close / Abort), then FINISHED, GetResult reads the
+ * button, Term. The overlay draws it and answers (commondlg.h, build_msg_dialog); a card with no buttons (a
+ * progress bar, a wait card) stays until the game closes it. With nobody to answer (sd_auto: a headless run,
+ * save_dialog=auto) the first button answers after a few GetStatus polls, which is a few frames of the game's
+ * own loop. Until 2026-11 every dialog of this kind finished at once with OK. */
+#define SYSPARAM_ENTER_BUTTON 1   /* what sceAppUtilSystemParamGetInt reports for the enter button: 1 Cross (0 would be Circle) */
+static pthread_mutex_t md_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+	int open, status, mode;             /* Init..Term; RUNNING / FINISHED */
+	int result, button;                 /* GetResult: 0 OK, 2 aborted; the button id (1 OK/Yes, 2 No/Cancel, 3) */
+	int seq, polls, percent;            /* a new dialog bumps seq; GetStatus polls since Init; a bar's 0..100 or -1 */
+	int nbtn, id[3], back;              /* the buttons and the ids they answer; the one Circle / Esc presses */
+	char label[3][48], msg[520];
+} md;
+/* the system's text for a sysMsgType (SceMsgDialogSystemMessageType) and its buttons: 0 none (the game closes it),
+ * 1 OK, 2 Cancel */
+static const char *md_sysmsg(int type, int *buttons) {
+	*buttons = 1;
+	switch (type) {
+	case 1: case 5: *buttons = 0; return "Please wait.";
+	case 6: *buttons = 2; return "Please wait...";
+	case 2: return "There is not enough free space on the memory card.";
+	case 3: return "Move away from the source of interference, or adjust the compass by moving your system.";
+	case 7: return "Cannot continue the application. No memory card is inserted.";
+	case 8: return "Cannot perform this operation. No memory card is inserted.";
+	case 100: return "You must enable the microphone.";
+	case 101: return "You must use Wi-Fi to do this.";
+	case 102: return "You must use Wi-Fi to use this application.";
+	case 103: return "No content is available yet.";
+	}
+	return "An error occurred.";
+}
+/* (locked) open the dialog SceMsgDialogParam `prm` describes: mode +0x50 (1 USER_MSG, 2 SYSTEM_MSG, 3 ERROR_CODE,
+ * 4 PROGRESS_BAR), then the pointers userMsgParam +0x54, sysMsgParam +0x58, errorCodeParam +0x5c, progBarParam +0x60.
+ * Returns 0, or the error the console gives (SCE_MSG_DIALOG_ERROR_PARAM). */
+static uint32_t md_open(uint32_t prm) {
+	const int mode = (int)RD32(prm + 0x50);
+	const uint32_t up = RD32(prm + 0x54), sp = RD32(prm + 0x58), ep = RD32(prm + 0x5c), pp = RD32(prm + 0x60);
+	char msg[520] = ""; int nbtn = 1, back = -1, bar = -1, ids[3] = {1, 2, 3}, b = 0;
+	const char *l[3] = {"OK", 0, 0};
+	switch (mode) {
+	case 1: {   /* USER_MSG: buttonType +0, msg +4 (UTF-8), buttonParam +8 (texts msg1 +0, msg2 +8, msg3 +0x10) */
+		if (!up) return 0x80100a01u;
+		const uint32_t m = RD32(up + 4), bp = RD32(up + 8); const int bt = (int)RD32(up);
+		if (m) snprintf(msg, sizeof msg, "%s", (const char *)G(m));
+		switch (bt) {
+		case 0: break;
+		case 1: nbtn = 2; l[0] = "Yes"; l[1] = "No"; back = 1; break;
+		case 2: nbtn = 0; break;
+		case 3: nbtn = 2; l[1] = "Cancel"; back = 1; break;
+		case 4: nbtn = 1; l[0] = "Cancel"; ids[0] = 2; back = 0; break;
+		case 5:
+			nbtn = 3; l[0] = "Yes"; l[1] = "No"; l[2] = "Retry";
+			for (int i = 0; i < 3 && bp; i++) { const uint32_t t = RD32(bp + 8 * (uint32_t)i); if (t && *(const char *)G(t)) l[i] = (const char *)G(t); }
+			break;
+		default: return 0x80100a01u;
+		}
+		break;
+	}
+	case 2:   /* SYSTEM_MSG: sysMsgType +0, value +4 */
+		if (!sp) return 0x80100a01u;
+		snprintf(msg, sizeof msg, "%s", md_sysmsg((int)RD32(sp), &b));
+		nbtn = b ? 1 : 0; if (b == 2) { l[0] = "Cancel"; ids[0] = 2; back = 0; }
+		break;
+	case 3:   /* ERROR_CODE: errorCode +0 */
+		if (!ep) return 0x80100a01u;
+		snprintf(msg, sizeof msg, "An error occurred. (%08X)", RD32(ep));
+		break;
+	case 4: {   /* PROGRESS_BAR: barType +0, a system message param +4 (type +4), the game's own text +0x2c */
+		if (!pp) return 0x80100a01u;
+		const uint32_t m = RD32(pp + 0x2c);
+		snprintf(msg, sizeof msg, "%s", m ? (const char *)G(m) : md_sysmsg((int)RD32(pp + 4), &b));
+		nbtn = 0; bar = 0;
+		break;
+	}
+	default: return 0x80100a01u;
+	}
+	md.open = 1; md.status = ST_RUNNING; md.mode = mode; md.result = 0; md.button = 0; md.polls = 0; md.percent = bar; md.seq++;
+	snprintf(md.msg, sizeof md.msg, "%s", msg);
+	md.nbtn = nbtn; md.back = back;
+	for (int i = 0; i < nbtn; i++) { md.id[i] = ids[i]; snprintf(md.label[i], sizeof md.label[i], "%s", l[i]); }
+	fprintf(stderr, "    message dialog: %s, %d button%s%s%s%s: \"%s\"\n", mode == 1 ? "message" : mode == 2 ? "system message" : mode == 3 ? "error code" : "progress bar",
+		nbtn, nbtn == 1 ? "" : "s", nbtn ? " (" : "", nbtn ? l[0] : "", nbtn ? ")" : "", msg);
+	return 0;
+}
+static void md_finish(int result, int button, const char *how) {   /* (locked) */
+	md.result = result; md.button = button; md.status = ST_FINISHED;
+	fprintf(stderr, "    message dialog: %s\n", how);
+}
+static void h_msg_dlg_init(Cpu *c) {
+	if (!A0) { RET(0x80020402u); return; }   /* SCE_COMMON_DIALOG_ERROR_NULL */
+	pthread_mutex_lock(&md_mu); uint32_t r = md_open(A0); pthread_mutex_unlock(&md_mu);
+	RET(r);
+}
+static void h_msg_dlg_status(Cpu *c) {
+	pthread_mutex_lock(&md_mu);
+	if (md.open && md.status == ST_RUNNING && md.nbtn && ++md.polls >= 3 && sd_auto()) md_finish(0, md.id[0], "answered by the test run");
+	const int s = md.open ? md.status : ST_NONE;
+	pthread_mutex_unlock(&md_mu);
+	RET(s);
+}
+static void h_msg_dlg_result(Cpu *c) {   /* (SceMsgDialogResult *): mode +0, result +4, buttonId +8 */
+	if (!A0) { RET(0x80020402u); return; }
+	pthread_mutex_lock(&md_mu);
+	const int open = md.open, done = open && md.status == ST_FINISHED;
+	if (done) { WR32(A0, md.mode); WR32(A0 + 4, md.result); WR32(A0 + 8, md.button); }
+	pthread_mutex_unlock(&md_mu);
+	RET(done ? 0 : open ? 0x80020410u : 0x80020404u);   /* NOT_FINISHED / NOT_RUNNING */
+}
+static void h_msg_dlg_term(Cpu *c) { pthread_mutex_lock(&md_mu); md.open = 0; md.status = ST_NONE; pthread_mutex_unlock(&md_mu); RET(0); }
+static void h_msg_dlg_abort(Cpu *c) {
+	pthread_mutex_lock(&md_mu);
+	const int ok = md.open && md.status == ST_RUNNING;
+	if (ok) md_finish(2, 0, "aborted by the game");   /* ABORTED */
+	pthread_mutex_unlock(&md_mu);
+	RET(ok ? 0 : 0x80020404u);
+}
+static void h_msg_dlg_close(Cpu *c) {   /* the game ends the dialog itself (the one with no buttons): finished with OK and no button */
+	pthread_mutex_lock(&md_mu);
+	const int ok = md.open && md.status == ST_RUNNING;
+	if (ok) md_finish(0, 0, "closed by the game");
+	pthread_mutex_unlock(&md_mu);
+	RET(ok ? 0 : 0x80020404u);
+}
+static void h_msg_bar_inc(Cpu *c) { pthread_mutex_lock(&md_mu); if (md.open && md.percent >= 0) { md.percent += (int)A1; if (md.percent > 100 || md.percent < 0) md.percent = 100; } pthread_mutex_unlock(&md_mu); RET(0); }   /* (target, delta) */
+static void h_msg_bar_set(Cpu *c) { pthread_mutex_lock(&md_mu); if (md.open && md.percent >= 0) md.percent = A1 > 100 ? 100 : (int)A1; pthread_mutex_unlock(&md_mu); RET(0); }   /* (target, rate) */
+static void h_msg_bar_msg(Cpu *c) {   /* (target, UTF-8 text) */
+	pthread_mutex_lock(&md_mu);
+	if (md.open && md.percent >= 0 && A1) snprintf(md.msg, sizeof md.msg, "%s", (const char *)G(A1));
+	pthread_mutex_unlock(&md_mu);
+	RET(0);
+}
+int msgdlg_view(MsgDlgView *v) {
+	pthread_mutex_lock(&md_mu);
+	const int live = md.open && md.status == ST_RUNNING;
+	v->kind = !live ? 0 : md.nbtn ? 1 : 2; v->seq = md.seq; v->percent = md.percent; v->nbuttons = md.nbtn; v->back = md.back;
+	v->enter_circle = SYSPARAM_ENTER_BUTTON == 0;
+	memcpy(v->label, md.label, sizeof v->label); memcpy(v->msg, md.msg, sizeof v->msg);
+	return v->kind;
+}
+void msgdlg_release(void) { pthread_mutex_unlock(&md_mu); }
+void msgdlg_answer(int seq, int button) {
+	pthread_mutex_lock(&md_mu);
+	if (md.open && seq == md.seq && md.status == ST_RUNNING && button >= 0 && button < md.nbtn) {
+		char how[96]; snprintf(how, sizeof how, "answered: %s", md.label[button]);
+		md_finish(0, md.id[button], how);
+	}
+	pthread_mutex_unlock(&md_mu);
+}
+
 /* ---- the text-input dialog (sceImeDialog): the system's on-screen keyboard and text field. SceImeDialogParam: type
  * +0x14 (0 default, 1 basic latin, 2 number, 3 extended number, 4 URL, 5 mail), option +0x18 (1 multiline), dialogMode
  * +0x20, textBoxMode +0x24 (1 password), title +0x28, maxTextLength +0x2c, initialText +0x30, inputTextBuffer +0x34
- * (UTF-16, maxTextLength + 1 units), enterLabel +0x84 (0 OK, 1 Send, 2 Search, 3 Go). The game polls until it finishes. On OK the text goes to inputTextBuffer, terminated, and GetResult reads result 0, button ENTER (2); Cancel
+ * (UTF-16, maxTextLength + 1 units), enterLabel +0x84 (0 OK, 1 Send, 2 Search, 3 Go). The states are the message
+ * dialog's. On OK the text goes to inputTextBuffer, terminated, and GetResult reads result 0, button ENTER (2); Cancel
  * (Circle, Esc) is USER_CANCELED (1) with button CLOSE (1) and leaves the buffer alone. The overlay draws it
  * (build_ime_dialog); with nobody to answer (sd_auto) it answers OK after a few GetStatus polls with the initial text,
  * or RECOMP_IME_TEXT's. */
@@ -432,19 +656,21 @@ static void h_ime_init(Cpu *c) {
 	const unsigned maxlen = RD32(prm + 0x2c);
 	if (!out || !maxlen || maxlen > IME_MAX_TEXT) { RET(0x80102001u); return; }   /* SCE_IME_DIALOG_ERROR_PARAM */
 	pthread_mutex_lock(&ime_mu);
-	if (ime.open) { pthread_mutex_unlock(&ime_mu); RET(0x80020401u); return; }   /* BUSY */
 	ime.open = 1; ime.status = ST_RUNNING; ime.result = 0; ime.button = 0; ime.polls = 0; ime.seq++;
 	ime.type = (int)RD32(prm + 0x14); ime.multiline = RD32(prm + 0x18) & 1; ime.password = RD32(prm + 0x24) == 1;
 	ime.label = G(prm)[0x84] <= 3 ? G(prm)[0x84] : 0; ime.maxlen = maxlen; ime.out = out;
 	ime.title[0] = 0; if (title) cdlg_utf16_to_utf8(G(title), IME_MAX_TEXT, ime.title, sizeof ime.title);
 	ime.text[0] = 0; if (init) cdlg_utf16_to_utf8(G(init), maxlen, ime.text, sizeof ime.text);   /* (cut to the limit: the field starts valid) */
-	fprintf(stderr, "    ime dialog: opened, limit %u UTF-16 units, type %d\n", maxlen, ime.type);
+	fprintf(stderr, "    ime dialog: \"%s\", up to %u characters, type %d%s%s, starts with \"%s\"\n", ime.title, maxlen, ime.type,
+		ime.multiline ? ", multiline" : "", ime.password ? ", password" : "", ime.password ? "(hidden)" : ime.text);
 	pthread_mutex_unlock(&ime_mu);
 	RET(0);
 }
 static void ime_ok(const char *text) {   /* (locked) the game's buffer gets the text, cut to maxTextLength */
-	cdlg_utf8_to_utf16(text, G(ime.out), ime.maxlen);
-	ime_finish(0, 2, "accepted");
+	const size_t n = cdlg_utf8_to_utf16(text, G(ime.out), ime.maxlen);
+	char shown[IME_MAX_TEXT * 4 + 4]; cdlg_utf16_to_utf8(G(ime.out), n, shown, sizeof shown);
+	char how[256]; snprintf(how, sizeof how, "answered OK: \"%.200s\"", ime.password ? "(hidden)" : shown);
+	ime_finish(0, 2, how);
 }
 static void h_ime_status(Cpu *c) {
 	pthread_mutex_lock(&ime_mu);
@@ -473,7 +699,7 @@ int imedlg_view(ImeDlgView *v) {
 	pthread_mutex_lock(&ime_mu);
 	static const char *const labels[] = {"OK", "Send", "Search", "Go"};
 	v->kind = ime.open && ime.status == ST_RUNNING; v->seq = ime.seq; v->type = ime.type; v->multiline = ime.multiline; v->password = ime.password;
-	v->maxlen = ime.maxlen; v->text = ime.text;
+	v->enter_circle = SYSPARAM_ENTER_BUTTON == 0; v->maxlen = ime.maxlen; v->text = ime.text;
 	memcpy(v->title, ime.title, sizeof v->title); snprintf(v->enter_label, sizeof v->enter_label, "%s", labels[ime.label]);
 	return v->kind;
 }
@@ -483,27 +709,43 @@ void imedlg_answer(int seq, int ok, const char *text) {
 	if (ime.open && seq == ime.seq && ime.status == ST_RUNNING) { if (ok) ime_ok(text); else ime_finish(1, 1, "cancelled"); }
 	pthread_mutex_unlock(&ime_mu);
 }
-int imedlg_active(void) {
-	pthread_mutex_lock(&ime_mu);
-	const int active = ime.open && ime.status == ST_RUNNING;
-	pthread_mutex_unlock(&ime_mu);
-	return active;
+int cdlg_active(void) {
+	pthread_mutex_lock(&md_mu); const int m = md.open && md.status == ST_RUNNING && md.nbtn; pthread_mutex_unlock(&md_mu);
+	pthread_mutex_lock(&ime_mu); const int i = ime.open && ime.status == ST_RUNNING; pthread_mutex_unlock(&ime_mu);
+	return m || i;
 }
 
 /* ---- trophies: a context and a handle that accept everything */
-static void h_trophy_create(Cpu *c) { if (A0) WR32(A0, 1); RET(0); }
 
 /* system events (suspend/resume and the like): none ever arrives; the real call returns an error
  * when the queue is empty, which ends a game's drain loop */
 static void h_receive_system_event(Cpu *c) { RET(0x80802016u); }
 
-/* system settings (id, *value): 1 language (1 English US), 2 enter button (1 cross), 4 date format
+/* the system language the game is told: settings "game_language" (ui/languages.h's keys, in the SCE_SYSTEM_PARAM_LANG_*
+ * order, so a key's index is its id; RECOMP_GAME_LANGUAGE wins), "auto" or anything unknown: English (US), as before the setting.
+ * Read at each query, but a game asks once at boot, so a change applies the next time it starts. */
+static uint32_t system_language(void) {
+	char b[32]; const char *e = getenv("RECOMP_GAME_LANGUAGE");
+	if (e) snprintf(b, sizeof b, "%s", e); else settings_str("game_language", "auto", b, sizeof b);
+	if (!e && !game_language_allowed(b)) return 1;   /* (a language this game wasn't checked in: English, as before the setting) */
+	for (int i = 0; i < game_language_count; i++) if (!strcmp(b, game_languages[i].key)) return (uint32_t)i;
+	return 1;
+}
+uint32_t game_system_language(void) { return system_language(); }   /* (trophy.c: which TROP_<language>.SFM) */
+/* system settings (id, *value): 1 language (system_language: English US unless chosen), 2 enter button (1 cross), 4 date format
  * (0 YYYY/MM/DD), 5 time format (0 12-hour), 6 time zone (0 minutes: UTC, which is what the host's
  * RTC reports as local time too), 7 summer time (0 off); 3 is the user name, a string. Anything else
  * is SCE_APPUTIL_ERROR_PARAMETER, as on the console. */
 static void h_system_param_int(Cpu *c) {
 	if (A0 < 1 || A0 > 7 || A0 == 3 || !A1) { RET(0x80100600u); return; }
-	WR32(A1, A0 == 1 || A0 == 2 ? 1 : 0); RET(0);
+	WR32(A1, A0 == 1 ? system_language() : A0 == 2 ? SYSPARAM_ENTER_BUTTON : 0); RET(0);
+}
+/* (id, int *value): the one application parameter, the SKU flag (id 0): a full game (3; a trial is 1, none 0). Before
+ * this the not-implemented stub returned success and wrote nothing, so the game read whatever its stack held: 16 games of
+ * the user's library ask (the 2026-11-19 census), Resistance at boot. Any other id is a parameter error */
+static void h_app_param_int(Cpu *c) {
+	if (A0 != 0 || !A1) { RET(0x80100600u); return; }   /* SCE_APPUTIL_ERROR_PARAMETER */
+	WR32(A1, 3); RET(0);   /* SCE_APPUTIL_APPPARAM_SKU_FLAG_FULL */
 }
 /* (id, buffer, size): only the user name (3) is a string -- "Player" (RECOMP_USERNAME overrides),
  * truncated to the buffer like strncpy plus a terminator; Killzone asks for it at boot (17 bytes:
@@ -576,7 +818,7 @@ const HleEntry hle_apputil[] = {
 	{"sceAppMgrAppParamGetString", h_app_param_string},
 	{"sceAppMgrReceiveSystemEvent", h_receive_system_event},
 	{"sceAppUtilSystemParamGetInt", h_system_param_int}, {"_sceAppMgrGetAppState", h_app_state}, {"sceSysmoduleIsLoaded", h_zero_ok},
-	{"sceAppUtilSystemParamGetString", h_system_param_string},
+	{"sceAppUtilSystemParamGetString", h_system_param_string}, {"sceAppUtilAppParamGetInt", h_app_param_int},
 	{"sceAppUtilInit", h_zero}, {"sceAppUtilShutdown", h_zero}, {"sceAppUtilDrmOpen", h_drm_open}, {"sceAppUtilDrmClose", h_zero},   /* (SceAppUtilDrmAddcontId *, mount point): the additional content's licence -- the host has no DRM, every add-on is licensed */   /* (SceAppUtilInitParam *, SceAppUtilBootParam *): nothing to set up */
 	{"sceAppUtilReceiveAppEvent", h_receive_app_event},
 	{"sceAppUtilAppEventParseLiveArea", h_app_event_parse}, {"sceAppUtilAppEventParseNearGift", h_app_event_parse},
@@ -609,18 +851,18 @@ const HleEntry hle_apputil[] = {
 	{"sceNetCheckDialogTerm", h_net_dlg_term},
 	{"sceMsgDialogInit", h_msg_dlg_init},
 	{"sceMsgDialogGetStatus", h_msg_dlg_status},
-	{"sceMsgDialogGetResult", h_dialog_result},
-	{"sceMsgDialogTerm", h_msg_dlg_term},
+	{"sceMsgDialogGetResult", h_msg_dlg_result},
+	{"sceMsgDialogTerm", h_msg_dlg_term}, {"sceMsgDialogAbort", h_msg_dlg_abort}, {"sceMsgDialogClose", h_msg_dlg_close},
+	{"sceMsgDialogProgressBarInc", h_msg_bar_inc}, {"sceMsgDialogProgressBarSetValue", h_msg_bar_set}, {"sceMsgDialogProgressBarSetMsg", h_msg_bar_msg},
+	{"sceImeDialogInit", h_ime_init}, {"sceImeDialogGetStatus", h_ime_status}, {"sceImeDialogGetResult", h_ime_result},
+	{"sceImeDialogTerm", h_ime_term}, {"sceImeDialogAbort", h_ime_abort},
 	{"SceCommonDialog_33626E2C", h_eula_dlg_init}, {"SceCommonDialog_B7D4C911", h_eula_dlg_status},
 	{"SceCommonDialog_D1858A78", h_eula_dlg_result}, {"SceCommonDialog_BEBAEF25", h_eula_dlg_term}, {"SceCommonDialog_B55CF0E3", h_eula_dlg_term},
 	{"sceCommonDialogUpdate", h_zero},
-	{"sceImeDialogInit", h_ime_init}, {"sceImeDialogGetStatus", h_ime_status}, {"sceImeDialogGetResult", h_ime_result},
-	{"sceImeDialogTerm", h_ime_term}, {"sceImeDialogAbort", h_ime_abort},
 	{"sceAppMgrIsGameProgram", h_is_game},   /* 1: a game -- libfios2 picks its default file mode by it */
-	{"sceAppUtilSaveDataSlotGetParam", h_save_slot_param}, {"sceAppUtilSaveDataSlotCreate", h_save_slot_create}, {"sceAppUtilSaveDataSlotDelete", h_save_slot_delete}, {"sceAppUtilSaveDataSlotSetParam", h_save_slot_set_param},
+	{"sceAppUtilSaveDataSlotGetParam", h_save_slot_param}, {"sceAppUtilSaveDataSlotSearch", h_save_slot_search}, {"sceAppUtilSaveDataSlotCreate", h_save_slot_create}, {"sceAppUtilSaveDataSlotDelete", h_save_slot_delete}, {"sceAppUtilSaveDataSlotSetParam", h_save_slot_set_param},
 	{"sceAppUtilSaveDataDataSave", h_save_data_save},
 	{"sceAppUtilSaveDataDataRemove", h_save_data_remove},
-	{"sceNpTrophyCreateContext", h_trophy_create},
-	{"sceNpTrophyCreateHandle", h_trophy_create},
+	{"sceAppUtilSaveSafeMemory", h_save_safe_memory}, {"sceAppUtilLoadSafeMemory", h_load_safe_memory}, {"sceAppUtilSaveDataGetQuota", h_save_quota},
 	{0, 0},
 };

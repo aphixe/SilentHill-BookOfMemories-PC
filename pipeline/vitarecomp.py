@@ -18,13 +18,18 @@
                                             (decrypt/vitadecrypt) and kept by kind -- dump/decrypted/<title>/app0 (the
                                             game, with license.rif: its update decrypts with the game's licence),
                                             patch0 (the update) -- then import, analyze, recompile and build when a
-                                            packs/<title>/pack.toml exists (--no-build: decrypt and keep only, more is
-                                            coming -- the game's update: the last add imports and builds them together)
+                                            game pack exists or one is made from the copy (--no-build: decrypt and keep
+                                            only, more is coming -- the game's update: the last add imports and builds
+                                            them together)
   vitarecomp import    <title> [<dump dir>] executables (eboot.bin, sce_module/*.suprx; FAGDec
                                             output, or add's decrypted tree) -> verified ELFs; game
                                             data -> fs/app0. No dump dir: the title's own copy, its
                                             update layered over it (app0_patched, hard links) when
-                                            the pack plays that version; records which version it is
+                                            the pack plays that version; records which version it is.
+                                            A game Nativ has no pack for gets one made from the copy
+                                            (experimental, no hooks: <library>/packs/<title>/pack.toml)
+  vitarecomp import    <title> --experimental   a version the game's pack doesn't play, tried anyway
+                                            (experimental: none of the pack's hooks), from now on
   vitarecomp versions  <title>              the versions the game's pack plays, and which this copy is
   vitarecomp analyze   <title>              functions, code ranges and the memory image of the main
                                             module (analyze.py, seconds; ANALYZER=ghidra: the old
@@ -43,6 +48,13 @@
                                             saves the TEST_FRAMES frame as test.png, and the
                                             graphics coverage map as gfxcov.json
   vitarecomp coverage  <title> ...          the gap table from those maps (gfxcov.py)
+  vitarecomp gaps      <title>              what the last play session and the last test reached that the host
+                                            doesn't do (their gaps.json): imports with no implementation, most called
+                                            first, and what stopped the run
+  vitarecomp pgo       <title> <recording> [frames] [from]   profile-guided optimisation: an instrumented build plays the
+                                            recording (a folder with input.txt and savedata0/, as dev/bench.sh), its
+                                            counts go to recomp/pgo.profdata, and from then on every build of the game
+                                            compiles with them (clang; RECOMP_NO_PGO=1 builds without)
   (EXTRA_ENV="A=1 B=0": settings appended to the game's RUN_ENV (run) or TEST_ENV (test/capture) for one command)
   (BUILD_EXTRA_ENV="A=1": settings built into the binary's defaults by build, after RUN_ENV: a diagnostic build for a player)
   vitarecomp accept    <title>              the last test frame becomes the game's reference frame
@@ -55,6 +67,11 @@
   vitarecomp verify    <title> [seconds]    the in-place checker over a scripted run
   vitarecomp recipes   <title>              the shader recipes play recorded (shader_cache/recipes.txt) merged
                                             into packs/<title>/shaders.txt, the set that ships: no game bytes in it
+  vitarecomp steam     <title>              the game as a Steam shortcut (pipeline/steam.py): Steam's Game Mode starts it
+                                            through the launcher (NATIV_LAUNCHER_EXE, the launcher's own path)
+  vitarecomp library   [move <folder>]      where the library is; or all of it moved to <folder> (empty or new): renamed
+                                            on the same drive, else copied (hard links and links kept), checked, and only
+                                            then deleted where it was; the launcher finds it there from then on
   vitarecomp dist      <folder>             the install: only what ships copied there (the launcher, this pipeline,
                                             the recompiler, the decrypter, the runtime's sources, the packs; no tests
                                             or developer tools). Over an install a dist wrote it replaces the program
@@ -174,13 +191,30 @@ def _is_junction(p):
 
 def link_dir(target, link, relative=None):
     """a folder link (ln -sfn): a symbolic link where the system makes them freely, a junction on Windows (no
-    privilege needed); relative: the link's text where a symbolic link can be relative"""
+    privilege needed); relative: the link's text where a symbolic link can be relative. A drive that holds no links
+    (exFAT or FAT, a handheld's memory card: issue #36) gets <link>.link instead, a text file naming the folder
+    relative to the link's own; the runtime reads it for app0 (io.c host_app0), as do linked_dir and the launcher"""
     rmtree(link) if os.path.lexists(link) else None
-    if WINDOWS:
-        import _winapi
-        _winapi.CreateJunction(os.path.abspath(target), os.path.abspath(link))
-    else:
-        os.symlink(relative or target, link)
+    rmtree(link + ".link") if os.path.lexists(link + ".link") else None
+    if linked_dir(target) != target: target, relative = linked_dir(target), None   # (a link to one named by its .link file: to the folder itself)
+    try:
+        if ENV.get("NATIV_NO_LINKS"): raise OSError(1, "links turned off by NATIV_NO_LINKS")   # (the no-links route, tested on any drive)
+        if WINDOWS:
+            import _winapi
+            _winapi.CreateJunction(os.path.abspath(target), os.path.abspath(link))
+        else:
+            os.symlink(relative or target, link)
+    except OSError as e:
+        real = os.path.realpath(linked_dir(target))
+        with open(link + ".link", "w", encoding="utf-8") as f: f.write(os.path.relpath(real, os.path.realpath(os.path.dirname(link))) + "\n")
+        say(f"{link}: this drive holds no folder links ({e.strerror}): named in {os.path.basename(link)}.link instead")
+
+
+def linked_dir(p):
+    """a folder link_dir made: the folder itself, or where its .link file points"""
+    if os.path.exists(p) or not os.path.isfile(p + ".link"): return p
+    t = head1(p + ".link")
+    return t if os.path.isabs(t) else os.path.normpath(os.path.join(os.path.realpath(os.path.dirname(p)), t))
 
 
 def natkey(s):   # zsh's (n) glob order: numbers inside names compared as numbers
@@ -284,8 +318,110 @@ def cmd_add(T, rest):
     # (--no-build: kept, not imported -- the game alone may be a version the pack refuses that its update makes one it plays)
     if nobuild: die(f"{tid}: kept; the next add (its update) or vitarecomp import {tid} imports it", 0)
     run(SELF + ["import", tid])
-    if not os.path.isfile(os.path.join(PACKS, tid, "pack.toml")): die(f"{tid}: imported; there's no game pack for it yet (packs/{tid}/pack.toml)", 0)
+    if os.path.isfile(os.path.join(W, "unsupported")): die(f"{tid}: kept; a version its pack doesn't play (vitarecomp import {tid} --experimental tries it anyway)", 0)
+    if not Game(tid, "add").c.get("MODULES"): die(f"{tid}: imported; no game pack for it", 0)
     for c in ("analyze", "recompile", "build"): run(SELF + [c, tid])
+
+
+def module_dirs():
+    """where the firmware's modules are, in Game.modelf's order: a console dump's, then each installed firmware's, newest first"""
+    ds = [os.path.join(DUMP, "decrypted", "us"), os.path.join(DUMP, "decrypted", "sys", "external")]
+    for sub in (os.path.join("os0", "us"), os.path.join("vs0", "sys", "external")):
+        ds += sorted(glob.glob(os.path.join(glob.escape(os.path.join(DUMP, "firmware")), "*", sub)), key=natkey, reverse=True)
+    return [d for d in ds if os.path.isdir(d)]
+
+
+def cmd_library(rest):
+    """vitarecomp library [move <folder>]: the library's folder; or the library moved there -- renamed when it's the same
+    drive, else copied whole (hard links kept as hard links, links re-pointed into the copy), the copy checked file by
+    file count and size, and only then the original deleted. hub.ini's library_dir names the new place (datadir.py)."""
+    if not rest: say(DUMP); return
+    if rest[0] != "move" or len(rest) < 2: die("vitarecomp library move <folder>")
+    src, dest = os.path.realpath(DUMP), os.path.abspath(rest[1])
+    if not os.path.isdir(src): die(f"there's no library at {DUMP}")
+    if os.path.isdir(dest) and os.listdir(dest): die(f"{dest} isn't empty: choose an empty folder, or a new one")
+    rdest = os.path.realpath(dest)
+    if rdest == src or rdest.startswith(src + os.sep) or src.startswith(rdest + os.sep): die(f"{dest} is inside the library, or holds it")
+    def links_inside(top):   # every link (symbolic link, junction) under top, without following any
+        out, todo = [], [top]
+        while todo:
+            d = todo.pop()
+            with os.scandir(d) as it:
+                for e in it:
+                    if e.is_symlink() or _is_junction(e.path): out.append(e.path)
+                    elif e.is_dir(follow_symlinks=False): todo.append(e.path)
+        return out
+    def target_of(l):   # what a link names (a junction's absolute path without Windows' \\?\ prefix)
+        t = os.readlink(l)
+        for pre in ("\\\\?\\", "\\??\\"):
+            if t.startswith(pre): t = t[len(pre):]
+        return t
+    def repoint(target):   # a link's target: into the library -> the same place in the moved one
+        t = target if os.path.isabs(target) else None
+        if t and (os.path.realpath(t) == src or os.path.realpath(t).startswith(src + os.sep)):
+            return os.path.join(dest, os.path.relpath(os.path.realpath(t), src))
+        return target
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    try:
+        if os.path.isdir(dest): os.rmdir(dest)
+        os.rename(src, dest); say(f"the library moved to {dest} (the same drive: renamed)")
+        moved = True
+    except OSError:
+        moved = False
+    if moved:   # links that named the old place absolutely: pointed into the new one
+        for l in links_inside(dest):
+            t = target_of(l)
+            if os.path.isabs(t) and (t == src or t.startswith(src + os.sep)):
+                nt = os.path.join(dest, os.path.relpath(t, src))
+                if os.path.isdir(nt): link_dir(nt, l)
+                else: remove_file(l); os.symlink(nt, l)
+    else:
+        # sizes first: the space it needs (a file with several hard links counted once)
+        seen, total, nfiles = set(), 0, 0
+        for d, subs, files in os.walk(src):
+            subs[:] = [s for s in subs if not os.path.islink(os.path.join(d, s)) and not _is_junction(os.path.join(d, s))]
+            for f in files:
+                p = os.path.join(d, f)
+                if os.path.islink(p): continue
+                st = os.stat(p); key = (st.st_dev, st.st_ino)
+                if key in seen: continue
+                seen.add(key); total += st.st_size; nfiles += 1
+        free = shutil.disk_usage(os.path.dirname(rdest) if not os.path.isdir(dest) else rdest).free
+        if free < total * 1.02 + (1 << 28): die(f"{dest}: {free / 1e9:.1f} GB free, the library is {total / 1e9:.1f} GB")
+        say(f"copying the library ({total / 1e9:.1f} GB, {nfiles} files) to {dest}")
+        firsts, done, copied, step = {}, 0, 0, 1 << 30
+        for d, subs, files in os.walk(src):
+            rel = os.path.relpath(d, src); od = os.path.join(dest, rel) if rel != "." else dest
+            os.makedirs(od, exist_ok=True)
+            keep = []
+            for s in subs:
+                p = os.path.join(d, s)
+                if os.path.islink(p) or _is_junction(p):
+                    t = target_of(p)
+                    link_dir(repoint(t) if os.path.isabs(t) else os.path.normpath(os.path.join(od, t)), os.path.join(od, s), relative=None if os.path.isabs(t) else t)
+                else: keep.append(s)
+            subs[:] = keep
+            for f in files:
+                p, q = os.path.join(d, f), os.path.join(od, f)
+                if os.path.islink(p): os.symlink(repoint(target_of(p)), q); continue
+                st = os.stat(p); key = (st.st_dev, st.st_ino)
+                if st.st_nlink > 1 and key in firsts:
+                    try: os.link(firsts[key], q); continue
+                    except OSError: pass
+                shutil.copy2(p, q); firsts.setdefault(key, q); done += st.st_size; copied += 1
+                if done >= step: say(f"copied {done / 1e9:.1f} of {total / 1e9:.1f} GB"); step += 1 << 30
+        if copied != nfiles or done != total: die(f"the copy doesn't match ({copied} of {nfiles} files, {done} of {total} bytes): the library stays where it was; delete {dest} and try again")
+        say(f"copied: {copied} files, {done / 1e9:.1f} GB; deleting the original")
+        rmtree(src)
+    # where the launcher (and every stage after it) finds it from now on
+    from datadir import prefs_dir, default_library
+    hub = os.path.join(prefs_dir(ROOT), "hub.ini"); lines = []
+    try: lines = [l for l in open(hub, encoding="utf-8").read().splitlines() if not l.startswith("library_dir=")]
+    except OSError: pass
+    if os.path.realpath(dest) != os.path.realpath(default_library()): lines.append(f"library_dir={dest}")
+    os.makedirs(os.path.dirname(hub), exist_ok=True)
+    with open(hub, "w", encoding="utf-8") as f: f.write("".join(l + "\n" for l in lines))
+    say(f"the library is now {dest}")
 
 
 def _last_line(argv, env):   # `cmd | tail -1`
@@ -301,7 +437,11 @@ class Game:
         self.T = T
         self.W = os.path.join(DUMP, "decrypted", T)
         self.PACK = T.split("_")[0] if re.match(r"[A-Z]{4}[0-9]{5}_", T) else T
+        # its pack: Nativ's (packs/), else one made from the player's copy, in the library (packs.py generate: an
+        # experimental pack, no hooks; cmd_import makes it)
         self.CONF = os.path.join(PACKS, self.PACK, "pack.toml")
+        self.CURATED = os.path.isfile(self.CONF)
+        if not self.CURATED: self.CONF = os.path.join(DUMP, "packs", self.PACK, "pack.toml")
         # VERSION: which of the pack's builds this copy is (import records it from the main program's hash): the pack's
         # per-version settings (HOOKS, GAME_ADDRS, FUNCTION_SEEDS...) branch on it
         vf = os.path.join(self.W, "version")
@@ -321,6 +461,15 @@ class Game:
         # plays with online off and is told which update it needs (runtime/net/net.c net_online_needs)
         ov = (c.get("ONLINE_VERSIONS") or "").split()
         if ov and version not in ov: c["RUN_ENV"] = ((c.get("RUN_ENV") or "") + " RECOMP_ONLINE_NEEDS=" + ",".join(ov)).strip()
+        # LANGUAGES: the languages the game was checked to start in, the only ones its Language setting offers and honours
+        # (runtime/ui/languages.h); an experimental copy gets none, so it runs in English as it always did
+        langs = (c.get("LANGUAGES") or "").split()
+        if langs and version != "unknown":   # (play and the scripted tests alike: a test checks a language through the setting too)
+            for k in ("RUN_ENV", "TEST_ENV"): c[k] = ((c.get(k) or "") + " RECOMP_GAME_LANGUAGES=" + ",".join(langs)).strip()
+        # a copy of a version the pack doesn't play, not tried as experimental (import left <title>/unsupported): nothing
+        # builds it, or another version's hooks would patch unrelated code
+        if os.path.isfile(os.path.join(self.W, "unsupported")) and cmd not in ("import", "versions", "add", "report"):
+            die(f"{T}: this copy is a version packs/{self.PACK}/pack.toml doesn't play: vitarecomp import {T} --experimental tries it anyway (no hooks)")
         self.c = c; self.VERSION = version
         # TITLE_ID: the title id the game is told it runs as (sceAppMgr's, RECOMP_TITLE) -- the pack's unless the pack says otherwise
         self.TITLE_ID = c.get("TITLE_ID") or self.PACK
@@ -399,11 +548,17 @@ def cmd_import(g, src):
             info = subprocess.run([PY, os.path.join(R, "packs.py"), "info", os.path.join(W, "patch0")], env=env_with(TOOLS_ENV), capture_output=True, text=True)
             if info.returncode: sys.stderr.write(info.stderr); sys.exit(info.returncode)
             pv = (info.stdout.split() + ["", "", ""])[2]
-            if not g.VERSIONS or version_of(g.VERSIONS, sha256(e)):
+            if not g.VERSIONS or not g.CURATED or version_of(g.VERSIONS, sha256(e)):   # (a generated pack is made from whatever version this is)
                 run([PY, os.path.join(R, "packs.py"), "layer", os.path.join(W, "app0"), os.path.join(W, "patch0"), os.path.join(W, "app0_patched")], env=env_with(TOOLS_ENV))
                 src = os.path.join(W, "app0_patched")
             else:
                 say(f"{g.T}: its update ({pv}) isn't a version packs/{g.PACK}/pack.toml plays yet -- the game runs without it")
+    # a game Nativ has no pack for: one made from this copy (again each import, unless the player took it over: GENERATED)
+    if not g.CURATED and (not os.path.isfile(g.CONF) or packconf.load(g.CONF, "", {}).get("GENERATED") == "1"):
+        if not os.path.isfile(os.path.join(src, "eboot.bin.elf")): die(f"{g.T}: no game pack for it, and this copy has no decrypted eboot.bin.elf to make one from: add the game itself (vitarecomp add)")
+        run([PY, os.path.join(R, "packs.py"), "generate", src, g.CONF] + module_dirs(), env=env_with(TOOLS_ENV))
+        say(f"{g.T}: experimental: Nativ has no game pack for it, so it plays with one made from this copy (no hooks, no support)")
+        g = Game(g.T, "import")
     os.makedirs(os.path.join(W, "elf"), exist_ok=True); os.makedirs(os.path.join(OUT, "fs"), exist_ok=True)
     app0 = os.path.join(OUT, "fs", "app0")
     if os.path.isfile(os.path.join(src, "eboot.bin.elf")):   # decrypted on this machine (add): each ELF beside its SELF, and the whole app0 (sce_sys too) read in place
@@ -412,7 +567,11 @@ def cmd_import(g, src):
             if not os.path.isfile(f): die(f"cp: {f}: No such file or directory")
             shutil.copyfile(f, os.path.join(W, "elf", os.path.basename(f))); shutil.copymode(f, os.path.join(W, "elf", os.path.basename(f)))
         if os.path.islink(app0) or _is_junction(app0) or not os.path.lexists(app0):   # (a link: re-pointed -- the game, or with its update)
-            link_dir(os.path.realpath(src), app0)
+            # relative when the copy is in the library: the library can then move as a whole (issue #101) and every link
+            # still holds (Windows' junctions are absolute: vitarecomp library move re-points them)
+            real, here = os.path.realpath(src), os.path.realpath(os.path.dirname(app0))
+            inside = real.startswith(os.path.realpath(DUMP) + os.sep)
+            link_dir(real, app0, relative=os.path.relpath(real, here) if inside else None)
     else:
         os.makedirs(app0, exist_ok=True)
         run([PY, os.path.join(DECRYPT, "fself2elf.py"), src, os.path.join(W, "elf")])
@@ -425,8 +584,13 @@ def cmd_import(g, src):
         if not v:
             vs = [e.split("=")[0] for e in g.VERSIONS.split()]
             say(f"{g.T}: this copy's {g.ELF} is no version packs/{g.PACK}/pack.toml plays (it plays {', '.join(vs)}): another version or region, or a modified dump (MaiDump's eboot loads its _m modules)? its hooks won't fit")
-            if not ENV.get("FORCE"): die()
-            v = "unknown"
+            # the player can still try it (vitarecomp import <title> --experimental, the launcher's "try it anyway"; FORCE): as an
+            # experimental copy, with the pack's settings for every version and none of its hooks (packconf.load "unknown")
+            if not (ENV.get("FORCE") or os.path.isfile(os.path.join(W, "experimental"))):
+                with open(os.path.join(W, "unsupported"), "w") as f: f.write(sha256(os.path.join(W, "elf", g.ELF)) + "\n")   # (the launcher's "Try it anyway")
+                die(f"{g.T}: kept, not built: try it anyway with vitarecomp import {g.T} --experimental (the launcher's Try it anyway)", 0)
+            v = "unknown"; say(f"{g.T}: experimental: playing it without the pack's hooks (no support)")
+        rmtree(os.path.join(W, "unsupported"))
         with open(os.path.join(W, "version"), "w") as f: f.write(v + "\n")
         say(f"{g.T}: version {v}")
     run_filtered([PY, os.path.join(RECOMPILER, "imports.py"), os.path.join(W, "elf", g.ELF)], None, first=True)
@@ -482,16 +646,26 @@ def cmd_recompile(g):
     with open(os.path.join(OUT, ".recompile_inputs"), "w", newline="\n") as f: f.write(recompile_inputs(g) + "\n")   # (ready's)
 
 
-def recompile_inputs(g):
-    """what a title's generated code was made from: recompiler/ and its pack.toml (HOOKS, IHOOKS, MODULES, FUNCTION_SEEDS ...),
-    as git hashes a blob of their contents in path order -- dev/build-all.sh's formula before this, so its stamps
-    (recomp/.recompile_inputs) stay valid -- and computed without git, so an install has it too"""
-    files = [f"packs/{g.PACK}/pack.toml"] if os.path.isfile(g.CONF) else []
+def pack_codegen_bytes(path):
+    """a pack.toml as far as the generated code is concerned: its lines less the comment lines, the headless test route
+    (TEST_*) and GENERATED -- so a pack's notes and test route can change without the game being made again (adding a
+    route to a generated pack would otherwise have regenerated it, minutes of a game's next launch)"""
+    keep = [l for l in open(path, "rb").read().splitlines(keepends=True)
+            if not re.match(rb"\s*(#|$)", l) and not re.match(rb"\s*(TEST_[A-Z_]+|GENERATED)\s*=", l)]
+    return b"".join(keep)
+
+
+def recompile_inputs(g, legacy=False):
+    """what a title's generated code was made from: recompiler/ and its pack.toml (HOOKS, IHOOKS, MODULES, FUNCTION_SEEDS ...;
+    pack_codegen_bytes), as git hashes a blob of their contents in path order, computed without git so an install has it too.
+    legacy: the whole pack.toml, the formula before 2026-11-19 (dev/build-all.sh's before that), which ready still accepts"""
+    files = {f"packs/{g.PACK}/pack.toml": g.CONF} if os.path.isfile(g.CONF) else {}   # (a generated pack's, from the library)
     for d, sub, names in os.walk(RECOMPILER):
         sub[:] = [x for x in sub if x != "__pycache__" and not x.startswith(".")]
         # (hidden files aren't the recompiler's: a tar from a Mac leaves ._ metadata beside each file, 2026-10-26)
-        files += [os.path.relpath(os.path.join(d, n), ROOT).replace(os.sep, "/") for n in names if not n.endswith(".pyc") and not n.startswith(".")]
-    data = b"".join(open(os.path.join(ROOT, f), "rb").read() for f in sorted(files, key=lambda f: f.encode()))
+        files.update((os.path.relpath(os.path.join(d, n), ROOT).replace(os.sep, "/"), os.path.join(d, n)) for n in names if not n.endswith(".pyc") and not n.startswith("."))
+    data = b"".join(pack_codegen_bytes(files[f]) if f.endswith("/pack.toml") and not legacy else open(files[f], "rb").read()
+                    for f in sorted(files, key=lambda f: f.encode()))
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
@@ -514,7 +688,10 @@ def cmd_ready(g):
         return open(f, encoding="utf-8").read().strip() if os.path.isfile(f) else ""
     if not os.path.isfile(os.path.join(g.W, "elf", g.ELF)): die(f"{g.T}: not added yet (vitarecomp add, or + Add game in the launcher)")
     remade = False
-    if stamp(".recompile_inputs") != recompile_inputs(g):
+    inputs = recompile_inputs(g)
+    if stamp(".recompile_inputs") != inputs and stamp(".recompile_inputs") == recompile_inputs(g, legacy=True):   # (code made under the old formula from these same inputs: only the stamp moves)
+        with open(os.path.join(g.OUT, ".recompile_inputs"), "w", newline="\n") as f: f.write(inputs + "\n")
+    if stamp(".recompile_inputs") != inputs:
         say(f"{g.T}: the recompiler or the game's pack changed since its code was made: making it again")
         run(SELF + ["analyze", g.T]); run(SELF + ["recompile", g.T]); remade = True
     ver = tools_version()
@@ -532,6 +709,11 @@ def cmd_build(g, mode):
     # BUILD_EXTRA_ENV="A=1 B=2": more settings built into this binary's defaults, after RUN_ENV's (a diagnostic build a player
     # runs as usual, from the launcher: RECOMP_HUD_LOG=2 to log their session's HUD layout)
     run_env = " ".join(x for x in (g.RUN_ENV, ENV.get("BUILD_EXTRA_ENV") or "") if x)
+    # recomp/pgo.profdata (vitarecomp pgo): the game's code compiled with what a recorded session ran most -- branches laid
+    # out for it, hot calls inlined. A function the profile doesn't match (the recompiler changed it since) just compiles
+    # as usual. (Its own set of objects: runtime/build.py keeps one per RECOMP_CFLAGS.)
+    pgo = os.path.join(g.OUT, "pgo.profdata")
+    pgo_flags = f"-fprofile-instr-use={pgo}" if os.path.isfile(pgo) and not ENV.get("RECOMP_NO_PGO") and mode not in ("verify", "profile") and "-fprofile-instr-generate" not in (ENV.get("RECOMP_CFLAGS") or "") else ""
     # the game's own host code (runtime/build.py RECOMP_PACK_SOURCES): every .c in its pack -- hooks.c, a stand-in for its
     # long-gone game server (Killzone's server.c)
     srcs = sorted(glob.glob(os.path.join(glob.escape(os.path.join(PACKS, g.PACK)), "*.c")))
@@ -539,10 +721,45 @@ def cmd_build(g, mode):
     base = os.path.join(g.OUT, g.BASE)
     out, extra = {"verify": (base + "_verify", {"VERIFY": "1"}), "profile": (base + "_prof", {"PROFILE": "1"})}.get(mode, (os.path.join(g.OUT, g.EXE.removesuffix(".exe")), {}))
     if g.windows: extra["TARGET"] = "windows"
+    if pgo_flags: extra["RECOMP_CFLAGS"] = " ".join(x for x in (ENV.get("RECOMP_CFLAGS") or "", pgo_flags) if x); say(f"{g.T}: built with its profile ({os.path.basename(pgo)})")
     mods = [os.path.join(g.OUT, "mod_" + m) for m in g.MODS]
     run([PY, os.path.join(RUNTIME, "build.py"), base, out] + mods, env=env_with(e, extra))
     if mode not in ("verify", "profile") and not ENV.get("RECOMP_BIN"):   # (ready's: which tools built the play program)
         with open(os.path.join(g.OUT, ".built_version"), "w", newline="\n") as f: f.write(tools_version() + "\n")
+
+
+def llvm_profdata():
+    """the profile merger that goes with this platform's clang, or None"""
+    if sys.platform == "darwin":
+        r = subprocess.run(["xcrun", "--find", "llvm-profdata"], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip(): return r.stdout.strip()
+    if WINDOWS or ENV.get("TARGET") == "windows":
+        wt = ENV.get("ATIV_WIN_TOOLCHAIN") or os.path.join(os.path.expanduser("~"), "toolchains", "ativ-win")
+        p = os.path.join(wt, "llvm-mingw", "bin", "llvm-profdata" + (".exe" if WINDOWS else ""))
+        if os.path.isfile(p): return p
+    return shutil.which("llvm-profdata") or next((shutil.which(f"llvm-profdata-{v}") for v in range(22, 13, -1) if shutil.which(f"llvm-profdata-{v}")), None)
+
+
+def cmd_pgo(g, rec, frames, frm):
+    """vitarecomp pgo: an instrumented build plays a recorded session (unpaced from <from>, as dev/bench.sh), its counts merged
+    into recomp/pgo.profdata, which every later build of the game uses (cmd_build)"""
+    rec = os.path.abspath(rec or "")
+    if not (os.path.isfile(os.path.join(rec, "input.txt")) and os.path.isdir(os.path.join(rec, "savedata0"))): die("vitarecomp pgo <title> <recording folder: input.txt and savedata0/> [frames] [from]")
+    pd = llvm_profdata()
+    if not pd: die("vitarecomp pgo: no llvm-profdata (the LLVM tools that go with clang) on this machine")
+    raw = os.path.join(g.OUT, "pgo_raw"); rmtree(raw); os.makedirs(raw)
+    env = {"RECOMP_BIN": "pgo", "RECOMP_CFLAGS": " ".join(x for x in (ENV.get("RECOMP_CFLAGS") or "", "-fprofile-instr-generate") if x)}
+    say(f"{g.T}: an instrumented build"); run(SELF + ["build", g.T], env=env_with(env))
+    frames, frm = frames or "3300", frm or "600"
+    say(f"{g.T}: playing {rec} to frame {frames} with it")
+    run(SELF + ["test", g.T], env=env_with(dict(env, TEST_SAVES=os.path.join(rec, "savedata0"), TEST_TOUCH="", TEST_FRAMES=frames, TEST_COVERAGE="0",
+        EXTRA_ENV=f"RECOMP_GFX=gpu RECOMP_SHADERS= RECOMP_CLOCK=fixed RECOMP_NO_MSPACE=1 RECOMP_INPUT_PLAY={os.path.join(rec, 'input.txt')} RECOMP_UNPACED={frm} RECOMP_GPU_PRESENT_NOSYNC=1 LLVM_PROFILE_FILE={os.path.join(raw, '%p-%m.profraw')}")))
+    profs = sorted(glob.glob(os.path.join(glob.escape(raw), "*.profraw")))
+    if not profs: die(f"{g.T}: the run left no profile in {raw}")
+    run([pd, "merge", "-o", os.path.join(g.OUT, "pgo.profdata")] + profs)
+    rmtree(raw)
+    say(f"{g.T}: profile kept in {os.path.join(g.OUT, 'pgo.profdata')}; building with it")
+    run(SELF + ["build", g.T])
 
 
 def game_env(g, words, extra):
@@ -606,12 +823,42 @@ def cmd_run(g, frames):
         rc = subprocess.run(ENV["ATIV_PRE_LAUNCH"], shell=True).returncode
         if rc: sys.exit(rc)
     try:
-        if os.path.isfile(os.path.join(OUT, "session.log")): os.replace(os.path.join(OUT, "session.log"), os.path.join(OUT, "session.prev.log"))
-        e = game_env(g, g.RUN_ENV.split() + (ENV.get("EXTRA_ENV") or "").split(), fixed)
-        rc = tee_run(g.exe_argv(os.path.join(OUT, g.EXE)) + [g.BASE + ".img", g.entry(), frames or "100000000000"], e, OUT, os.path.join(OUT, "session.log"))
+        # a run that stops at code the analysis missed (exit 2: the host recorded it) is built again with it and started again,
+        # a few times over -- a new game's first hours (every game with no pack of its own) find such code as they go
+        for attempt in range(4):
+            if os.path.isfile(os.path.join(OUT, "session.log")): os.replace(os.path.join(OUT, "session.log"), os.path.join(OUT, "session.prev.log"))
+            e = game_env(g, g.RUN_ENV.split() + (ENV.get("EXTRA_ENV") or "").split(), fixed)
+            rc = tee_run(g.exe_argv(os.path.join(OUT, g.EXE)) + [g.BASE + ".img", g.entry(), frames or "100000000000"], e, OUT, os.path.join(OUT, "session.log"))
+            found = take_missed(g, os.path.join(OUT, "missed_functions.txt"))
+            if rc != 2 or not found or attempt == 3: break
+            say(f"{g.T}: the game reached code its build had missed ({found} new): building it again with that code, then starting it again")
+            for c in ("analyze", "recompile", "build"): run(SELF + [c, g.T])
     finally:
         if ENV.get("ATIV_POST_EXIT"): subprocess.run(ENV["ATIV_POST_EXIT"], shell=True)
     sys.exit(rc)
+
+
+def take_missed(g, missed):
+    """the functions a run found the analysis missed (the host's missed_functions.txt: it stops at a call into code that
+    wasn't recompiled) into the seeds analyze reads -- a firmware module's as an offset into $SEEDS/<module>.txt, the
+    rest the game's analysis/seeds.txt; how many were new"""
+    W, new = g.W, 0
+    if os.path.isfile(missed) and os.path.getsize(missed):
+        for ln in open(missed).read().splitlines():
+            if not ln.split(): continue
+            a, kind = ln.split()[0], " ".join(ln.split()[1:])
+            f, line = os.path.join(W, "analysis", "seeds.txt"), f"{a} {kind}"
+            for i, m in enumerate(g.MODS):
+                b = g.mod_base(i)
+                if b <= int(a, 0) < b + 0x1000000 and not g.modelf(m).startswith(os.path.join(W, "elf") + os.sep):
+                    os.makedirs(g.SEEDS, exist_ok=True); f = os.path.join(g.SEEDS, m + ".txt"); line = f"{int(a, 0) - b:#x} {kind}"
+            have = open(f).read().splitlines() if os.path.isfile(f) else []
+            new += line not in have
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            with open(f, "w") as o: o.write("".join(x + "\n" for x in sorted(set(have + [line]))))
+            say(f"the run found a function the analysis missed: {line} in {os.path.basename(f)} (re-run analyze, recompile, build)")
+    rmtree(missed)
+    return new
 
 
 def fresh_fs(g, td):
@@ -629,10 +876,14 @@ def test_timeout(g):   # a scripted run's limit in seconds: TIMEOUT for one run,
 
 
 def timed(argv, env, cwd, stdout, stderr, seconds):
-    """`timeout <seconds> cmd || true`: stopped (SIGTERM) when the time is up"""
+    """`timeout <seconds> cmd || true`: stopped (SIGTERM) when the time is up, killed if it doesn't stop. A wedged
+    run can't take SIGTERM: one whose code pages couldn't be read back from an external disk faulted in every thread
+    for two hours past its 15 minutes (2026-11-20)"""
     p = start_game(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr)
     try: return p.wait(timeout=seconds)
-    except subprocess.TimeoutExpired: p.terminate(); return p.wait()
+    except subprocess.TimeoutExpired: p.terminate()
+    try: return p.wait(timeout=20)
+    except subprocess.TimeoutExpired: p.kill(); return p.wait()
 
 
 def cmd_test(g):
@@ -650,24 +901,11 @@ def cmd_test(g):
         ("RECOMP_GFX_COVERAGE", "" if ENV.get("TEST_COVERAGE") == "0" else "gfxcov.json"), ("RECOMP_TITLE", g.TITLE_ID), ("RECOMP_GAME_NAME", g.NAME), ("RECOMP_INPUT", g.TEST_INPUT),
         ("RECOMP_TOUCH", g.TEST_TOUCH), ("RECOMP_HEADLESS", "1"), ("RECOMP_FS", "fs"), ("RECOMP_LOG", "0"), ("RECOMP_SHOT", every or frames),
         ("RECOMP_SHOT_LAST", frames)])   # (a series too ends at the test frame: it ran on to the timeout, 15 minutes for shots it had long since taken)
+    if ENV.get("TEST_WINDOW") == "1": e.pop("RECOMP_HEADLESS", None)   # TEST_WINDOW=1: in a window, for what only the window does (present pacing, frame generation, the overlay)
     with open(os.path.join(td, "test.log"), "wb") as log:
         timed(g.exe_argv(os.path.join(OUT, g.EXE)) + [os.path.join("..", g.BASE + ".img"), g.entry(), "100000000000"], e, td, subprocess.DEVNULL, log,
               test_timeout(g))
-    missed = os.path.join(td, "missed_functions.txt")
-    if os.path.isfile(missed) and os.path.getsize(missed):
-        # each address to its module: a firmware module's as an offset into $SEEDS/<module>.txt, the rest the game's
-        for ln in open(missed).read().splitlines():
-            if not ln.split(): continue
-            a, kind = ln.split()[0], " ".join(ln.split()[1:])
-            f, line = os.path.join(W, "analysis", "seeds.txt"), f"{a} {kind}"
-            for i, m in enumerate(g.MODS):
-                b = g.mod_base(i)
-                if b <= int(a, 0) < b + 0x1000000 and not g.modelf(m).startswith(os.path.join(W, "elf") + os.sep):
-                    os.makedirs(g.SEEDS, exist_ok=True); f = os.path.join(g.SEEDS, m + ".txt"); line = f"{int(a, 0) - b:#x} {kind}"
-            have = open(f).read().splitlines() if os.path.isfile(f) else []
-            with open(f, "w") as o: o.write("".join(x + "\n" for x in sorted(set(have + [line]))))
-            say(f"the run found a function the analysis missed: {line} in {os.path.basename(f)} (re-run analyze, recompile, build)")
-    rmtree(missed)
+    take_missed(g, os.path.join(td, "missed_functions.txt"))
     shot = os.path.join(td, "shot_%05d.ppm" % int(frames))
     if not os.path.isfile(shot):
         say(f"no frame {frames} (see {os.path.join(td, 'test.log')})")
@@ -761,7 +999,7 @@ def cmd_recipes(g):
 SHIPS = ("vitarecomp", "README.md", "LICENSE", "THIRD_PARTY.md", "requirements.txt", "launcher/", "pipeline/", "recompiler/",
          "decrypt/", "runtime/", "packs/", "third_party/", "assets/brand/png/", "assets/brand/nativ.ico", "assets/brand/nativ.icns",
          "dev/framediff.py")   # (check's comparison: an install can gate itself)
-NOT_SHIPPED = ("decrypt/vitadecrypt/tests/", "runtime/tests/", "runtime/gfx/shaders/", "runtime/gfx/fsr/passes/", "runtime/gfx/fsr/build.sh", "runtime/gfx/fsr/passes.py", "runtime/gfx/fsr/clears.glsl", "runtime/gfx/fsr/ffx_fsr3upscaler_callbacks_nativ.h", "runtime/debug/gfxreplay.c",
+NOT_SHIPPED = ("decrypt/vitadecrypt/tests/", "runtime/tests/", "runtime/gfx/shaders/", "runtime/gfx/fsr/passes/", "runtime/gfx/fsr/build.sh", "runtime/gfx/framegen/build.sh", "runtime/gfx/framegen/common.glsl", "runtime/gfx/framegen/reduce.comp", "runtime/gfx/framegen/search.comp", "runtime/gfx/framegen/pick.comp", "runtime/gfx/framegen/warp.comp", "runtime/gfx/framegen/stat.comp", "runtime/gfx/framegen/fsearch.comp", "runtime/gfx/framegen/project.comp", "runtime/gfx/fsr/passes.py", "runtime/gfx/fsr/clears.glsl", "runtime/gfx/fsr/ffx_fsr3upscaler_callbacks_nativ.h", "runtime/debug/gfxreplay.c",
                "runtime/debug/build_replay.sh", "third_party/kenney-prompts/make.py")
 BUILT = ("launcher/nativ", "launcher/nativ.exe", "launcher/SDL3.dll", "launcher/libSDL3.so.0")   # (the launcher as built here: untracked, shipped when present)
 DIST_LIST = ".nativ-dist"   # (the files a dist wrote: the next one over it removes those it no longer ships, and only those)
@@ -818,7 +1056,7 @@ def cmd_update_check():
     kind, _, repo = open(chan, encoding="utf-8").read().strip().partition(" ")
     if kind != "github" or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo): return
     from datadir import prefs_dir
-    cache = os.path.join(prefs_dir(), "update-check.json"); now = time.time(); latest = None
+    cache = os.path.join(prefs_dir(ROOT), "update-check.json"); now = time.time(); latest = None
     try:
         c = json.load(open(cache, encoding="utf-8"))
         if c.get("repo") == repo and now - c.get("at", 0) < 20 * 3600: latest = c
@@ -867,6 +1105,23 @@ def _machine():   # about.txt's lines on the computer: what the logs don't say
             ("memory", f"{ram / 2**30:.0f} GB" if ram else "unknown")]
 
 
+def cmd_gaps(g):
+    """the runtime's gaps.json (runtime/core/main.c) of the last play session and the last test, as a table"""
+    any_ = False
+    for label, path in (("play", os.path.join(g.OUT, "gaps.json")), ("test", os.path.join(g.OUT, g.TD, "gaps.json"))):
+        if not os.path.isfile(path): continue
+        try: d = json.load(open(path, encoding="utf-8"))
+        except (OSError, ValueError) as e: say(f"{label}: {path} unreadable ({e})"); continue
+        any_ = True
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(path)))
+        imps = sorted(d.get("imports", []), key=lambda i: -int(i.get("calls", 0)))
+        print(f"{label} ({when}, {d.get('frames', 0)} frames): {len(imps)} import{'s' if len(imps) != 1 else ''} not implemented")
+        for i in imps:
+            print(f"  {int(i.get('calls', 0)):>9}  {i.get('name', '?'):<44} first at frame {i.get('first_frame', '?')}, from {i.get('first_caller', '?')}, returns {i.get('returns', '?')}")
+        if d.get("stopped"): print(f"  stopped by {d['stopped']}")
+    if not any_: say(f"no gaps.json yet for {g.T}: play or test it first")
+
+
 def cmd_report(T):
     """a bug report: one zip of what a problem needs and nothing private: the game's last two session logs, the launcher's
     log, both settings files, the newest F5 frame history, and about.txt (versions, the computer). No game files, saves,
@@ -884,8 +1139,9 @@ def cmd_report(T):
     home = os.path.expanduser("~")
     def private(b): return b.replace(home.encode(), b"~").replace(home.replace("\\", "/").encode(), b"~")
     files = [(os.path.join(OUT, "session.log"), "session.log"), (os.path.join(OUT, "session.prev.log"), "session.prev.log"),
-             (os.path.join(prefs_dir(), "launcher.log"), "launcher.log"), (os.path.join(prefs_dir(), "launcher.prev.log"), "launcher.prev.log"),
-             (os.path.join(OUT, "settings.ini"), "settings-game.ini"), (os.path.join(prefs_dir(), "settings.ini"), "settings.ini")]
+             (os.path.join(prefs_dir(ROOT), "launcher.log"), "launcher.log"), (os.path.join(prefs_dir(ROOT), "launcher.prev.log"), "launcher.prev.log"),
+             (os.path.join(OUT, "settings.ini"), "settings-game.ini"), (os.path.join(prefs_dir(ROOT), "settings.ini"), "settings.ini"),
+             (os.path.join(OUT, "gaps.json"), "gaps.json")]
     f5 = sorted(glob.glob(os.path.join(glob.escape(OUT), "captures", "f5_*")), key=os.path.getmtime)
     f5 = f5[-1] if f5 else ""
     stamp = lambda p: time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(p)))
@@ -917,11 +1173,14 @@ def main(argv):
     if cmd == "licenses": return run([PY, os.path.join(R, "licenses.py")] + argv[1:], env=env_with({"ATIV_DUMP": DUMP}), check=False).returncode
     if cmd == "add": cmd_add(T, argv[2:]); return 0
     if cmd == "dist": cmd_dist(T); return 0
+    if cmd == "library": cmd_library(argv[1:]); return 0
     if cmd == "report": cmd_report(T); return 0
-    if cmd not in ("import", "analyze", "recompile", "build", "ready", "run", "test", "capture", "replay", "accept", "check", "coverage", "verify", "recipes", "versions"):
+    if cmd not in ("import", "analyze", "recompile", "build", "ready", "run", "test", "capture", "replay", "accept", "check", "coverage", "verify", "recipes", "versions", "pgo", "steam", "gaps"):
         usage(); return 1
     g = Game(T, cmd)
     arg3 = argv[2] if len(argv) > 2 else ""
+    if cmd == "import" and arg3 == "--experimental":   # (the player chose to try a version the pack doesn't play: kept)
+        os.makedirs(g.W, exist_ok=True); open(os.path.join(g.W, "experimental"), "w").close(); arg3 = ""
     if cmd == "import": cmd_import(g, arg3)
     elif cmd == "analyze": cmd_analyze(g)
     elif cmd == "recompile": cmd_recompile(g)
@@ -929,6 +1188,12 @@ def main(argv):
     elif cmd == "ready": cmd_ready(g)
     elif cmd == "run": cmd_run(g, arg3)
     elif cmd == "test": cmd_test(g)
+    elif cmd == "gaps": cmd_gaps(g)
+    elif cmd == "pgo": cmd_pgo(g, arg3, argv[3] if len(argv) > 3 else "", argv[4] if len(argv) > 4 else "")
+    elif cmd == "steam":
+        exe = ENV.get("NATIV_LAUNCHER_EXE") or os.path.join(ROOT, "launcher", "nativ" + (".exe" if WINDOWS else ""))
+        art = os.path.join(linked_dir(os.path.join(g.OUT, "fs", "app0")), "sce_sys")
+        run([PY, os.path.join(R, "steam.py"), "add", g.T, g.NAME or g.T, exe] + ([art] if os.path.isdir(art) else []))
     elif cmd == "capture": cmd_capture(g, arg3)
     elif cmd == "replay":
         if not arg3: die("vitarecomp replay: a frame number")

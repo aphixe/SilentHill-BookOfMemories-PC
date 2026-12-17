@@ -70,6 +70,8 @@
 #define E_ILLEGAL_ATTR          0x8002000Eu
 #define E_WAIT_CANCEL           0x80028007u   /* CancelMsgPipe woke the waiter */
 #define E_UNKNOWN_CALLBACK_ID   0x800280A1u
+#define E_NOT_IMPLEMENTED       0x80020002u
+#define E_UNKNOWN_TIMER_ID      0x80028241u   /* vitasdk's value; not seen in firmware here */
 #define E_UNKNOWN_RW_LOCK_ID    0x800281E1u
 #define E_RW_LOCK_RECURSIVE     0x800281E2u   /* the writer locks a non-recursive lock again (or a reader asks to write) */
 #define E_RW_LOCK_NOT_OWNED     0x800281E4u   /* an unlock by a thread holding nothing that way */
@@ -99,7 +101,8 @@ typedef struct Thread {
 	char name[32];
 	Cpu *cpu;
 	pthread_t th;
-	int started, done, deleted;
+	int started, done, deleted;  /* done: it ended and is DORMANT (started stays set; StartThread runs it again, below) */
+	uint32_t ends;               /* how many runs have ended: a WaitThreadEnd sleeper that a restart outpaces still sees its run end */
 	uint32_t status;
 	uint32_t wait_type, wait_id; /* what it is blocked on (GetThreadInfo's status WAITING) */
 	uint32_t tls, tls_keys;      /* its TLS block (TPIDRURO) and sceKernelGetTLSAddr's keys: a fiber running under it shares both */
@@ -123,6 +126,8 @@ static pthread_mutex_t klock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t kcond = PTHREAD_COND_INITIALIZER;   /* thread ends */
 static __thread uint32_t cur_tid = 0x40010003;              /* the main thread's */
 static __thread Thread *cur_thread;                         /* 0 on the main thread */
+/* the calling guest thread's name and uid, for a report (main.c's bad call): "main" on the main thread */
+const char *kernel_thread_name(uint32_t *uid) { if (uid) *uid = cur_thread ? cur_thread->uid : 0; return cur_thread ? cur_thread->name : "main"; }
 int waitstats_on(void); uint64_t waitstats_now(void); void waitstats_begin(uint64_t t0); void waitstats_wait(uint64_t t0, uint64_t woken_at); void waitstats_sleep(uint64_t t0); void waitstats_name(const char *n);   /* (debug/waitstats.c) */
 #define SELF() (cur_thread ? cur_thread : &main_thread)
 uint32_t recomp_cur_tid(void) { return cur_tid; }           /* the calling host thread's guest uid (verify.c's RECOMP_WATCH_*) */
@@ -241,7 +246,11 @@ static void sched_hand(int slot, Thread *from, int why) {
 	pthread_cond_signal(&n->s_cv);
 }
 static void sched_release(Thread *t, int why) { int slot = t->s_slot; sched_slot[slot] = 0; sched_hand(slot, t, why); }   /* sched_m held, t in S_RUN */
-static void sched_wait_turn(Thread *t) { while (t->s_state != S_RUN) pthread_cond_wait(&t->s_cv, &sched_m); }   /* sched_m held */
+/* A context switch clears the exclusive monitor (the firmware's scheduler, like any exception return, leaves none set), so
+ * an ldrex before a thread or fiber was switched out and a strex after it must fail and the loop read again. The monitor is
+ * per host thread here, so the points where a guest thread or fiber is switched back in drop it. */
+static void excl_drop(void) { recomp_excl_valid = 0; }
+static void sched_wait_turn(Thread *t) { while (t->s_state != S_RUN) pthread_cond_wait(&t->s_cv, &sched_m); excl_drop(); }   /* sched_m held */
 static void sched_get_slot(Thread *t, int front) {   /* sched_m held: a free slot it may use (nobody waiting can use it), else the list */
 	int slot = sched_free_slot(t);
 	if (slot >= 0) sched_take(t, slot);
@@ -355,6 +364,8 @@ static void sched_tick(uint64_t now) {
 				Thread *h = sched_slot[i];
 				if (!h || !sched_allowed(w, i) || now - h->s_quiet < sched_quantum) continue;
 				if (w->prio > h->prio || (victim && h->prio <= victim->prio)) continue;   /* w outranks or ties it (a tie: its quantum is over) */
+				if (w->prio == h->prio && !sched_rr) continue;   /* run-to-block (RECOMP_SCHED_RR=0): an equal never takes the core. A holder the
+				                                                  * host OS had descheduled looked quiet for a quantum, and lost it (kernel_test 2b, loaded machine) */
 				victim = h; to = w;
 			}
 		if (!victim) break;
@@ -496,7 +507,7 @@ static void h_create_thread(Cpu *c) {   /* (name, entry, priority, stack size, a
 static void thread_done(Thread *t, uint32_t status) {
 	sched_thread_exit(t);
 	pthread_mutex_lock(&klock);
-	t->status = status; t->done = 1;
+	t->status = status; t->done = 1; t->ends++;
 	pthread_cond_broadcast(&kcond);
 	pthread_mutex_unlock(&klock);
 }
@@ -536,7 +547,13 @@ static void spawn(Thread *t, Cpu *n) {
 static void h_start_thread(Cpu *c) {   /* (uid, arg size, arg block): the block is copied to the new stack */
 	Thread *t = thread_of(A0);
 	if (!t || t == &main_thread) { RET(E_UNKNOWN_THREAD_ID); return; }
-	if (t->started) { RET(E_NOT_DORMANT); return; }
+	pthread_mutex_lock(&klock);
+	if (t->started && !t->done) { pthread_mutex_unlock(&klock); RET(E_NOT_DORMANT); return; }
+	/* an ended thread is DORMANT, not gone: it runs again from its entry on its own stack with the new arguments, at its
+	 * initial priority, its previous exit status no longer reported. The previous run's host thread is detached and has
+	 * only to return (it touches nothing of t after thread_done), so a new one takes over; the scheduler admits t afresh */
+	if (t->done) { t->done = 0; t->wait_type = t->wait_id = 0; t->prio = t->init_prio; t->cb_pending = 0; t->fiber = 0; }
+	pthread_mutex_unlock(&klock);
 	Cpu *n = calloc(1, sizeof *n);
 	uint32_t sp = t->stack + t->stack_size - 16, size = A1;
 	if (size && A2) { sp = (sp - size) & ~7u; memcpy(G(sp), G(A2), size); }
@@ -621,19 +638,20 @@ static void h_wait_thread_end(Cpu *c) {   /* (uid, *status, *timeout) -> 0, the 
 	pthread_mutex_lock(&klock);
 	if (me) cb_publish(me, &klock, &kcond);
 	int b = 0;   /* the slot is given up only if it actually sleeps, and taken back once klock is released */
-	while (!t->done && !(me && cb_pending(me))) {
+	const uint32_t gen = t->ends;   /* a restart can clear done before this sleeper runs: the run it waited for ended all the same */
+	while (!t->done && t->ends == gen && !(me && cb_pending(me))) {
 		if (!b) b = sched_block_begin();
 		if (timed ? pthread_cond_timedwait(&kcond, &klock, &ts) == ETIMEDOUT : pthread_cond_wait(&kcond, &klock) != 0) break;
 	}
 	if (me) cb_publish(me, 0, 0);
-	int done = t->done;
+	int done = t->done || t->ends != gen; uint32_t status = t->status;
 	pthread_mutex_unlock(&klock);
 	thread_waits(0, 0);
 	if (b) sched_block_end();
 	if (!done && me && cb_pending(me)) { timeout_left(A2, timed, &ts); RET(E_CB_RETRY); return; }
 	if (!done) { if (A2) WR32(A2, 0); RET(E_WAIT_TIMEOUT); return; }
 	timeout_left(A2, timed, &ts);
-	if (A1) WR32(A1, t->status);
+	if (A1) WR32(A1, status);
 	RET(0);
 }
 static void h_thread_exit_status(Cpu *c) {
@@ -730,7 +748,7 @@ static void h_abort_handler(Cpu *c) {   /* libc's abort() ends here; a stub that
 }
 
 /* ---- sync objects */
-enum { SEMA = 1, MUTEX, LWMUTEX, LWCOND, EVF, KCOND, SEVENT, RWLOCK, MSGPIPE, CALLBACK };
+enum { SEMA = 1, MUTEX, LWMUTEX, LWCOND, EVF, KCOND, SEVENT, RWLOCK, MSGPIPE, CALLBACK, TIMER };
 /* a thread blocked on an object: what it waits for and the condition variable it sleeps on (one
  * per host thread: a thread waits on one object at a time, and a pthread condition may serve
  * different mutexes over time), so a wake is one signal to one thread */
@@ -759,6 +777,8 @@ typedef struct {
 	struct { uint32_t tid; int n; } *readers; int nreaders, readers_cap;   /* a reader-writer lock's readers and their counts (owner/count: the writer) */
 	uint8_t *ring; int cap, used, rpos;   /* a message pipe's bytes: a ring of the created size */
 	uint32_t func, common, notify_arg, notifier; int ncount;   /* a callback: its function and common argument; the notifications not yet delivered */
+	uint64_t tbase; int trunning;   /* a timer: running, the guest clock at which its count was 0; stopped, the count itself */
+	int ev_armed, ev_type, ev_repeat; uint64_t ev_sched, ev_interval;   /* a timer's event (SetTimerEvent): when (on the timer's count), its type, repeat; its state is bits & 1 */
 } Obj;
 static __thread pthread_cond_t *my_cv;
 static pthread_cond_t *wait_cv(void) { if (!my_cv) { my_cv = malloc(sizeof *my_cv); pthread_cond_init(my_cv, 0); } return my_cv; }
@@ -766,9 +786,16 @@ static pthread_cond_t *wait_cv(void) { if (!my_cv) { my_cv = malloc(sizeof *my_c
  * object stays allocated, so a stale uid or pointer is an error rather than a crash), and the
  * lightweight ones also indexed by their guest work area */
 #define OBJ_PAGE 1024
-static Obj **obj_pages[1024];
+/* the page directory spans the whole uid space (0x40020001 + 2 * index stays below 0x80000000; 4 MB of zero pages the
+ * OS maps only where they're used): uids are never reused, and a game that creates and deletes lightweight mutexes all
+ * the time (Phantasy Star Nova) passed the old 1024 pages (1,048,576 objects) after about an hour: the index past the
+ * directory read the next static as a page pointer and stored through it, a crash at host address 0x1 (found and fixed
+ * in Luufen's fork, 5012ec8). Not addressed: a deleted object stays allocated (~250 bytes), so such a game grows by
+ * that per object; freeing it needs a reclamation scheme a thread paused mid-call can't defeat */
+#define OBJ_DIR (1 << 19)
+static Obj **obj_pages[OBJ_DIR];
 static int nobjs;
-static Obj *obj_at(uint32_t i) { Obj **p = i / OBJ_PAGE < 1024 ? obj_pages[i / OBJ_PAGE] : 0; return p ? p[i % OBJ_PAGE] : 0; }
+static Obj *obj_at(uint32_t i) { Obj **p = i / OBJ_PAGE < OBJ_DIR ? obj_pages[i / OBJ_PAGE] : 0; return p ? p[i % OBJ_PAGE] : 0; }
 typedef struct WorkNode { Obj *o; struct WorkNode *next; } WorkNode;
 static WorkNode *by_work_hash[1 << 16];
 static Obj *new_obj(int kind, uint32_t name, uint32_t attr) {
@@ -777,6 +804,7 @@ static Obj *new_obj(int kind, uint32_t name, uint32_t attr) {
 	o->kind = kind; o->attr = attr;
 	snprintf(o->name, sizeof o->name, "%s", name ? (char *)G(name) : "");
 	pthread_mutex_lock(&klock);
+	if (nobjs >= 0x1ffeffff) { fprintf(stderr, "kernel: object uids used up (%d objects made): stopping\n", nobjs); abort(); }   /* (loudly: ~600 hours of the fastest creator seen) */
 	o->uid = 0x40020001 + 2 * nobjs;
 	if (!obj_pages[nobjs / OBJ_PAGE]) obj_pages[nobjs / OBJ_PAGE] = calloc(OBJ_PAGE, sizeof(Obj *));
 	obj_pages[nobjs / OBJ_PAGE][nobjs % OBJ_PAGE] = o;
@@ -826,6 +854,8 @@ static void dequeue(Obj *o, Waiter *w) {
 	if (w->next) w->next->prev = w->prev; else o->tail = w->prev;
 	w->next = w->prev = 0; o->nwait--;
 }
+static void timer_fire(Obj *o);   /* (timers, below) */
+static uint64_t timer_slice_us(Obj *o);
 static void wake(Obj *o, Waiter *w, uint32_t result) { dequeue(o, w); w->result = result; if (waitstats_on()) w->wake_ns = waitstats_now(); __atomic_store_n(&w->woken, 1, __ATOMIC_RELEASE); pthread_cond_signal(w->cv); }
 /* RECOMP_WAIT_SPIN_US=n: a wait spins up to n us for its wake before it sleeps (o->m let go meanwhile). A job system's
  * hand-offs come within microseconds; a sleep and a wake cost more than that under load (RECOMP_WAIT_STATS: 8-13 us on
@@ -858,8 +888,21 @@ static uint32_t wait_on(Obj *o, Waiter *w, uint32_t timeout_p, uint32_t edelete,
 		pthread_mutex_lock(&o->m);
 	}
 	while (!w->woken && !o->deleted && !(t && cb_pending(t))) {
+		if (o->kind == TIMER) {   /* nothing signals a timer's expiry: the waiters look at the timer's count themselves, in slices of the real time that count needs */
+			timer_fire(o);
+			if (w->woken) break;
+		}
 		if (!b) b = sched_block_begin();   /* the slot goes before the first sleep (o->m held: giving it up never waits) */
-		if (!timed) pthread_cond_wait(w->cv, &o->m);
+		if (o->kind == TIMER) {
+			struct timespec sl; clock_gettime(CLOCK_REALTIME, &sl);
+			uint64_t us = timer_slice_us(o);
+			sl.tv_sec += us / 1000000; sl.tv_nsec += (us % 1000000) * 1000;
+			if (sl.tv_nsec >= 1000000000) { sl.tv_sec++; sl.tv_nsec -= 1000000000; }
+			int past = timed && (ts.tv_sec < sl.tv_sec || (ts.tv_sec == sl.tv_sec && ts.tv_nsec < sl.tv_nsec));   /* the wait's own deadline comes first */
+			pthread_cond_timedwait(w->cv, &o->m, past ? &ts : &sl);
+			if (past) { struct timespec now; clock_gettime(CLOCK_REALTIME, &now); if (now.tv_sec > ts.tv_sec || (now.tv_sec == ts.tv_sec && now.tv_nsec >= ts.tv_nsec)) break; }
+		}
+		else if (!timed) pthread_cond_wait(w->cv, &o->m);
 		else if (pthread_cond_timedwait(w->cv, &o->m, &ts) == ETIMEDOUT) break;
 	}
 	if (t) cb_publish(t, 0, 0);
@@ -1191,6 +1234,29 @@ static void h_set_evf(Cpu *c) {
 	RET(0);
 }
 static void h_clear_evf(Cpu *c) { Obj *o = by_uid(A0, EVF); if (!o) { RET(E_UNKNOWN_EVF_ID); return; } pthread_mutex_lock(&o->m); o->bits &= A1; pthread_mutex_unlock(&o->m); RET(0); }   /* (uid, bits to keep) */
+/* sceKernelCancelEventFlag(uid, pattern, *numWaitThreads): every waiter is released with WAIT_CANCEL, then the pattern
+ * is the one given and *numWaitThreads how many were released (Vita3K's Event::cancel). It was unimplemented: 0 and no
+ * wake, and Phantasy Star Nova, which kicks its worker threads with it, hung after its first frame (found in Luufen's
+ * fork, ceda33e) */
+static uint32_t cancel_waiters(Obj *o) { uint32_t n = 0; while (o->head) { wake(o, o->head, E_WAIT_CANCEL); n++; } return n; }   /* (o->m held) */
+static void h_cancel_evf(Cpu *c) {
+	Obj *o = by_uid(A0, EVF); if (!o) { RET(E_UNKNOWN_EVF_ID); return; }
+	pthread_mutex_lock(&o->m); uint32_t n = cancel_waiters(o); o->bits = A1; pthread_mutex_unlock(&o->m);
+	if (A2) WR32(A2, n);
+	RET(0);
+}
+/* sceKernelCancelSema(uid, setCount, *numWaitThreads): the same for a semaphore -- every waiter released with WAIT_CANCEL,
+ * then the count is setCount (a negative one: the count it was created with; more than its maximum is refused before
+ * anything changes) and *numWaitThreads how many were released. Unimplemented, it returned 0 and woke no one: Need for
+ * Speed Most Wanted calls it about 1,300 times a second (2026-11-21). */
+static void h_cancel_sema(Cpu *c) {
+	Obj *o = by_uid(A0, SEMA); if (!o) { RET(E_UNKNOWN_SEMA_ID); return; }
+	const int32_t set = (int32_t)A1;
+	if (o->max && set > o->max) { RET(E_ILLEGAL_COUNT); return; }
+	pthread_mutex_lock(&o->m); uint32_t n = cancel_waiters(o); o->count = set < 0 ? o->init : set; pthread_mutex_unlock(&o->m);
+	if (A2) WR32(A2, n);
+	RET(0);
+}
 static void h_delete_evf(Cpu *c) { h_delete_uid(c, EVF, E_UNKNOWN_EVF_ID); }
 static void h_evf_info(Cpu *c) {   /* (uid, *SceKernelEventFlagInfo 0x38) */
 	Obj *o = by_uid(A0, EVF);
@@ -1211,11 +1277,12 @@ static void h_create_sevent(Cpu *c) { Obj *o = new_obj(SEVENT, A0, A1); o->bits 
 static void sevent_take(Obj *o, uint32_t bits, uint32_t out, uint32_t udata) {
 	if (out) WR32(out, o->bits);
 	if (udata) WR64(udata, o->udata);
-	if (o->attr & 0x100) o->bits &= ~bits;
+	if (o->kind == SEVENT && (o->attr & 0x100)) o->bits &= ~bits;
 }
 static uint32_t sevent_wait(Obj *o, uint32_t bits, uint32_t out, uint32_t udata, uint32_t timeout_p, int poll) {
 	if (!bits) return E_ILLEGAL_PATTERN;
 	pthread_mutex_lock(&o->m);
+	if (o->kind == TIMER) { bits = 1; timer_fire(o); }   /* a timer's one event bit: the pattern asked for is not read (assumed) */
 	uint32_t r = 0;
 	if (o->bits & bits) sevent_take(o, bits, out, udata);
 	else if (poll) { if (out) WR32(out, o->bits); r = E_EVENT_COND; }
@@ -1227,8 +1294,9 @@ static uint32_t sevent_wait(Obj *o, uint32_t bits, uint32_t out, uint32_t udata,
 	pthread_mutex_unlock(&o->m);
 	return r;
 }
-static void h_wait_sevent(Cpu *c) { Obj *o = by_uid(A0, SEVENT); RET(o ? sevent_wait(o, A1, A2, A3, STK(0), 0) : E_UNKNOWN_EVENT_ID); }   /* (uid, waitPattern, *resultPattern, *userData, *timeout) */
-static void h_poll_sevent(Cpu *c) { Obj *o = by_uid(A0, SEVENT); RET(o ? sevent_wait(o, A1, A2, A3, 0, 1) : E_UNKNOWN_EVENT_ID); }
+static Obj *ev_obj(uint32_t uid) { Obj *o = by_uid(uid, SEVENT); return o ? o : by_uid(uid, TIMER); }   /* what WaitEvent/PollEvent/ClearEvent take: a simple event, or a timer (its event) */
+static void h_wait_sevent(Cpu *c) { Obj *o = ev_obj(A0); RET(o ? sevent_wait(o, A1, A2, A3, STK(0), 0) : E_UNKNOWN_EVENT_ID); }   /* (uid, waitPattern, *resultPattern, *userData, *timeout) */
+static void h_poll_sevent(Cpu *c) { Obj *o = ev_obj(A0); RET(o ? sevent_wait(o, A1, A2, A3, 0, 1) : E_UNKNOWN_EVENT_ID); }
 static void h_set_sevent(Cpu *c) {   /* (uid, setPattern, userData (r2:r3)) */
 	Obj *o = by_uid(A0, SEVENT); if (!o) { RET(E_UNKNOWN_EVENT_ID); return; }
 	pthread_mutex_lock(&o->m);
@@ -1240,7 +1308,7 @@ static void h_set_sevent(Cpu *c) {   /* (uid, setPattern, userData (r2:r3)) */
 	pthread_mutex_unlock(&o->m);
 	RET(0);
 }
-static void h_clear_sevent(Cpu *c) { Obj *o = by_uid(A0, SEVENT); if (!o) { RET(E_UNKNOWN_EVENT_ID); return; } pthread_mutex_lock(&o->m); o->bits &= A1; pthread_mutex_unlock(&o->m); RET(0); }   /* (uid, bits to keep) */
+static void h_clear_sevent(Cpu *c) { Obj *o = ev_obj(A0); if (!o) { RET(E_UNKNOWN_EVENT_ID); return; } pthread_mutex_lock(&o->m); o->bits &= A1; pthread_mutex_unlock(&o->m); RET(0); }   /* (uid, bits to keep) */
 static void h_delete_sevent(Cpu *c) { h_delete_uid(c, SEVENT, E_UNKNOWN_EVENT_ID); }
 
 /* ---- kernel callbacks (sceKernelCreateCallback: name, attr, function, common): a function the
@@ -1333,6 +1401,15 @@ void kernel_cb_sleep(Cpu *c, uint64_t until_us) {
 		if (until_us <= now) return;
 		uint64_t left = until_us - now;
 		if (in_callbacks) { int b = sched_block_begin(); usleep((useconds_t)left); if (b) sched_block_end(); return; }   /* no nesting: a plain sleep */
+		/* a timed wait that may wake up to `slack` late (Windows: the system tick, plat_timedwait_slack_us) waits only the
+		 * time beyond the slack; the rest goes in short precise sleeps, each followed by a look for callbacks */
+		const uint64_t slack = plat_timedwait_slack_us();
+		if (slack && left <= slack) {
+			if (!cb_pending(t)) { int b = sched_block_begin(); plat_sleep_ns((left < 1000 ? left : 1000) * 1000); if (b) sched_block_end(); }
+			else run_callbacks(c);
+			continue;
+		}
+		left -= slack;
 		struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
 		ts.tv_sec += (time_t)(left / 1000000); ts.tv_nsec += (long)((left % 1000000) * 1000);
 		if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
@@ -1580,7 +1657,7 @@ typedef struct Fiber {
 	int started, go, finalize;        /* started: it has a host thread; go: it may run; finalize: it must end */
 	Thread *thread;                   /* the thread it runs under: its identity */
 	uint32_t run_arg, run_arg_p;      /* the argOnRun handed to it by the Run/Switch resuming it, and where it asked for it to be written */
-	uint32_t sp0;                     /* a context-less fiber's stack (below the thread's) */
+	uint32_t sp0;                     /* a context-less fiber's stack: guest memory of its own, 64 KB (fiber_stack_private) */
 	pthread_cond_t cv;
 	Cpu cpu;
 } Fiber;
@@ -1598,7 +1675,7 @@ static void fiber_identity(Fiber *f) {   /* the fiber's host thread is the threa
 }
 static void fiber_park(Fiber *f) {   /* flock held: until a Run/Switch resumes it; a finalize ends the host thread (its guest stack is abandoned) */
 	while (!f->go && !f->finalize) pthread_cond_wait(&f->cv, &flock);
-	f->go = 0;
+	f->go = 0; excl_drop();
 	if (f->finalize) { pthread_mutex_unlock(&flock); pthread_cond_destroy(&f->cv); free(f); pthread_exit(0); }
 	fiber_identity(f);
 	if (f->run_arg_p) WR32(f->run_arg_p, f->run_arg);
@@ -1663,6 +1740,19 @@ static uint32_t fiber_init(Cpu *c, uint32_t fiber, uint32_t name, uint32_t entry
 }
 static void h_fiber_init(Cpu *c) { RET(fiber_init(c, A0, A1, A2, A3, STK(0), STK(1))); }   /* (fiber, name, entry, argOnInitialize, addrContext, sizeContext, params[, sdk version]) */
 static void h_fiber_opt_param_init(Cpu *c) { if (!A0) { RET(E_FIBER_NULL); return; } memset(G(A0), 0, 128); RET(0); }
+/* A context-less fiber (no addrContext) starts over at every Run and has no stack of the game's: it gets 64 KB of its own,
+ * kept across its restarts (the incarnation a restart ends never runs guest code again, so the new one may reuse it) and
+ * handed on when the fiber is finalized. The memory below the caller's sp is not safe for it: a fiber switched to from a
+ * fiber that has a context, or parked mid-entry while its caller goes on, has frames there that the caller's own calls
+ * overwrite (a user-level thread library's job strands, saved registers smashed). The game cannot see where it is:
+ * sceFiberInfo reports no context. */
+#define FIBER_STACK 0x10000
+static uint32_t fiber_stack_free[16]; static int fiber_stack_nfree;   /* flock held */
+static void fiber_stack_private(Fiber *f) {
+	if (f->sp0) return;
+	uint32_t base = fiber_stack_nfree ? fiber_stack_free[--fiber_stack_nfree] : guest_alloc(FIBER_STACK, 16);
+	f->sp0 = (base + FIBER_STACK) & ~7u;
+}
 static void h_fiber_run(Cpu *c) {   /* (fiber, argOnRunTo, *argOnReturn): from a thread */
 	Fiber *f = fiber_of(A0);
 	if (!A0) { RET(E_FIBER_NULL); return; }
@@ -1672,17 +1762,17 @@ static void h_fiber_run(Cpu *c) {   /* (fiber, argOnRunTo, *argOnReturn): from a
 	pthread_mutex_lock(&flock);
 	if (f->state == F_RUNNING) { pthread_mutex_unlock(&flock); RET(E_FIBER_STATE); return; }
 	t->tls = recomp_tpidruro;   /* this host thread IS the thread: its TLS is what its fibers share */
-	if (!f->ctx) {   /* context-less: a fresh start every run, on this thread's stack below the caller */
+	if (!f->ctx) {   /* context-less: a fresh start every run, on its own stack */
 		if (f->started) {   /* its previous run is parked mid-entry: that incarnation ends; a new host thread starts the entry over */
 			Fiber *old = f; f = calloc(1, sizeof *f); *f = *old; f->started = f->go = 0; pthread_cond_init(&f->cv, 0);
 			WR64(f->addr + 8, (uint64_t)(uintptr_t)f);
 			old->finalize = 1; pthread_cond_broadcast(&old->cv);
 		}
-		f->sp0 = (c->r[13] - 512) & ~7u;
+		fiber_stack_private(f);
 	}
 	fiber_resume(f, t, A1);
 	while (!t->fgo) pthread_cond_wait(thread_fcv(t), &flock);
-	t->fgo = 0;
+	t->fgo = 0; excl_drop();
 	if (t->fexit) { pthread_mutex_unlock(&flock); pthread_exit(0); }   /* the fiber ended the thread */
 	uint32_t ret = t->fret_arg;
 	pthread_mutex_unlock(&flock);
@@ -1708,7 +1798,7 @@ static void h_fiber_switch(Cpu *c) {   /* (fiber, argOnRunTo, *argOnRun): from a
 	if (g->state == F_RUNNING) { pthread_mutex_unlock(&flock); RET(E_FIBER_STATE); return; }
 	if (!g->ctx) {
 		if (g->started) { Fiber *old = g; g = calloc(1, sizeof *g); *g = *old; g->started = g->go = 0; pthread_cond_init(&g->cv, 0); WR64(g->addr + 8, (uint64_t)(uintptr_t)g); old->finalize = 1; pthread_cond_broadcast(&old->cv); }
-		g->sp0 = (c->r[13] - 512) & ~7u;   /* below this fiber's own stack (the thread's, if this one is context-less too) */
+		fiber_stack_private(g);
 	}
 	f->state = F_SUSPENDED; f->run_arg_p = A2;
 	fiber_resume(g, f->thread, A1);
@@ -1724,6 +1814,7 @@ static void h_fiber_finalize(Cpu *c) {
 	pthread_mutex_lock(&flock);
 	if (f->state == F_RUNNING) { pthread_mutex_unlock(&flock); RET(E_FIBER_STATE); return; }
 	WR32(f->addr, 0); WR64(f->addr + 8, 0);
+	if (f->sp0 && fiber_stack_nfree < 16) fiber_stack_free[fiber_stack_nfree++] = f->sp0 - FIBER_STACK;   /* (a parked run is abandoned: it never runs again) */
 	if (f->started) { f->finalize = 1; pthread_cond_broadcast(&f->cv); }   /* its parked host thread frees it */
 	else { pthread_cond_destroy(&f->cv); free(f); }
 	pthread_mutex_unlock(&flock);
@@ -1763,6 +1854,144 @@ static void open_named(Cpu *c, int kind) {
 }
 static void h_open_sema(Cpu *c) { open_named(c, SEMA); }
 static void h_open_mutex(Cpu *c) { open_named(c, MUTEX); }
+
+/* ---- timers: a counter in microseconds that runs while the timer is started, on the guest clock
+ * (guest_time_us, so RECOMP_CLOCK=fixed keeps it deterministic). Stopping keeps the count, starting
+ * continues from it, SetTimerTime replaces it. Start on a running timer returns 1 and Stop on a
+ * stopped one 0 (Vita3K's Timer, taken from there: the vitasdk headers have no SCE_KERNEL_ERROR_
+ * code for either and the firmware's own return was not read). The wide calls return the time in
+ * r0:r1 and, for a bad uid, the error code sign-extended (also assumed). The timer's event
+ * (SetTimerEvent and the calls after GetTimerInfo's own) follows the functions below. */
+static uint64_t timer_count(Obj *o) { return o->trunning ? guest_time_us() - o->tbase : o->tbase; }   /* o->m held */
+static uint64_t timer_err64(void) { return (uint64_t)(int64_t)(int32_t)E_UNKNOWN_TIMER_ID; }
+static void timer_ret64(Cpu *c, uint64_t v) { c->r[0] = (uint32_t)v; c->r[1] = (uint32_t)(v >> 32); }
+static void h_create_timer(Cpu *c) { Obj *o = new_obj(TIMER, A0, A1); RET(o->uid); }   /* (name, attr, opt) */
+static void h_delete_timer(Cpu *c) { h_delete_uid(c, TIMER, E_UNKNOWN_TIMER_ID); }
+static void h_open_timer(Cpu *c) { open_named(c, TIMER); }
+static void h_close_timer(Cpu *c) { RET(by_uid(A0, TIMER) ? 0 : E_UNKNOWN_TIMER_ID); }
+static void h_start_timer(Cpu *c) {
+	Obj *o = by_uid(A0, TIMER);
+	if (!o) { RET(E_UNKNOWN_TIMER_ID); return; }
+	pthread_mutex_lock(&o->m);
+	if (o->trunning) RET(1);
+	else { o->tbase = guest_time_us() - o->tbase; o->trunning = 1; RET(0); }   /* the stored count becomes the clock's origin */
+	pthread_mutex_unlock(&o->m);
+}
+static void h_stop_timer(Cpu *c) {
+	Obj *o = by_uid(A0, TIMER);
+	if (!o) { RET(E_UNKNOWN_TIMER_ID); return; }
+	pthread_mutex_lock(&o->m);
+	if (!o->trunning) RET(0);
+	else { o->tbase = timer_count(o); o->trunning = 0; RET(1); }
+	pthread_mutex_unlock(&o->m);
+}
+static uint64_t timer_get(Obj *o, int base) {   /* the count, or the base (the clock's origin while running, 0 stopped) */
+	pthread_mutex_lock(&o->m);
+	uint64_t v = base ? (o->trunning ? o->tbase : 0) : timer_count(o);
+	pthread_mutex_unlock(&o->m);
+	return v;
+}
+static uint64_t timer_set(Obj *o, uint64_t v) {   /* -> the old count */
+	pthread_mutex_lock(&o->m);
+	uint64_t old = timer_count(o);
+	o->tbase = o->trunning ? guest_time_us() - v : v;
+	pthread_mutex_unlock(&o->m);
+	return old;
+}
+static void h_get_timer_time_wide(Cpu *c) { Obj *o = by_uid(A0, TIMER); timer_ret64(c, o ? timer_get(o, 0) : timer_err64()); }
+static void h_get_timer_base_wide(Cpu *c) { Obj *o = by_uid(A0, TIMER); timer_ret64(c, o ? timer_get(o, 1) : timer_err64()); }
+static void timer_get_ptr(Cpu *c, int base) {   /* (uid, *SceKernelSysClock) */
+	Obj *o = by_uid(A0, TIMER);
+	if (!o) { RET(E_UNKNOWN_TIMER_ID); return; }
+	if (!A1) { RET(E_ILLEGAL_ADDR); return; }
+	WR64(A1, timer_get(o, base)); RET(0);
+}
+static void h_get_timer_time(Cpu *c) { timer_get_ptr(c, 0); }
+static void h_get_timer_base(Cpu *c) { timer_get_ptr(c, 1); }
+static void h_set_timer_time(Cpu *c) {   /* (uid, *SceKernelSysClock): the new time in, the old one out */
+	Obj *o = by_uid(A0, TIMER);
+	if (!o) { RET(E_UNKNOWN_TIMER_ID); return; }
+	if (!A1) { RET(E_ILLEGAL_ADDR); return; }
+	WR64(A1, timer_set(o, RD64(A1))); RET(0);
+}
+static void h_set_timer_time_wide(Cpu *c) {   /* (uid, time in r2:r3: a 64-bit argument starts on an even register) -> the old time */
+	Obj *o = by_uid(A0, TIMER);
+	timer_ret64(c, o ? timer_set(o, (uint64_t)A2 | ((uint64_t)A3 << 32)) : timer_err64());
+}
+static void h_get_timer_info(Cpu *c) {   /* (uid, *SceKernelTimerInfo 0x60): the event fields (schedule, interval, type, repeat) are 0 while no event is armed */
+	Obj *o = by_uid(A0, TIMER);
+	if (!o) { RET(E_UNKNOWN_TIMER_ID); return; }
+	if (!A1 || RD32(A1) != 0x60) { RET(A1 ? E_INVALID_ARGUMENT_SIZE : E_ILLEGAL_ADDR); return; }
+	pthread_mutex_lock(&o->m);
+	memset(G(A1 + 4), 0, 0x5c);
+	WR32(A1 + 4, o->uid); memcpy(G(A1 + 8), o->name, 32); WR32(A1 + 0x28, o->attr); WR32(A1 + 0x2c, o->trunning);
+	WR64(A1 + 0x30, o->tbase); WR64(A1 + 0x38, timer_count(o));   /* base: the origin while running, the stored time while stopped */
+	timer_fire(o);
+	if (o->ev_armed) { WR64(A1 + 0x40, o->ev_sched); WR64(A1 + 0x48, o->ev_interval); WR32(A1 + 0x50, o->ev_type); WR32(A1 + 0x54, o->ev_repeat); }
+	WR32(A1 + 0x58, o->nwait);
+	pthread_mutex_unlock(&o->m);
+	RET(0);
+}
+/* The event (vitasdk libkernel.h and SceKernelTimerInfo): SetTimerEvent(uid, type, *interval, repeat) arms it for
+ * `interval` microseconds on the timer's own count ("logical timer time", so a stopped timer never expires it).
+ * It fires when the count reaches the schedule: SET_EVENT (0) sets the event, which stays set until ClearEvent
+ * (or a re-arm or Cancel) and releases every waiter, PULSE_EVENT (1) releases only the threads waiting then and
+ * leaves it clear. A repeating event rearms one interval on, skipping the periods nobody saw (the schedule lands
+ * on the next one after the count). Threads wait with WaitEvent/PollEvent on the timer's uid. Nothing here
+ * signals the expiry (no timer thread): the calls look at the count (timer_fire) and a waiter checks it in
+ * wait_on, in slices of at most 1 ms of real time (the whole 1 ms while the timer is stopped, or the guest
+ * clock is a fixed one that only the game's frames advance). */
+static void timer_fire(Obj *o) {   /* o->m held */
+	if (!o->ev_armed) return;
+	uint64_t n = timer_count(o);
+	if (n < o->ev_sched) return;
+	if (o->ev_repeat) { uint64_t iv = o->ev_interval ? o->ev_interval : 1; o->ev_sched += ((n - o->ev_sched) / iv + 1) * iv; }
+	else { o->ev_armed = 0; o->ev_sched = 0; }
+	o->bits |= 1; o->udata = 0;
+	for (Waiter *w = o->head, *nx; w; w = nx) { nx = w->next; sevent_take(o, w->bits, w->out, w->udata); wake(o, w, 0); }
+	if (o->ev_type == 1) o->bits &= ~1u;
+}
+static uint64_t timer_slice_us(Obj *o) {   /* o->m held */
+	if (!o->trunning || guest_clock_fixed() || !o->ev_armed) return 1000;
+	uint64_t n = timer_count(o), left = o->ev_sched > n ? o->ev_sched - n : 0;
+	return left < 1 ? 1 : left > 1000 ? 1000 : left;   /* never longer than 1 ms: the count can be moved (SetTimerTime) or a hand-set clock advanced meanwhile */
+}
+static void h_set_timer_event(Cpu *c) {   /* (uid, type, *interval, repeat) */
+	Obj *o = by_uid(A0, TIMER);
+	if (!o) { RET(E_UNKNOWN_TIMER_ID); return; }
+	if (!A2) { RET(E_ILLEGAL_ADDR); return; }
+	if (A1 > 1) { RET(E_ILLEGAL_MODE); return; }   /* (the code for a bad type is assumed) */
+	pthread_mutex_lock(&o->m);
+	o->ev_armed = 1; o->ev_type = A1; o->ev_repeat = A3 != 0; o->ev_interval = RD64(A2);
+	o->ev_sched = timer_count(o) + o->ev_interval;
+	o->bits &= ~1u;   /* arming starts over: an event left set by the last arming is cleared (assumed) */
+	timer_fire(o);    /* an interval of 0 is due at once */
+	pthread_mutex_unlock(&o->m);
+	RET(0);
+}
+static void h_cancel_timer(Cpu *c) {   /* (uid, *numWaitThreads): disarms, clears the event, and ends the waits with WAIT_CANCEL */
+	Obj *o = by_uid(A0, TIMER);
+	if (!o) { RET(E_UNKNOWN_TIMER_ID); return; }
+	pthread_mutex_lock(&o->m);
+	timer_fire(o);   /* an expiry already due is delivered first */
+	uint32_t n = 0;
+	while (o->head) { wake(o, o->head, E_WAIT_CANCEL); n++; }
+	o->ev_armed = 0; o->ev_sched = 0; o->bits &= ~1u;
+	pthread_mutex_unlock(&o->m);
+	if (A1) WR32(A1, n);
+	RET(0);
+}
+static void h_timer_event_remaining(Cpu *c) {   /* (uid, *SceKernelSysClock): the time to the armed event, 0 when none is armed (assumed) */
+	Obj *o = by_uid(A0, TIMER);
+	if (!o) { RET(E_UNKNOWN_TIMER_ID); return; }
+	if (!A1) { RET(E_ILLEGAL_ADDR); return; }
+	pthread_mutex_lock(&o->m);
+	timer_fire(o);
+	uint64_t n = timer_count(o);
+	WR64(A1, o->ev_armed && o->ev_sched > n ? o->ev_sched - n : 0);
+	pthread_mutex_unlock(&o->m);
+	RET(0);
+}
 
 /* sceKernelGetTLSAddr(key): a word of per-thread storage per key (0..255; the C library keeps
  * errno and its per-thread state there) */
@@ -1810,6 +2039,12 @@ static void h_stderr(Cpu *c) { h_std_stream(c, 2); }
 static void h_random_number(Cpu *c) { if (!A0) { RET(0x80020001u); return; } plat_random(G(A0), A1); RET(0); }   /* sceKernelGetRandomNumber(buf, size): libssl seeds its RNG with it */
 const HleEntry hle_kernel[] = {
 	{"sceKernelGetRandomNumber", h_random_number},
+	{"sceKernelCreateTimer", h_create_timer}, {"sceKernelDeleteTimer", h_delete_timer}, {"sceKernelOpenTimer", h_open_timer}, {"sceKernelCloseTimer", h_close_timer},
+	{"sceKernelStartTimer", h_start_timer}, {"sceKernelStopTimer", h_stop_timer},
+	{"sceKernelGetTimerTime", h_get_timer_time}, {"sceKernelGetTimerTimeWide", h_get_timer_time_wide},
+	{"sceKernelGetTimerBase", h_get_timer_base}, {"sceKernelGetTimerBaseWide", h_get_timer_base_wide},
+	{"sceKernelSetTimerTime", h_set_timer_time}, {"sceKernelSetTimerTimeWide", h_set_timer_time_wide}, {"sceKernelGetTimerInfo", h_get_timer_info},
+	{"sceKernelSetTimerEvent", h_set_timer_event}, {"sceKernelCancelTimer", h_cancel_timer}, {"sceKernelGetTimerEventRemainingTime", h_timer_event_remaining},
 	{"sceUltWaitingQueueResourcePoolGetWorkAreaSize", h_ult_pool_size}, {"_sceUltWaitingQueueResourcePoolCreate", h_zero_ok},
 	{"sceUltWaitingQueueResourcePoolDestroy", h_zero_ok},
 	{"_sceUltSemaphoreCreate", h_ult_sema_create}, {"sceUltSemaphoreAcquire", h_ult_sema_acquire},
@@ -1836,10 +2071,10 @@ const HleEntry hle_kernel[] = {
 	{"sceKernelGetStdin", h_stdin}, {"sceKernelGetStdout", h_stdout}, {"sceKernelGetStderr", h_stderr},
 	{"sceKernelCreateSema", h_create_sema}, {"sceKernelCreateSema_16XX", h_create_sema},
 	{"sceKernelWaitSema", h_wait_sema}, {"sceKernelWaitSemaCB", h_wait_sema_cb}, {"sceKernelPollSema", h_poll_sema},
-	{"sceKernelSignalSema", h_signal_sema}, {"sceKernelDeleteSema", h_delete_sema}, {"sceKernelGetSemaInfo", h_sema_info},
+	{"sceKernelSignalSema", h_signal_sema}, {"sceKernelDeleteSema", h_delete_sema}, {"sceKernelGetSemaInfo", h_sema_info}, {"sceKernelCancelSema", h_cancel_sema},
 	{"sceKernelOpenSema", h_open_sema}, {"sceKernelCloseSema", h_zero_ok}, {"sceKernelOpenMutex", h_open_mutex}, {"sceKernelCloseMutex", h_zero_ok},
 	{"sceKernelCreateEventFlag", h_create_evf}, {"sceKernelWaitEventFlag", h_wait_evf}, {"sceKernelWaitEventFlagCB", h_wait_evf_cb},
-	{"sceKernelPollEventFlag", h_poll_evf}, {"sceKernelSetEventFlag", h_set_evf}, {"sceKernelClearEventFlag", h_clear_evf},
+	{"sceKernelPollEventFlag", h_poll_evf}, {"sceKernelSetEventFlag", h_set_evf}, {"sceKernelClearEventFlag", h_clear_evf}, {"sceKernelCancelEventFlag", h_cancel_evf},
 	{"sceKernelDeleteEventFlag", h_delete_evf}, {"sceKernelGetEventFlagInfo", h_evf_info},
 	{"sceKernelCreateSimpleEvent", h_create_sevent}, {"sceKernelDeleteSimpleEvent", h_delete_sevent}, {"sceKernelWaitEvent", h_wait_sevent}, {"sceKernelWaitEventCB", h_wait_sevent_cb},
 	{"sceKernelPollEvent", h_poll_sevent}, {"sceKernelSetEvent", h_set_sevent}, {"sceKernelClearEvent", h_clear_sevent},

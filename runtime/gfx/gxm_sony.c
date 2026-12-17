@@ -57,8 +57,10 @@ static uint32_t tex_bpp(uint32_t format) {
 	default: return 0;
 	}
 }
-/* RECOMP_SRGB=1: carry the textures' and colour surfaces' sRGB (gamma) modes to the renderers (gfx.h
- * GFX_TEX_GAMMA / GFX_TGT_GAMMA). Off by default (2026-10-07): the bits are where Sony's own setters
+/* The textures' and colour surfaces' sRGB (gamma) modes, carried to the renderers (gfx.h GFX_TEX_GAMMA / GFX_TGT_GAMMA), as
+ * the hardware applies them. On by default since 2026-11-20 (RECOMP_SRGB=0 drops them): every game that turned them on itself
+ * (Unit 13, Uncharted, Killzone) needed them, and LittleBigPlanet, a generated pack without them, showed its frames unencoded
+ * on its sRGB display surfaces -- harsh contrast and blown, oversaturated lights. The history: off by default (2026-10-07): the bits are where Sony's own setters
  * put them (texture word 0 bits 27-28, colour surface word 0 bits 12-13), but decoding the textures
  * and encoding Uncharted's one sRGB surface as the GPU's sRGB formats would made its title menu
  * either far too dark (decode only) or hazy (both), while without them it is closest to the real
@@ -67,7 +69,7 @@ static uint32_t tex_bpp(uint32_t format) {
  * Unit 13 turns them on (packs/PCSA00014/pack.toml): its deferred lighting is gamma-correct (sRGB albedo
  * textures, an sRGB tonemap surface the final pass reads raw), and without the modes every sunlit
  * surface lit ~3x too bright and its filmic tonemap clipped the floors to white (2026-10-08). */
-static int srgb_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_SRGB"); v = e && *e == '1'; } return v; }
+static int srgb_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_SRGB"); v = !(e && *e == '0'); } return v; }
 /* ---- SceGxmTexture (4 control words) -> the renderer's GfxTexture */
 static GfxTexture texture_words(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3);
 static GfxTexture texture(uint32_t t) { return texture_words(RD32(t), RD32(t + 4), RD32(t + 8), RD32(t + 12)); }
@@ -76,6 +78,7 @@ static GfxTexture texture_words(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t 
 	GfxTexture g = {0};
 	g.data = w2 & ~3u;
 	g.format = (w0 & 0x80000000u) | (w1 & 0x1f000000u) | ((w3 >> 16) & 0x7000u) | (srgb_on() ? ((w0 >> 27) & 3u) << 16 : 0);   /* + the gamma mode (gfx.h GFX_TEX_GAMMA), opt-in */
+	if ((g.format & 0xff000000u) == 0x94000000u || (g.format & 0xff000000u) == 0x95000000u) g.palette = (w3 & 0x03ffffffu) << 6;   /* P4 / P8: sceGxmTextureSetPalette's address */
 	int log2size = type == 0 || type == 0x40000000u;   /* swizzled and cube store log2 sizes */
 	g.width = (uint16_t)(log2size ? 1u << ((w1 >> 16) & 15) : ((w1 >> 12) & 0xfff) + 1);
 	g.height = (uint16_t)(log2size ? 1u << (w1 & 15) : (w1 & 0xfff) + 1);
@@ -275,18 +278,18 @@ static void decode_gaps(uint32_t cx, uint32_t vgxp, uint32_t fp, uint32_t front,
 	if (front & 0x800) {   /* +0x1c4 bit 11 two-sided: back faces use +0x1d0 (ISP word), +0x1d4 (bias), +0x1d8 (stencil) */
 		uint32_t back = RD32(cx + 0x1d0), diff = (back ^ front) & 0x01f001ffu;   /* stencil ref/enable, depth write, depth func */
 		int same = !diff && RD32(cx + 0x1d8) == RD32(cx + CX_FRONT_STENCIL) && ((RD32(cx + 0x1d4) ^ RD32(cx + CX_FRONT_VIS)) & 0x03ff0000u) == 0;
-		gfxcov_gap("two_sided", same ? "back state = front" : "back state differs", same, "back faces drawn with the front state");
+		gfxcov_state("two_sided", same ? "back state = front" : "back state differs", same ? 0 : "split by side in draw(): front faces, then back faces");
 	}
 	uint32_t pm = (front >> 15) & 7;   /* SceGxmPolygonMode >> 15 (gfx.h GfxDraw.polygon_mode) */
 	int kind = gfx_prim_kind(prim);
 	if (pm) {
 		static const char *const n[] = {"fill", "line", "point_10uv", "point", "point_01uv", "triangle_line", "triangle_point", "7"};
-		int sprite = kind == GFX_PRIM_POINTS && pm >= 2 && pm <= 4;   /* a point draw's sprite mode: drawn as such */
-		gfxcov_gap("polygon_mode", n[pm], sprite, sprite ? "point sprites, expanded to quads by the software path" : "triangles filled");
+		int sprite = kind == GFX_PRIM_POINTS && pm >= 2 && pm <= 4, line = kind == GFX_PRIM_LINES && pm == 1;   /* a point draw's sprite mode, a line draw's LINE: drawn as such */
+		gfxcov_gap("polygon_mode", n[pm], sprite || line, sprite ? "point sprites, expanded to quads by both backends" : line ? "lines, drawn as quads by both backends" : "triangles filled");
 	}
 	if ((pm || kind == GFX_PRIM_LINES || kind == GFX_PRIM_POINTS) && (front >> 28)) {
 		snprintf(v, sizeof v, "%u", (front >> 28) + 1);
-		gfxcov_gap("point_line_width", v, kind == GFX_PRIM_POINTS, "lines are not drawn; a point whose vertex program writes no PSIZE takes this size");
+		gfxcov_gap("point_line_width", v, kind == GFX_PRIM_POINTS || kind == GFX_PRIM_LINES, "a line's width, and the size of a point whose vertex program writes no PSIZE; a triangle draw's polygon modes aren't modelled");
 	}
 	uint32_t pass = (front >> 25) & 7;   /* SceGxmPassType from the fragment program (+0x20) */
 	if (pass >= 2) {
@@ -330,6 +333,7 @@ static int8_t clamp8(int v) { return (int8_t)(v < -128 ? -128 : v > 127 ? 127 : 
 /* a diagnostic switch, read once: getenv walks the environment, and the draw observers called it on every draw (1.4% of
  * Uncharted's main thread, 2026-11-01) */
 static int env_flag(const char *name, int *v) { if (*v < 0) *v = getenv(name) != 0; return *v; }
+static int ts_after;   /* (RECOMP_GXM_TWOSIDED_LOG: the stencil tests after a logged draw) */
 static void draw(uint32_t cx, const uint32_t *stream, uint32_t prim, uint32_t index_format, uint32_t indices, uint32_t count) {
 	GfxDraw d;
 	memset(&d, 0, sizeof d);
@@ -338,13 +342,22 @@ static void draw(uint32_t cx, const uint32_t *stream, uint32_t prim, uint32_t in
 	if (!vp || !fp) return;
 	/* vertex program: GXP +0, attributes +0x58 (count +0x5c), streams {stride, index source} +0x60 (count +0x64) */
 	d.vprog = RD32(vp);
+	d.fprog = RD32(fp);
+	/* #10: even a bound wrapper can have an empty GXP slot. Skip this
+	 * draw before reading its streams or queuing either shader for compilation. */
+	if (!d.vprog || !d.fprog) {
+		static unsigned warned;
+		unsigned missing = (!d.vprog ? 1u : 0u) | (!d.fprog ? 2u : 0u);
+		if (!(__atomic_fetch_or(&warned, 1u << missing, __ATOMIC_RELAXED) & (1u << missing)))
+			fprintf(stderr, "    gxm: skipping draw with missing shader data (vertex %#x, fragment %#x)\n", d.vprog, d.fprog);
+		return;
+	}
 	d.nattr = (int)RD32(vp + 0x5c); if (d.nattr > 16) d.nattr = 16;
 	memcpy(d.attr, G(RD32(vp + 0x58)), 8 * d.nattr);
 	d.nstream = (int)RD32(vp + 0x64); if (d.nstream > 16) d.nstream = 16;
 	for (int i = 0; i < d.nstream; i++) d.stride[i] = RD16(RD32(vp + 0x60) + 4 * i);
 	memcpy(d.stream, stream, sizeof d.stream);
 	/* fragment program: GXP +0, the blend info copy at [+0x68] (0: no blending) */
-	d.fprog = RD32(fp);
 	if (RD32(fp + 0x68)) {
 		uint32_t b = RD32(RD32(fp + 0x68));
 		d.blend = (GfxBlend){1, b & 0xff, (b >> 8) & 15, (b >> 12) & 15, (b >> 16) & 15, (b >> 20) & 15, (b >> 24) & 15, (b >> 28) & 15};
@@ -401,7 +414,7 @@ static void draw(uint32_t cx, const uint32_t *stream, uint32_t prim, uint32_t in
 		}
 	}
 	d.prim = prim; d.index_format = index_format; d.indices = indices; d.count = count;
-	/* fixed function: the front ISP and stencil words (the renderer has no separate back-face state) */
+	/* fixed function: the front ISP and stencil words (two-sided state: below, before the draw goes out) */
 	uint32_t front = RD32(cx + CX_FRONT), st = RD32(cx + CX_FRONT_STENCIL), cull = RD32(cx + CX_CULL);
 	d.cull = (int)(cull & 3);
 	d.polygon_mode = (uint8_t)((front >> 15) & 7); d.point_line_width = (uint8_t)((front >> 28) + 1);
@@ -438,6 +451,48 @@ static void draw(uint32_t cx, const uint32_t *stream, uint32_t prim, uint32_t in
 		static int stub = -1; if (stub < 0) { const char *e = getenv("RECOMP_VIS_SET"); stub = !(e && (!strcmp(e, "gpu") || !strcmp(e, "real"))); }
 		if (vis[i].set && stub) gfx_vis_write(vis[i].buf + 4u * vis[i].index, 1);
 		else { d.vis_addr = vis[i].buf + 4u * vis[i].index; d.vis_set = (uint8_t)vis[i].set; } } }
+	/* two-sided (+0x1c4 bit 11): back faces take the back ISP word +0x1d0 and
+	 * stencil word +0x1d8, laid out as the front's. A renderer has one state a draw, so the draw is settled here: with one
+	 * side culled it takes the other side's state, and with both sides drawn and the states different it goes out as two
+	 * draws, the front faces with the front state and then the back faces with the back state, each culling the other
+	 * side. Every field counts that way (reference, masks, depth) on both renderers. What it changes is order: a draw's
+	 * front faces all come before its back faces, which a stencil volume (wrapping increments and decrements, the usual
+	 * use) doesn't notice. Back faces used the front state before (Resistance: Burning Skies, tens of thousands of draws) */
+	if (ts_after > 0 && !(front & 0x800) && d.stencil_func != 7) { ts_after--; fprintf(stderr, "    two-sided: then a stencil test func %u ref %u cmask %#x (ops %u/%u/%u) cull %d\n", d.stencil_func, d.stencil_ref, d.stencil_cmask, d.stencil_fail, d.depth_fail, d.depth_pass, d.cull); }
+	if (front & 0x800) {
+		uint32_t back = RD32(cx + 0x1d0), bst = RD32(cx + 0x1d8);
+		GfxDraw b = d;
+		b.depth_func = (back >> 22) & 7; b.depth_write = !(back & 0x100000); b.fp_disabled = (back & 0x200000) != 0;
+		b.stencil_fail = b.depth_fail = b.depth_pass = 0;
+		if (back & 0x100) {
+			b.stencil_func = (bst >> 25) & 7; b.stencil_fail = (bst >> 22) & 7; b.depth_fail = (bst >> 19) & 7; b.depth_pass = (bst >> 16) & 7;
+			b.stencil_cmask = (bst >> 8) & 0xff; b.stencil_wmask = bst & 0xff;
+		} else { b.stencil_func = 7; b.stencil_cmask = b.stencil_wmask = 0xff; }
+		b.stencil_ref = back & 0xff;
+		const int differs = b.depth_func != d.depth_func || b.depth_write != d.depth_write || b.fp_disabled != d.fp_disabled
+		                 || b.stencil_func != d.stencil_func || b.stencil_fail != d.stencil_fail || b.depth_fail != d.depth_fail
+		                 || b.depth_pass != d.depth_pass || b.stencil_cmask != d.stencil_cmask || b.stencil_wmask != d.stencil_wmask
+		                 || b.stencil_ref != d.stencil_ref;
+		/* Which side is the back: counter-clockwise in NDC, the side CULL_CCW culls. That is the opposite of culling's sense
+		 * (a game culls its back faces with CULL_CW), because the stencil's facing is decided after the viewport, whose y flip
+		 * mirrors the winding. Resistance: Burning Skies shows it: its light volumes count with INCR_WRAP on the front state's
+		 * depth fail and DECR_WRAP on the back state's, then light where 4 < stencil and put 4 back. A pixel inside a volume
+		 * fails depth on the volume's far faces only, its clockwise ones, so those must take the front state: the other way
+		 * round every count went down and no light ever passed (Tzeentchnet's #77 had it this way; Vita3K the other).
+		 * RECOMP_GXM_BACK_FACE=cw: the other way round, for an A/B */
+		static int swapf = -1; if (swapf < 0) { const char *e = getenv("RECOMP_GXM_BACK_FACE"); swapf = e && !strcmp(e, "cw"); }
+		const int cull_back = swapf ? 1 : 2, cull_front = swapf ? 2 : 1;   /* (SceGxmCullMode values culling the back side, the front side) */
+		{	/* RECOMP_GXM_TWOSIDED_LOG=n: the first n two-sided draws whose sides differ, both states (and the next draws' stencil
+			 * tests below), to see what a game's stencil passes do with them */
+			static int left = -1; if (left < 0) { const char *e = getenv("RECOMP_GXM_TWOSIDED_LOG"); left = e ? atoi(e) : 0; }
+			if (differs && left > 0) { left--; ts_after = 3;
+				fprintf(stderr, "    two-sided: cull %d prim %u count %u | front func %u fail %u zfail %u zpass %u ref %u cmask %#x wmask %#x depth %u/%d fp %d | back func %u fail %u zfail %u zpass %u ref %u cmask %#x wmask %#x depth %u/%d fp %d\n",
+				        d.cull, prim, count, d.stencil_func, d.stencil_fail, d.depth_fail, d.depth_pass, d.stencil_ref, d.stencil_cmask, d.stencil_wmask, d.depth_func, d.depth_write, d.fp_disabled,
+				        b.stencil_func, b.stencil_fail, b.depth_fail, b.depth_pass, b.stencil_ref, b.stencil_cmask, b.stencil_wmask, b.depth_func, b.depth_write, b.fp_disabled); }
+		}
+		if (differs && d.cull == cull_front) d = b;   /* the front faces culled: the back state is the draw's */
+		else if (differs && d.cull == 0) { d.cull = cull_back; b.cull = cull_front; gfx_draw(&d); d = b; }   /* front faces, then back faces */
+	}
 	gfx_draw(&d);
 	vis_record(cx, front);
 }
@@ -686,6 +741,12 @@ static uint16_t downscale_u565(uint32_t s00, uint32_t s10, uint32_t s01, uint32_
 	return (uint16_t)((hi << 11) | (mid << 5) | lo);
 }
 
+/* the bytes a w x h rectangle of a linear surface covers from its first byte: its rows at the stride, the last one ending at
+ * the rectangle's width. stride x h reached past the end: Assassin's Creed III: Liberation clears the right part of its
+ * G-buffer's rows with a fill whose last row ends exactly where its lit image begins, and the 4 KB past it made every frame
+ * bring that image down from the GPU too (2026-11-22) */
+static uint32_t transfer_extent(uint32_t w, uint32_t h, uint32_t stride, int bytes) { return h ? (h - 1) * stride + w * (uint32_t)bytes : 0; }
+
 /* sceGxmTransferDownscale(srcFormat, srcAddress, srcX, srcY, srcWidth, srcHeight, srcStride,
  * destFormat, destAddress, destX, destY, destStride, syncObject, syncFlags, notification): a 2x2 box
  * filter, destination (srcWidth/2) x (srcHeight/2) -- both surfaces linear (the SDK signature carries
@@ -709,7 +770,7 @@ static void o_transfer_downscale(Cpu *c) {
 	if (dst_stride <= 0) dst_stride = (int32_t)(dst_w * (uint32_t)bytes);
 	uint32_t sbase = src_addr + src_y * (uint32_t)src_stride + src_x * (uint32_t)bytes;
 	uint32_t dbase = dst_addr + dst_y * (uint32_t)dst_stride + dst_x * (uint32_t)bytes;
-	uint32_t slen = (uint32_t)src_stride * src_h, dlen = (uint32_t)dst_stride * dst_h;
+	uint32_t slen = transfer_extent(src_w, src_h, (uint32_t)src_stride, bytes), dlen = transfer_extent(dst_w, dst_h, (uint32_t)dst_stride, bytes);
 	uint64_t t0 = transfer_begin();
 	if (bytes == 4 && gfx_transfer_downscale(sbase, src_w, src_h, (uint32_t)src_stride, dbase, (uint32_t)dst_stride)) {   /* a GPU-drawn source: done there, no download (gfx_gpu.c) */
 		static int check = -1; if (check < 0) check = getenv("RECOMP_GPU_TRANSFER_CHECK") != 0;
@@ -764,10 +825,25 @@ static void o_transfer_copy(Cpu *c) {
 	if (key_mode && bytes != 4) { transfer_log_once("copy colorkey", src_fmt, 0, width, height, 0); key_mode = 0; }
 	if (src_stride <= 0) src_stride = (int32_t)(width * (uint32_t)bytes);
 	if (dst_stride <= 0) dst_stride = (int32_t)(width * (uint32_t)bytes);
-	/* a conservative bound (exact for linear; tiled/swizzled cover the same total bytes, reordered) */
-	uint32_t slen = width * height * (uint32_t)bytes, dlen = slen;
+	/* the bytes each side covers: a linear rectangle's exactly (its rows at the stride, the last one ending at the width);
+	 * a tiled or swizzled one's the same total from the surface's start, reordered (a conservative bound) */
+	uint32_t slo = src_addr, dlo = dst_addr, slen = width * height * (uint32_t)bytes, dlen = slen;
+	if (!src_type) { slo = src_addr + src_y * (uint32_t)src_stride + src_x * (uint32_t)bytes; slen = transfer_extent(width, height, (uint32_t)src_stride, bytes); }
+	if (!dst_type) { dlo = dst_addr + dst_y * (uint32_t)dst_stride + dst_x * (uint32_t)bytes; dlen = transfer_extent(width, height, (uint32_t)dst_stride, bytes); }
 	uint64_t t0 = transfer_begin();
-	gfx_guest_reading(src_addr, slen); gfx_guest_writing(dst_addr, dlen);
+	gfx_guest_reading(slo, slen); gfx_guest_writing(dlo, dlen);
+	if (!key_mode && src_type == dst_type && src_stride == dst_stride && src_x == dst_x && src_y == dst_y) {
+		/* the same layout at the same place on both sides: every pixel keeps its offset, so the copy is runs of whole bytes --
+		 * a row each for linear, the whole range for a full tiled (whole 32x32 tiles, rows the stride wide) or swizzled (power
+		 * of two) surface, whose pixels then cover [0, w x h) exactly. Assassin's Creed III: Liberation restores its 704x576
+		 * tiled depth surface this way every frame: 2 ms pixel by pixel, a memmove instead (2026-11-22) */
+		const uint32_t row = width * (uint32_t)bytes;
+		int whole = 0;
+		if (!src_type) { for (uint32_t y = 0; y < height; y++) memmove(G(dlo + y * (uint32_t)dst_stride), G(slo + y * (uint32_t)src_stride), row); whole = 1; }
+		else if (!src_x && !src_y && ((src_type == 0x00400000u && row == (uint32_t)src_stride && width % 32 == 0 && height % 32 == 0)
+		                             || (src_type == 0x00800000u && !(width & (width - 1)) && !(height & (height - 1))))) { memmove(G(dst_addr), G(src_addr), (size_t)row * height); whole = 1; }
+		if (whole) { gfx_guest_written(dlo, dlen); transfer_end("copy (runs)", t0, width, height, src_addr, dst_addr, src_fmt); return; }
+	}
 	for (uint32_t y = 0; y < height; y++) {
 		for (uint32_t x = 0; x < width; x++) {
 			uint32_t si = transfer_index(src_x + x, src_y + y, src_stride, bytes, src_type, width, height) * (uint32_t)bytes;
@@ -780,7 +856,7 @@ static void o_transfer_copy(Cpu *c) {
 			memmove(G(dst_addr + di), G(src_addr + si), (size_t)bytes);
 		}
 	}
-	gfx_guest_written(dst_addr, dlen);
+	gfx_guest_written(dlo, dlen);
 	transfer_end("copy", t0, width, height, src_addr, dst_addr, src_fmt);
 }
 
@@ -796,8 +872,9 @@ static void o_transfer_fill(Cpu *c) {
 	if (!bytes) return;
 	if (dst_stride <= 0) dst_stride = (int32_t)(width * (uint32_t)bytes);
 	uint32_t base = dst_addr + dst_y * (uint32_t)dst_stride + dst_x * (uint32_t)bytes;
-	uint32_t len = (uint32_t)dst_stride * height;
+	uint32_t len = transfer_extent(width, height, (uint32_t)dst_stride, bytes);
 	uint64_t t0 = transfer_begin();
+	if (gfx_transfer_fill(base, width, height, (uint32_t)dst_stride, color, (uint32_t)bytes)) { transfer_end("fill (GPU)", t0, width, height, 0, base, dst_fmt); return; }   /* a clear of a GPU target, done there (gfx_gpu.c) */
 	gfx_guest_writing(base, len);
 	for (uint32_t y = 0; y < height; y++)
 		for (uint32_t x = 0; x < width; x++)

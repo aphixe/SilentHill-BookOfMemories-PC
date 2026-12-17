@@ -17,7 +17,8 @@
  * ATIV_PREFS=<dir>: the launcher's own files and the shared settings there instead of the user's app folder (a test).
  * ATIV_DUMP=<dir>: the library (games, firmware, licences, builds, saves) there instead of the usual one, library_dir (a
  * fresh library to try setup on; the stages it runs inherit it). ATIV_SHOT=f.ppm (a verification aid, no visible window): renders the hub once into f.ppm and exits;
- * ATIV_SHOT_UI=library|setup:<0-4>|add|settings:<0-2>|game:<title>|sac|sac:again picks what is on screen, ATIV_SHOT_SIZE=WxH the size (1280x800),
+ * ATIV_SHOT_UI=library|setup:<0-4>|add|settings:<0-4>|game:<title>|sac|sac:again|vplay:<title> picks what is on screen (ATIV_VSYNC_ANSWER=vita|pc|later
+ * answers Vita sync's choice before a game starts, for a test), ATIV_SHOT_SIZE=WxH the size (1280x800),
  * ATIV_SHOT_SCAN=<rows> a folder search's results (vitarecomp scan's output) in the Add dialog.
  * ATIV_TASK=play:<title>|build:<title>|scan:<folder>|licences:<folder>|firmware:<file> (a verification aid, no window): that
  * task run as its button runs it, its log printed, the exit status its outcome; ATIV_TASK_CANCEL=<seconds>: Cancel then.
@@ -26,6 +27,9 @@
 #include "backends/imgui_impl_sdl3.h"
 #include "backends/imgui_impl_sdlgpu3.h"
 #include "ui_theme.h"   /* the look shared with the in-game overlay */
+#include "languages.h"   /* the language list the runtime answers from */
+#include "padbind.h"     /* the controller buttons' names and keys (the in-game menu rebinds them) */
+#include "vitasync.h"    /* Vita sync: a paired Vita's saves kept the same as Nativ's */
 #include <ctime>
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -161,8 +165,10 @@ static void window_icon(SDL_Window *win) {
 
 /* ---- the user's settings (the platform's per-user app folder, or ATIV_PREFS=<dir>: a test's): setup finished, the
  * drawer's state (hub.ini); a folder search's results (scan.tsv); the settings every game reads (settings.ini) */
+static bool portable_install(void) { return exists(g_root + "/portable.txt"); }   /* (Windows' zip: everything in its own folder; pipeline/datadir.py portable) */
 static std::string pref_dir(void) {
 	if (const char *d = getenv("ATIV_PREFS")) { make_dir(d); return std::string(d) + "/"; }
+	if (portable_install()) { make_dir(g_root + "/settings"); return g_root + "/settings/"; }
 	char *p = SDL_GetPrefPath("ProjectNativ", "Nativ");
 	std::string s = p ? p : "";
 	SDL_free(p);
@@ -441,6 +447,11 @@ struct Game {
 	std::string cover, icon;  /* the copy's own art (art_paths): "" when it has none */
 	std::string region;       /* the pack's REGION: the release it plays (US) */
 	bool pack = false, imported = false, built = false;
+	/* enhanced: a pack Nativ ships, tested each release, with the game's own Nativ work (the library's "Enhanced with
+	 * Nativ"); compatible: one it ships without that work; experimental: a pack made from the player's copy (no hooks), or
+	 * a version the game's pack doesn't play, tried anyway (vitarecomp import --experimental) */
+	std::string tier = "enhanced";
+	bool unsupported = false;   /* a version the game's pack doesn't play, not tried yet (vitarecomp import left <title>/unsupported) */
 };
 static std::string recommended_version(const Game &g) {
 	for (auto &v : g.versions) if (v.second == "recommended") return v.first;
@@ -497,6 +508,7 @@ static bool title_like(const char *s) {   /* PCSA00029: four letters, five digit
 }
 static void art_paths(Game &g);
 static void count_licences(void);
+static void vsync_library(void);
 static void library_scan(void) {
 	count_licences();
 	for (auto it = g_tex.begin(); it != g_tex.end();) it = it->second.t ? std::next(it) : g_tex.erase(it);   /* (retry art not found before) */
@@ -516,6 +528,7 @@ static void library_scan(void) {
 			g.versions = p.versions;
 			g.update_note = pack_value(p, "UPDATE_NOTE");
 			g.region = pack_value(p, "REGION");
+			if (pack_value(p, "TIER") == "compatible") g.tier = "compatible";
 		}
 		closedir(d);
 	}
@@ -533,6 +546,13 @@ static void library_scan(void) {
 	for (auto &kv : by) {
 		Game g = kv.second;
 		std::string w = dumps + "/" + g.id;
+		if (!g.pack) {   /* a game Nativ has no pack for: the one vitarecomp import made from the player's copy (packs.py generate) */
+			const Pack p = pack_read(g_dump + "/packs/" + g.id + "/pack.toml");
+			g.name = pack_value(p, "NAME");
+			std::string elf = pack_value(p, "ELF"); if (!elf.empty()) g.elf = elf;
+			std::string base = pack_value(p, "BASE"); if (!base.empty()) g.base = base;
+			g.tier = "experimental";
+		}
 		g.imported = exists(w + "/elf/" + g.elf);
 #ifdef _WIN32
 		g.built = exists(w + "/recomp/" + g.base + "_host.exe");
@@ -540,6 +560,8 @@ static void library_scan(void) {
 		g.built = exists(w + "/recomp/" + g.base + "_host");
 #endif
 		g.version = first_line(w + "/version");
+		if (g.version == "unknown") g.tier = "experimental";
+		g.unsupported = exists(w + "/unsupported") && !exists(w + "/experimental");
 		if (g.imported) art_paths(g);
 		if (g.name.empty()) g.name = g.id;
 		g_games.push_back(g);
@@ -553,6 +575,7 @@ static void library_scan(void) {
 		closedir(d);
 	}
 	if (g_firmware && g_firmware_version.empty()) g_firmware_version = "from a console dump";
+	vsync_library();
 }
 /* ---- a card's art, from the copy's own sce_sys: pic0.png (960x544, the game's background picture); else its LiveArea's
  * background (template.xml <livearea-background><image>, 840x500); else its LiveArea gate's start image (280x158).
@@ -570,8 +593,18 @@ static std::string tag_text(const std::string &x, const char *tag, size_t from =
 	size_t s0 = v.find_first_not_of(" \t\r\n"), s1 = v.find_last_not_of(" \t\r\n");
 	return s0 == std::string::npos ? "" : v.substr(s0, s1 - s0 + 1);
 }
+/* a title's app0 (recomp/fs/app0): a folder link, or on a drive that holds none the folder its app0.link names
+ * (vitarecomp's link_dir; io.c host_app0 reads it the same way) */
+static std::string app0_dir(const std::string &id) {
+	std::string fs = g_dump + "/decrypted/" + id + "/recomp/fs", a = fs + "/app0";
+	if (exists(a)) return a;
+	std::string t = read_file(fs + "/app0.link");
+	t = t.substr(0, t.find_first_of("\r\n"));
+	if (t.empty()) return a;
+	return t[0] == '/' || t[0] == '\\' || (t.size() > 1 && t[1] == ':') ? t : fs + "/" + t;
+}
 static void art_paths(Game &g) {
-	std::string sys = g_dump + "/decrypted/" + g.id + "/recomp/fs/app0/sce_sys/", la = sys + "livearea/contents/";
+	std::string sys = app0_dir(g.id) + "/sce_sys/", la = sys + "livearea/contents/";
 	g.icon = exists(sys + "icon0.png") ? sys + "icon0.png" : "";
 	g.cover.clear();
 	if (exists(sys + "pic0.png")) { g.cover = sys + "pic0.png"; return; }
@@ -619,6 +652,10 @@ static void build_steps(std::vector<Step> &steps, const std::string &id, int gro
 	steps.push_back(step("Ready to play", {}, group));
 }
 static void start_build(const Game &g) { std::vector<Step> s; build_steps(s, g.id); task_start("Building " + g.name, "build", g.id, s); }
+static void start_experimental(const Game &g) {   /* a version its pack doesn't play, tried anyway: imported as experimental, then built */
+	std::vector<Step> s{step("Checking its version", vitarecomp({"import", g.id, "--experimental"}))};
+	build_steps(s, g.id); task_start("Building " + g.name, "build", g.id, s);
+}
 static bool needs_online_name(const Game &g);   /* (below: an online game, and no name of the player's own yet) */
 static std::string g_name_game;                  /* the game waiting on the online name prompt (online_name_modal) */
 static void start_play_now(const Game &g);
@@ -626,7 +663,10 @@ static void start_play(const Game &g) {
 	if (needs_online_name(g)) { g_name_game = g.id; return; }
 	start_play_now(g);
 }
+static bool vplay_first(const Game &g);   /* (below: Vita sync's turn before a game starts) */
 static void start_play_now(const Game &g) {   /* (ATIV_LAUNCHER: the game's menu offers "Back to the library"; the launcher comes back to the front when it ends) */
+	if (vplay_first(g)) return;   /* a paired Vita first: its newer save fetched, or the choice when both changed (vplay_modal) */
+	vsync::set_playing(g.id);
 	/* ready first: a build older than these tools (Nativ was updated) is brought up to date before the game starts, so an
 	 * update reaches every game; when it's current that's a moment */
 	Step r = step("Checking " + g.name + "'s build is up to date", vitarecomp({"ready", g.id}));
@@ -642,8 +682,33 @@ static int tab_step(void) {
 	if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Tab, false))) return 1;
 	return 0;
 }
+/* a Steam Deck: its firmware names the board (Jupiter, the LCD model; Galileo, the OLED one) */
+static bool steam_deck(void) {
+	static int v = -1;
+	if (v < 0) {
+		v = 0;
+#ifdef __linux__
+		auto first_line = [](const char *path) { std::string s; if (FILE *f = fopen(path, "r")) { char b[64] = {0}; if (fgets(b, sizeof b, f)) s = b; fclose(f); } while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back(); return s; };
+		const std::string vendor = first_line("/sys/class/dmi/id/board_vendor"), product = first_line("/sys/class/dmi/id/product_name");
+		v = vendor == "Valve" && (product == "Jupiter" || product == "Galileo");
+#endif
+	}
+	return v != 0;
+}
+/* the first controller's own names for its shoulder buttons: an Xbox pad's, a Switch pad's, or the PlayStation names the
+ * games use. A Steam Deck's controls reach us as an Xbox pad through Steam, but its buttons are labelled L1 / R1 and L2 / R2 */
+static void shoulder_names(const char **bumpers, const char **triggers) {
+	*bumpers = "L1 / R1"; *triggers = "L2 / R2";
+	int n = 0; SDL_JoystickID *ids = SDL_GetGamepads(&n);
+	if (ids && n > 0 && !steam_deck()) {
+		const SDL_GamepadType ty = SDL_GetGamepadTypeForID(ids[0]);
+		if (ty == SDL_GAMEPAD_TYPE_XBOX360 || ty == SDL_GAMEPAD_TYPE_XBOXONE) { *bumpers = "LB / RB"; *triggers = "LT / RT"; }
+		else if (ty == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || ty == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) { *bumpers = "L / R"; *triggers = "ZL / ZR"; }
+	}
+	SDL_free(ids);
+}
 static void tab_hint(void) {   /* (shown with a controller connected) */
-	if (SDL_HasGamepad()) { ImGui::SameLine(); ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("L1 / R1"); }
+	if (SDL_HasGamepad()) { const char *b, *t; shoulder_names(&b, &t); ImGui::SameLine(); ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", b); }
 }
 
 /* ---- shared pieces of the setup and the dialogs */
@@ -790,8 +855,11 @@ static std::vector<Step> found_steps(int *n, std::vector<std::string> *titles) {
 		for (const char *k : {"game", "update"})
 			for (const Found &x : g_found) if (x.pick && x.id == id && x.kind == k && found_ready(x)) { items.push_back(&x); break; }
 		if (items.empty()) continue;
-		bool pack = false;
-		for (const Found &x : g_found) pack |= x.id == id && x.status != "nopack";
+		/* a game Nativ doesn't play as it is (no pack, another region's release, a version its pack doesn't know) builds only
+		 * once the player has said they'll try experimental games (experimental_ok, search_form's tick) */
+		bool exp = false, unknown = false;
+		for (const Found &x : g_found) if (x.pick && x.id == id) { exp |= x.status == "nopack" || x.status == "otherregion" || x.status == "unsupported"; unknown |= x.status == "unsupported"; }
+		const bool pack = !exp || g_prefs["experimental_ok"] == "1";
 		++group;
 		for (const Found *xp : items) {
 			const Found &x = *xp;
@@ -801,7 +869,7 @@ static std::vector<Step> found_steps(int *n, std::vector<std::string> *titles) {
 			steps.push_back(step(x.kind == "update" ? "Adding its update " + x.version : "Adding " + x.name + " " + x.version, argv, group));
 			++*n;
 		}
-		steps.push_back(step("Checking its version", vitarecomp({"import", id}), group));   /* (the game with its update layered over it) */
+		steps.push_back(step("Checking its version", unknown && pack ? vitarecomp({"import", id, "--experimental"}) : vitarecomp({"import", id}), group));   /* (the game with its update layered over it) */
 		if (pack) build_steps(steps, id, group);
 	}
 	return steps;
@@ -810,8 +878,8 @@ static void found_status(const Found &x) {   /* what its game pack says of it, a
 	struct S { const char *key, *text; int tone; };   /* tone: 0 good, 1 a caution, 2 neutral */
 	static const S st[] = {
 		{"recommended", "Recommended version", 0}, {"supported", "Supported version", 0}, {"check", "Checked against its game pack when added", 2},
-		{"unsupported", "This version isn't supported yet", 1}, {"nopack", "No game pack yet: experimental", 1},
-		{"otherregion", "This region's release isn't supported yet", 1},
+		{"unsupported", "This version isn't supported yet: experimental", 1}, {"nopack", "Not supported yet: experimental", 1},
+		{"otherregion", "This region's release isn't supported yet: experimental", 1},
 		{"added", "Already in your library", 2}, {"licensed", "Nothing to add: the game gets its add-ons", 2},
 		{"installed", "Already installed", 2}, {"firmware", "Not installed yet", 0}};
 	for (const S &e : st) if (x.status == e.key) {
@@ -874,6 +942,16 @@ static bool search_form(SDL_Window *win) {   /* a folder searched for games, upd
 	found_list();
 	int n = 0; std::vector<std::string> titles; std::vector<Step> steps = found_steps(&n, &titles);
 	ImGui::Spacing();
+	{	/* a game Nativ doesn't play as it is, picked: built only once the player says they'll try experimental games (kept) */
+		bool exp = false;
+		for (const Found &x : g_found) exp |= x.pick && (x.status == "nopack" || x.status == "otherregion" || x.status == "unsupported");
+		if (exp) {
+			bool ok = g_prefs["experimental_ok"] == "1";
+			if (ImGui::Checkbox("Build experimental games too", &ok)) { prefs_set("experimental_ok", ok ? "1" : "0"); steps = found_steps(&n, &titles); }
+			ui::muted_wrapped("A game Nativ doesn't support yet is built from your copy with no game-specific work: it may not start or may crash, and it comes with no support. Unticked, it is only added.");
+			ImGui::Spacing();
+		}
+	}
 	ImGui::BeginDisabled(n == 0 || g_task.running);
 	std::string label = n ? "Add " + std::to_string(n) + (n == 1 ? " item" : " items") : "Add";
 	bool started = ui::primary_button(label.c_str());
@@ -914,6 +992,7 @@ static bool add_form(SDL_Window *win) {   /* a player's own copy -> decrypted, i
 		started = true;
 	}
 	ImGui::EndDisabled();
+	ui::muted_wrapped("A game Nativ doesn't support yet is built as an experimental one: it may not start or may crash, and it comes with no support.");
 	return started;
 }
 static void task_line(void) {   /* the running task, inline: spinner, its step, Cancel; or the last failure */
@@ -962,13 +1041,13 @@ static void ini_save(const Ini &x, const std::string &path, const char *header) 
 static const char *const SHARED_HEADER = "# Project Nativ's settings for every game (the launcher's Settings, and each game's menu; runtime/core/settings.h)";
 static const char *const GAME_HEADER = "# vitarecomp settings for this game: its own options, and where it differs from the shared settings (runtime/core/settings.h)";
 static bool game_key(const std::string &k) {   /* (settings.c's game_key: kept in the game's own file) */
-	for (const char *g : {"fov", "view_distance", "scenery_detail", "character_detail", "private_server", "net_redirect", "menu_hint_shown", "controller_layout"}) if (k == g) return true;
+	for (const char *g : {"fov", "view_distance", "scenery_detail", "character_detail", "qte_time", "private_server", "net_redirect", "menu_hint_shown", "controller_layout", "game_language"}) if (k == g) return true;
 	return false;
 }
 /* the shared keys' defaults where a game reads no value (runtime/core/settings.h; the consumers' own) */
 static const char *setting_default(const std::string &k) {
 	static const std::pair<const char *, const char *> d[] = {{"render_scale", "1"}, {"fullscreen", "0"}, {"aspect_ratio", "native"}, {"hud_layout", "edges"},
-		{"aspect", "fit"}, {"frame_rate", "30"}, {"post_aa", "1"}, {"sharpen", "0.35"}, {"anisotropy", "16"}, {"shadow_filter", "1"}, {"full_res_world", "1"},
+		{"aspect", "fit"}, {"frame_rate", "30"}, {"post_aa", "1"}, {"sharpen", "0.35"}, {"frame_gen", "0"}, {"anisotropy", "16"}, {"shadow_filter", "1"}, {"full_res_world", "1"},
 		{"ssao", "1"}, {"ssao_strength", "1"}, {"osd", "0"}, {"input_mode", "auto"}, {"mouse_look", "1"}, {"raw_look", "1"}, {"mouse_sens", "1"},
 		{"mouse_invert", "0"}, {"shoulder_buttons", "triggers"}, {"touch_cursor_speed", "1"}, {"gyro", "1"}, {"gyro_pose", "upright"}, {"gyro_sens", "1"}, {"volume", "1"}, {"online_id", ""}, {"online", "1"},
 		{"camera", "light"}, {"save_dialog", "ask"}, {"audio_sync_trim_ms", "0"}, {"audio_buffers", "1"}};
@@ -982,15 +1061,17 @@ static std::string game_settings_path(const std::string &id) { return g_dump + "
 static std::string fmt_g(double v) { char b[32]; snprintf(b, sizeof b, "%g", v); return b; }
 
 /* the starting point on a new machine: the look most players want from a PC version -- fullscreen, sharp for this display,
- * the full width of the screen, 60 fps, the mouse aiming 1:1, softer shadows (the games' own menus, and Settings, change it) */
+ * the full width of the screen, 60 fps, the mouse aiming 1:1, softer shadows (the games' own menus, and Settings, change it).
+ * A Steam Deck starts lighter: 1x (its 1280x800 screen is near it), 30 fps as on the Vita, the default shadows */
 static int recommended_scale(void) {
+	if (steam_deck()) return 1;
 	const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
 	float h = m ? m->h * (m->pixel_density > 0 ? m->pixel_density : 1.0f) : 1080;
 	int k = (int)lroundf(h / 544.0f); return k < 2 ? 2 : k > 4 ? 4 : k;
 }
 static void recommended_into(Ini &x) {
 	ini_set(x, "fullscreen", "1"); ini_set(x, "render_scale", std::to_string(recommended_scale())); ini_set(x, "aspect_ratio", "window");
-	ini_set(x, "frame_rate", "60"); ini_set(x, "raw_look", "1"); ini_set(x, "shadow_filter", "2");
+	ini_set(x, "frame_rate", steam_deck() ? "30" : "60"); ini_set(x, "raw_look", "1"); ini_set(x, "shadow_filter", steam_deck() ? "1" : "2");
 }
 /* once, when there is no shared file yet: it starts as what this library's games agree on (each key: the value most of
  * their files hold; a tie, the most recently changed file's), or the recommended set on a new install. Then, every
@@ -1098,7 +1179,7 @@ static std::string online_status_line(void) {
 	}
 	return b;
 }
-static const char *ONLINE_EXPL = "Games' online modes (Killzone: Mercenary, Unit 13) with other Project Nativ players, on your network and over the internet. They see your online name and your computer's IP address, as in any peer-to-peer game.";
+static const char *ONLINE_EXPL = "Games' online modes (Killzone: Mercenary, Unit 13) with other Project Nativ players, on your network and over the internet. They see your online name and your computer's IP address, as in any peer-to-peer game. While it's on, these games look for other players as soon as they start, not only in their multiplayer menus: on your network, and through the public BitTorrent DHT, which lists your IP address. Turn it off to stay offline.";
 static bool online_name_ok(const std::string &n) {
 	return n.size() <= 10 && std::all_of(n.begin(), n.end(), [](char c) { return isalnum((unsigned char)c) || c == '-' || c == '_'; });
 }
@@ -1126,6 +1207,276 @@ static std::string online_tag(Ini &shared) {
 	std::string tag; for (int n = 0; n < 6; n++, v >>= 5) tag += al[v & 31];
 	return tag;
 }
+/* Settings' Library page: where the library is, moving it (vitarecomp library move: renamed on the same drive, else copied,
+ * checked and then deleted where it was), making a Windows install portable, and the launcher's own size */
+static std::string g_move_dest; static bool g_move_portable;
+static float g_dpi_scale = 1.0f;
+static void apply_ui_scale(void) {   /* (the style rebuilt from ImGui's defaults: ui::apply scales what it's given) */
+	float k = (float)atof(g_prefs["ui_scale"].c_str()); if (!(k >= 0.6f && k <= 2.0f)) k = 1.0f;
+	ImGui::GetStyle() = ImGuiStyle(); ui::apply(16.0f, g_dpi_scale * k);
+}
+static void library_page(void) {
+	const float em = ImGui::GetFontSize();
+	ui::row("Library", "Your games, their builds and your saves. Moving it to another drive copies everything first, which can take a while for big games.");
+	ImGui::PushStyleColor(ImGuiCol_Text, ui::muted); ImGui::TextWrapped("%s", g_dump.c_str()); ImGui::PopStyleColor();
+	ImGui::BeginDisabled(g_task.running || portable_install());
+	if (ImGui::Button("Move it…")) { g_move_dest.clear(); g_move_portable = false; pick_folder(nullptr, &g_move_dest); }
+	ImGui::EndDisabled();
+	ImGui::SameLine(); if (ImGui::Button("Show it")) open_folder(g_dump);
+	if (portable_install()) ui::muted_wrapped("This install is portable: the library and settings stay in its own folder.");
+#ifdef _WIN32
+	else {
+		ui::row("Portable", "Keep the library and your settings in this Project Nativ folder, so the whole folder can go on another drive or computer.");
+		ImGui::BeginDisabled(g_task.running);
+		if (ImGui::Button("Make this install portable…")) { g_move_dest = g_root + "\\library"; g_move_portable = true; }
+		ImGui::EndDisabled();
+	}
+#endif
+	if (!g_move_dest.empty() && !ImGui::IsPopupOpen("move_library")) ImGui::OpenPopup("move_library");
+	if (ImGui::BeginPopup("move_library")) {
+		ImGui::PushTextWrapPos(em * 26);
+		ImGui::TextWrapped(g_move_portable ? "Move the library into this folder and keep your settings here?" : "Move the library to %s?", g_move_dest.c_str());
+		ui::muted_wrapped("Nothing is deleted until everything has been copied and checked. Don't start a game until it's done.");
+		ImGui::PopTextWrapPos();
+		if (ui::primary_button("Move")) {
+			task_start(g_move_portable ? "Making this install portable" : "Moving your library", "library", "", {step("Moving the library", vitarecomp({"library", "move", g_move_dest}))});
+			if (g_move_portable) {   /* (the settings copied now; portable.txt once the move has finished, below) */
+				make_dir(g_root + "/settings");
+				for (const char *f : {"hub.ini", "settings.ini", "scan.tsv"}) {
+					std::string body = read_file(pref_dir() + f);
+					if (!body.empty()) if (FILE *o = fopen((g_root + "/settings/" + f).c_str(), "wb")) { fwrite(body.data(), 1, body.size(), o); fclose(o); }
+				}
+				g_prefs["portable_pending"] = "1";
+			}
+			g_move_dest.clear(); ImGui::CloseCurrentPopup();
+		}
+		ImGui::SameLine(); if (ImGui::Button("Cancel")) { g_move_dest.clear(); ImGui::CloseCurrentPopup(); }
+		ImGui::EndPopup();
+	}
+	ui::row("Launcher size", "Larger or smaller text and controls in this window.");
+	{	float k = (float)atof(g_prefs["ui_scale"].c_str()); if (!(k >= 0.6f && k <= 2.0f)) k = 1.0f;
+		int pct = (int)lroundf(k * 100);
+		ImGui::SetNextItemWidth(-FLT_MIN);
+		if (ImGui::SliderInt("##uiscale", &pct, 70, 150, "%d%%")) {}
+		if (ImGui::IsItemDeactivatedAfterEdit()) { pct = (pct + 2) / 5 * 5; char b[16]; snprintf(b, sizeof b, "%.2f", pct / 100.0); prefs_set("ui_scale", b); apply_ui_scale(); }
+	}
+}
+/* Controls > Controller buttons: what the shared set has changed from the defaults (padbind.h), and a reset. Changing a button
+ * is the in-game menu's Controls page, where the buttons are pressed; a game with its own set (its own file) isn't touched here */
+static void controller_buttons_row(const SetTarget &t) {
+	ui::row("Controller buttons", "Which controller button presses which Vita button. Change them in a game: F10 (or the Guide button), Controls, Change.");
+	std::string changed; int n = 0;
+	for (int a = 0; a < PBA_N; a++) {
+		char k[24]; pb_key(a, k, sizeof k);
+		const std::string *v = ini_find(*t.x, k);
+		if (!v || v->empty() || pb_input_parse(v->c_str()) == -2) continue;
+		n++; if (!changed.empty()) changed += ", ";
+		changed += std::string(pb_action_names[a]) + " = " + *v;
+	}
+	ui::muted_wrapped(n ? changed.c_str() : "The defaults.");
+	ImGui::BeginDisabled(!n);
+	if (ImGui::Button("Reset controller buttons")) for (int a = 0; a < PBA_N; a++) { char k[24]; pb_key(a, k, sizeof k); if (ini_find(*t.x, k)) target_write(t, k, ""); }
+	ImGui::EndDisabled();
+}
+/* ---- Vita sync (vitasync.h): a paired Vita's saves kept the same as Nativ's. Off until a Vita is paired (Settings, Vita
+ * sync). Before a game starts, a moment's check with the Vita: its newer save fetched, or the choice when both changed
+ * (vplay_modal); after it closes, Nativ's save sent. In between, vsync's own thread answers the Vita: a game closing
+ * there, a choice made at a launch there. */
+static vsync::Game vgame(const Game &g) { return {g.id, g.name, g.version, g_dump + "/decrypted/" + g.id + "/recomp/fs/savedata0"}; }
+static void vsync_library(void) {
+	std::vector<vsync::Game> v;
+	for (const Game &g : g_games) if (g.imported) v.push_back(vgame(g));
+	vsync::set_library(v);
+}
+static void vsync_synced(const std::string &id) {   /* the game plays as the Vita's account from now on (nativ-sync's DESIGN.md, Save origin) */
+	std::string acc = vsync::account_id(); if (acc.size() != 16) return;
+	std::string p = game_settings_path(id); Ini x = ini_load(p);
+	if (ini_find(x, "np_account_id")) return;   /* (it has one of its own already) */
+	ini_set(x, "np_account_id", acc); ini_save(x, p, GAME_HEADER);
+}
+static std::string host_name(void) {   /* what the Vita calls this computer */
+	char b[256] = "";
+#ifdef _WIN32
+	DWORD n = sizeof b; if (!GetComputerNameA(b, &n)) b[0] = 0;
+#else
+	if (gethostname(b, sizeof b - 1) != 0) b[0] = 0;
+	if (char *dot = strchr(b, '.')) *dot = 0;   /* ("Desk-PC.local") */
+#endif
+	return b[0] ? b : "Computer";
+}
+static bool vsync_wanted(const Game &g) { return vsync::paired() && vsync::enabled() && vsync::game_on(g.id); }
+
+/* Play's turn with the Vita: CHECK (a background check), then GO (start the game), CHOICE (both changed), COPY (fetching
+ * or sending), FAILED (say why; play anyway or not). gen: a skipped check's late answer is dropped. */
+enum { VP_IDLE, VP_CHECK, VP_CHOICE, VP_COPY, VP_FAILED, VP_GO };
+static struct { std::atomic<int> phase{VP_IDLE}, gen{0}; std::mutex m; std::string id, name, doing, err; vsync::Check check; Uint64 since = 0; } g_vplay;
+static std::string g_vplay_cleared;   /* the game whose turn just ended: its start goes ahead */
+static void vplay_set(int gen, int phase, const std::string &doing = "", const std::string &err = "") {
+	std::lock_guard<std::mutex> l(g_vplay.m);
+	if (gen != g_vplay.gen) return;
+	if (!doing.empty()) g_vplay.doing = doing;
+	if (!err.empty()) g_vplay.err = err;
+	g_vplay.phase = phase;
+}
+static void vplay_copy(int gen, vsync::Game vg, bool from_vita) {
+	std::thread([gen, vg, from_vita] {
+		std::string err; bool ok = from_vita ? vsync::pull(vg, err) : vsync::push(vg, err);
+		vplay_set(gen, ok ? VP_GO : VP_FAILED, "", err);
+	}).detach();
+}
+static bool vplay_first(const Game &g) {
+	if (g_vplay_cleared == g.id) { g_vplay_cleared.clear(); return false; }
+	if (g_vplay.phase != VP_IDLE) return true;   /* (one at a time) */
+	if (!vsync_wanted(g) || getenv("ATIV_SHOT")) return false;
+	int gen;
+	{ std::lock_guard<std::mutex> l(g_vplay.m); gen = ++g_vplay.gen; g_vplay.id = g.id; g_vplay.name = g.name; g_vplay.err.clear(); g_vplay.check = vsync::Check();
+	  g_vplay.doing = "Checking with " + vsync::vita_name() + "\xE2\x80\xA6"; g_vplay.since = SDL_GetTicks(); g_vplay.phase = VP_CHECK; }
+	vsync::Game vg = vgame(g);
+	std::thread([gen, vg] {
+		vsync::Check k = vsync::check(vg, 2500);
+		{ std::lock_guard<std::mutex> l(g_vplay.m); if (gen == g_vplay.gen) g_vplay.check = k; }
+		if (k.kind == vsync::PULL) { vplay_set(gen, VP_COPY, "Getting your save from " + vsync::vita_name() + "\xE2\x80\xA6"); vplay_copy(gen, vg, true); }
+		else vplay_set(gen, k.kind == vsync::CONFLICT ? VP_CHOICE : VP_GO);
+	}).detach();
+	return true;
+}
+static void vplay_modal(void) {
+	const int ph = g_vplay.phase;
+	if (ph == VP_GO) {   /* the game starts */
+		std::string id; { std::lock_guard<std::mutex> l(g_vplay.m); id = g_vplay.id; g_vplay.phase = VP_IDLE; }
+		for (const Game &g : g_games) if (g.id == id) { g_vplay_cleared = id; start_play_now(g); break; }
+		return;
+	}
+	if (ph == VP_IDLE && !ImGui::IsPopupOpen("Vita sync")) return;
+	std::string name, doing, err; vsync::Check k; Uint64 since;
+	{ std::lock_guard<std::mutex> l(g_vplay.m); name = g_vplay.name; doing = g_vplay.doing; err = g_vplay.err; k = g_vplay.check; since = g_vplay.since; }
+	if (ph == VP_CHECK && SDL_GetTicks() - since < 400 && !ImGui::IsPopupOpen("Vita sync")) return;   /* (a quick check shows nothing) */
+	const float em = ImGui::GetFontSize();
+	if (ph != VP_IDLE && !ImGui::IsPopupOpen("Vita sync")) ImGui::OpenPopup("Vita sync");
+	center_next_popup();
+	ImGui::SetNextWindowSize(ImVec2(std::min(ImGui::GetMainViewport()->WorkSize.x * 0.94f, 40 * em), 0));
+	if (!ImGui::BeginPopupModal("Vita sync", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) return;
+	if (ph == VP_IDLE) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }
+	auto skip = [&] { std::lock_guard<std::mutex> l(g_vplay.m); g_vplay.gen++; g_vplay.phase = VP_GO; };
+	ImGui::PushStyleColor(ImGuiCol_Text, ui::accent); ImGui::TextUnformatted("Vita sync"); ImGui::PopStyleColor();
+	ui::heading(name.c_str(), em * 1.4f);
+	vsync::Game vg; for (const Game &g : g_games) if (g.name == name || g.id == g_vplay.id) vg = vgame(g);
+	if (ph == VP_CHECK || ph == VP_COPY) {
+		ui::spinner(ui::accent); ImGui::TextUnformatted(doing.c_str());
+		ImGui::Dummy(ImVec2(0, em * 0.4f));
+		if (ImGui::Button("Play without syncing")) skip();
+	} else if (ph == VP_CHOICE) {
+		if (const char *ans = getenv("ATIV_VSYNC_ANSWER")) {   /* (a test's answer: vita, pc or later, as the buttons below) */
+			int gen = g_vplay.gen; std::string a = ans;
+			if (a == "vita") { vplay_set(gen, VP_COPY, "Getting your save from " + vsync::vita_name() + "\xE2\x80\xA6"); vplay_copy(gen, vg, true); }
+			else if (a == "pc") { vplay_set(gen, VP_COPY, "Sending this PC's save to " + vsync::vita_name() + "\xE2\x80\xA6"); vplay_copy(gen, vg, false); }
+			else skip();
+		}
+		ui::muted_wrapped(("Your Vita and this PC both have new progress since the last sync. Which save should " + name + " continue from?").c_str());
+		ImGui::Dummy(ImVec2(0, em * 0.3f));
+		const float cw = (ImGui::GetContentRegionAvail().x - em) * 0.5f;
+		const std::string who[2] = {"On " + vsync::vita_name(), "On this PC"};
+		const vsync::Side side[2] = {k.vita, k.pc};
+		for (int i = 0; i < 2; i++) {
+			if (i) ImGui::SameLine(0, em);
+			ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::card); ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, em * 0.5f);
+			ImGui::BeginChild(i ? "pc" : "vita", ImVec2(cw, 0), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoScrollbar);
+			ImGui::PushStyleColor(ImGuiCol_Text, ui::accent); ImGui::TextUnformatted(who[i].c_str()); ImGui::PopStyleColor();
+			ImGui::TextUnformatted(side[i].when.empty() ? "Changed since the last sync" : side[i].when.c_str());
+			ImGui::PushTextWrapPos(0); ui::muted_wrapped(side[i].detail.c_str()); ImGui::PopTextWrapPos();
+			ImGui::EndChild(); ImGui::PopStyleVar(); ImGui::PopStyleColor();
+		}
+		ImGui::Dummy(ImVec2(0, em * 0.3f));
+		int gen = g_vplay.gen;
+		if (ui::primary_button("Keep the Vita's")) { vplay_set(gen, VP_COPY, "Getting your save from " + vsync::vita_name() + "\xE2\x80\xA6"); vplay_copy(gen, vg, true); }
+		ImGui::SameLine();
+		if (ImGui::Button("Keep this PC's")) { vplay_set(gen, VP_COPY, "Sending this PC's save to " + vsync::vita_name() + "\xE2\x80\xA6"); vplay_copy(gen, vg, false); }
+		ImGui::SameLine();
+		if (ImGui::Button("Decide later")) { vsync::Check kk = k; std::thread([vg, kk] { vsync::mark_conflict(vg, kk); }).detach(); skip(); }
+		ui::muted_wrapped("The save you don't keep is backed up, so you can change your mind later. Decide later plays this PC's save, and your Vita asks again when you start the game there.");
+	} else if (ph == VP_FAILED) {
+		ImGui::PushStyleColor(ImGuiCol_Text, ui::warn); ImGui::TextWrapped("Couldn't sync: %s", err.c_str()); ImGui::PopStyleColor();
+		ImGui::Dummy(ImVec2(0, em * 0.3f));
+		if (ui::primary_button("Play anyway")) skip();
+		ImGui::SameLine();
+		if (ImGui::Button("Cancel")) { std::lock_guard<std::mutex> l(g_vplay.m); g_vplay.gen++; g_vplay.phase = VP_IDLE; }
+	}
+	ImGui::EndPopup();
+}
+/* the after: a game closed in Nativ */
+static void vsync_after_play(const std::string &id, bool wait) {
+	vsync::set_playing("");
+	for (const Game &g : g_games) if (g.id == id && vsync_wanted(g)) {
+		vsync::Game vg = vgame(g);
+		if (wait) vsync::after_play(vg); else std::thread([vg] { vsync::after_play(vg); }).detach();
+	}
+}
+/* a card's line: "· Vita: in sync", or a dot alone where the words don't fit (the full status as its tooltip) */
+static void vsync_card_status(const Game &g, float right) {
+	if (!vsync::paired() || !vsync::game_on(g.id)) return;
+	vsync::Status st = vsync::status(g.id); if (st.text.empty()) return;
+	std::string s = st.text.substr(0, st.text.find(" (")); if (!s.empty()) s[0] = (char)tolower((unsigned char)s[0]);
+	const ImVec4 c = st.tone == 1 ? ui::ready : st.tone == 2 ? ui::warn : ui::muted;
+	std::string label = "\xC2\xB7 Vita: " + s;
+	ImGui::SameLine();
+	if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(label.c_str()).x <= right) ImGui::TextColored(c, "%s", label.c_str());
+	else ui::dot(c);
+	if (ImGui::IsItemHovered()) ImGui::SetTooltip("Vita sync: %s", st.text.c_str());
+}
+
+/* Settings, Vita sync */
+static struct { std::atomic<bool> busy{false}; std::mutex m; std::vector<vsync::Vita> found; bool searched = false; int pick = -1; std::string code, msg; bool confirm_unpair = false; } g_vpair;
+static void vita_sync_page(void) {
+	const float em = ImGui::GetFontSize();
+	if (!vsync::paired()) {
+		ui::row("Vita sync", "Your saves kept the same on your PS Vita and here: a game syncs before it starts and after it closes, on either side, and asks only when both changed. Your Vita needs the Nativ Sync app (the player guide says where to get it) and the same network as this computer.");
+		std::vector<vsync::Vita> found; bool searched; int pick; std::string msg;
+		{ std::lock_guard<std::mutex> l(g_vpair.m); found = g_vpair.found; searched = g_vpair.searched; pick = g_vpair.pick; msg = g_vpair.msg; }
+		ImGui::BeginDisabled(g_vpair.busy);
+		if (ImGui::Button(searched ? "Look again" : "Find my Vita")) {
+			g_vpair.busy = true; { std::lock_guard<std::mutex> l(g_vpair.m); g_vpair.msg.clear(); }
+			std::thread([] { auto v = vsync::find(2500); std::lock_guard<std::mutex> l(g_vpair.m); g_vpair.found = v; g_vpair.searched = true; if (g_vpair.pick >= (int)v.size()) g_vpair.pick = -1; if (v.size() == 1) g_vpair.pick = 0; g_vpair.busy = false; }).detach();
+		}
+		ImGui::EndDisabled();
+		if (g_vpair.busy) { ImGui::SameLine(); ui::spinner(ui::accent); ImGui::TextDisabled("Working\xE2\x80\xA6"); }
+		if (searched && found.empty() && !g_vpair.busy) ui::muted_wrapped("No Vita answered. Is Nativ Sync installed, and is the Vita on the same Wi-Fi?");
+		for (int i = 0; i < (int)found.size(); i++) {
+			std::string l = found[i].name + "  (" + found[i].addr + ")";
+			if (ImGui::RadioButton(l.c_str(), pick == i)) { std::lock_guard<std::mutex> k(g_vpair.m); g_vpair.pick = i; }
+		}
+		if (pick >= 0 && pick < (int)found.size()) {
+			ui::row("Code", "On the Vita, open Nativ Sync and choose Pair with a computer: it shows a six-digit code for five minutes.");
+			input_text("##vcode", g_vpair.code, em * 7, "6 digits");
+			ImGui::SameLine();
+			ImGui::BeginDisabled(g_vpair.busy || g_vpair.code.size() != 6);
+			if (ui::primary_button("Pair")) {
+				g_vpair.busy = true; vsync::Vita v = found[pick]; std::string code = g_vpair.code;
+				std::thread([v, code] { std::string why = vsync::pair(v, code); std::lock_guard<std::mutex> l(g_vpair.m); g_vpair.msg = why; g_vpair.busy = false; if (why.empty()) { g_vpair.code.clear(); g_vpair.found.clear(); g_vpair.searched = false; g_vpair.pick = -1; } }).detach();
+			}
+			ImGui::EndDisabled();
+		}
+		if (!msg.empty()) { ImGui::PushStyleColor(ImGuiCol_Text, ui::warn); ImGui::TextWrapped("%s", msg.c_str()); ImGui::PopStyleColor(); }
+		return;
+	}
+	ui::row(("Paired with " + vsync::vita_name()).c_str(), vsync::online() ? "Connected." : "Not on the network right now: games sync when it's back.");
+	if (!g_vpair.confirm_unpair) { if (ImGui::Button("Unpair")) g_vpair.confirm_unpair = true; }
+	else {
+		ImGui::TextUnformatted("Unpair?"); ImGui::SameLine();
+		if (ImGui::Button("Yes, unpair")) { vsync::unpair(); g_vpair.confirm_unpair = false; }
+		ImGui::SameLine(); if (ImGui::Button("No")) g_vpair.confirm_unpair = false;
+	}
+	ui::row("Sync saves", "Before a game starts and after it closes. Off: nothing is sent or fetched.");
+	{ bool on = vsync::enabled(); if (ui::toggle("vsync_on", &on)) vsync::set_enabled(on); }
+	for (const Game &g : g_games) {
+		if (!g.imported) continue;
+		vsync::Status st = vsync::status(g.id);
+		ImGui::PushID(g.id.c_str());
+		ui::row(g.name.c_str(), st.text.empty() ? (vsync::online() ? "Not checked yet." : "") : st.text.c_str());
+		bool on = vsync::game_on(g.id); if (ui::toggle("vgame", &on)) vsync::set_game_on(g.id, on);
+		ImGui::PopID();
+	}
+}
+
 static void settings_modal(void) {
 	const ImGuiViewport *vp = ImGui::GetMainViewport();
 	const float em = ImGui::GetFontSize();
@@ -1138,9 +1489,9 @@ static void settings_modal(void) {
 	ui::heading("Settings", em * 1.4f);
 	ui::muted_wrapped("For every game. A game reads them when it starts; its own menu (F10) changes them too, for every game. A game's own options, and any value it keeps for itself, are under Game settings on its card.");
 	ImGui::Dummy(ImVec2(0, em * 0.2f));
-	static const char *const tabs[] = {"Display##st", "Controls##st", "Sound & online##st"};
-	ui::segmented(tabs, 3, &g_settings_tab); tab_hint();
-	g_settings_tab = (g_settings_tab + tab_step() + 3) % 3;
+	static const char *const tabs[] = {"Display##st", "Controls##st", "Sound & online##st", "Library##st", "Vita sync##st"};
+	ui::segmented(tabs, 5, &g_settings_tab); tab_hint();
+	g_settings_tab = (g_settings_tab + tab_step() + 5) % 5;
 	ImGui::Dummy(ImVec2(0, em * 0.2f));
 	SetTarget t{&g_shared, shared_path(), SHARED_HEADER};
 	ImGui::BeginChild("settings_rows", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() - em * 0.4f), 0);
@@ -1156,9 +1507,10 @@ static void settings_modal(void) {
 			seg_row(t, "Widescreen", "Shows more of the game at the sides, in games that support it.", "aspect_ratio", "native", {{"native", "Off"}, {"21:9", "21:9"}, {"32:9", "32:9"}, {"window", "Window"}});
 			seg_row(t, "HUD", "With widescreen on: the HUD at the screen's edges, in a 16:9 frame in the middle, or stretched.", "hud_layout", "edges", {{"edges", "Edges"}, {"16:9", "16:9"}, {"stretch", "Stretched"}});
 			seg_row(t, "Picture fit", "How the picture fills the window.", "aspect", "fit", {{"fit", "Fit"}, {"stretch", "Stretch"}, {"fill", "Fill"}});
-			seg_row(t, "Frame rate", "60 is experimental: parts of a game timed in fixed 1/30 s steps can run fast.", "frame_rate", "30", {{"30", "30"}, {"60", "60"}});
+			seg_row(t, "Frame rate", "60 in the games that support it (Unit 13, Killzone, Uncharted), and experimental: parts of a game timed in fixed 1/30 s steps can run fast.", "frame_rate", "30", {{"30", "30"}, {"60", "60"}});
 			toggle_row(t, "Anti-aliasing", "Smooths jagged edges (FXAA).", "post_aa", true);
 			slider_row(t, "Sharpening", "Brings back detail lost to scaling and anti-aliasing.", "sharpen", 0.35, 0.0f, 100.0f, "%.0f%%", 100.0f);
+			toggle_row(t, "Frame generation", "Makes a frame between each two of the game's, for smoother motion where the display refreshes faster than the game draws (a 30 fps game on a 60 Hz display). Adds a little delay to the picture.", "frame_gen", false);
 			seg_row(t, "Texture filtering", "Keeps textures crisp when seen at an angle.", "anisotropy", "16", {{"1", "Off"}, {"2", "2×"}, {"4", "4×"}, {"8", "8×"}, {"16", "16×"}});
 			seg_row(t, "Shadow edges", "How soft the edges of shadows are.", "shadow_filter", "1", {{"0", "Original"}, {"1", "Soft"}, {"2", "Softer"}});
 			toggle_row(t, "Full-resolution world", "Games that draw their 3D world below the screen's resolution draw it at the full one. Sharper, at a GPU cost.", "full_res_world", true);
@@ -1171,11 +1523,18 @@ static void settings_modal(void) {
 			seg_row(t, "Mouse aim", "Direct: the game turns exactly as far as the mouse moves (Uncharted, Unit 13, Killzone). Stick: the mouse moves the right stick. F8 switches in a game.", "raw_look", "1", {{"1", "Direct"}, {"0", "Stick"}});
 			slider_row(t, "Mouse sensitivity", nullptr, "mouse_sens", 1.0, 0.1f, 5.0f, "%.2f×", 1, ImGuiSliderFlags_Logarithmic);
 			toggle_row(t, "Invert vertical look", nullptr, "mouse_invert", false);
-			seg_row(t, "L and R buttons", "The shoulder pair that is the game's L and R (aim and fire in a shooter). The other pair holds the touch cursor, or is L2 and R2 in a PS TV layout.", "shoulder_buttons", "triggers", {{"triggers", "Triggers (L2 / R2)"}, {"bumpers", "Bumpers (L1 / R1)"}});
+			{ const char *b, *tr; shoulder_names(&b, &tr); const std::string tl = std::string("Triggers (") + tr + ")", bl = std::string("Bumpers (") + b + ")";
+			  seg_row(t, "L and R buttons", "The shoulder pair that is the game's L and R (aim and fire in a shooter), unless you have set those buttons yourself below. The other pair holds the touch cursor, or is L2 and R2 in a PS TV layout.", "shoulder_buttons", "triggers", {{"triggers", tl.c_str()}, {"bumpers", bl.c_str()}}); }
+			controller_buttons_row(t);
 			slider_row(t, "Touch cursor speed", "Hold the shoulder pair that isn't L and R, and move a stick: the cursor is a finger on the touch screen.", "touch_cursor_speed", 1.0, 0.25f, 3.0f, "%.2f×");
 			toggle_row(t, "Gyro", "A controller's gyro as the Vita's motion sensor.", "gyro", true);
 			seg_row(t, "A level controller is a Vita held", "Upright, as in your hands, or flat on a table.", "gyro_pose", "upright", {{"upright", "Upright"}, {"flat", "Flat"}});
 			slider_row(t, "Gyro sensitivity", nullptr, "gyro_sens", 1.0, 0.25f, 3.0f, "%.2f×");
+			slider_row(t, "Stick deadzone", "How far a controller's stick moves before the game sees it: raise it if the camera or your character drifts on its own.", "stick_deadzone", 0.0, 0.0f, 50.0f, "%.0f%%", 100.0f);
+		} else if (g_settings_tab == 3) {
+			library_page();
+		} else if (g_settings_tab == 4) {
+			vita_sync_page();
 		} else {
 			slider_row(t, "Volume", nullptr, "volume", 1.0, 0.0f, 100.0f, "%.0f%%", 100.0f);
 			toggle_row(t, "Play online", ONLINE_EXPL, "online", true);
@@ -1205,6 +1564,7 @@ static void settings_modal(void) {
 static std::string g_game_settings;   /* the game whose dialog is open ("": none) */
 static Ini g_game_ini;
 static bool game_option(const Game &g, const char *name) {
+	if (g.tier == "experimental") return false;   /* (no hooks: a generated pack, or a version tried anyway) */
 	std::string env = pack_value(pack_read(g_root + "/packs/" + g.id + "/pack.toml"), "RUN_ENV") + " ";
 	size_t a = env.find("RECOMP_GAME_OPTIONS="); if (a == std::string::npos) return false;
 	std::string list = "," + env.substr(a + 20, env.find(' ', a) - a - 20) + ",";
@@ -1212,7 +1572,7 @@ static bool game_option(const Game &g, const char *name) {
 }
 static const char *setting_name(const std::string &k) {
 	static const std::pair<const char *, const char *> names[] = {{"render_scale", "Resolution"}, {"fullscreen", "Fullscreen"}, {"aspect_ratio", "Widescreen"},
-		{"hud_layout", "HUD"}, {"aspect", "Picture fit"}, {"frame_rate", "Frame rate"}, {"post_aa", "Anti-aliasing"}, {"sharpen", "Sharpening"},
+		{"hud_layout", "HUD"}, {"aspect", "Picture fit"}, {"frame_rate", "Frame rate"}, {"post_aa", "Anti-aliasing"}, {"sharpen", "Sharpening"}, {"frame_gen", "Frame generation"},
 		{"anisotropy", "Texture filtering"}, {"shadow_filter", "Shadow edges"}, {"full_res_world", "Full-resolution world"}, {"ssao", "Ambient occlusion"},
 		{"ssao_strength", "Occlusion strength"}, {"osd", "On-screen stats"}, {"input_mode", "Play with"}, {"mouse_look", "Mouse look"}, {"raw_look", "Mouse aim"},
 		{"mouse_sens", "Mouse sensitivity"}, {"mouse_invert", "Invert vertical look"}, {"shoulder_buttons", "L and R buttons"}, {"volume", "Volume"}, {"online_id", "Online name"}, {"online", "Play online"}, {"gyro", "Gyro"},
@@ -1235,10 +1595,23 @@ static void game_settings_modal(void) {
 	SetTarget t{&g_game_ini, game_settings_path(g->id), GAME_HEADER};
 	bool any = false;
 	if (ui::rows_begin("game_own")) {
+		{	/* the languages the pack lists (LANGUAGES: the ones checked to start; a game can fail to start in another) */
+			const std::string list = g->tier == "experimental" ? "" : " " + pack_value(pack_read(g_root + "/packs/" + g->id + "/pack.toml"), "LANGUAGES") + " ";
+			std::vector<const char *> labels{"Automatic (English)"}; std::vector<int> keys{-1};
+			for (int i = 0; i < game_language_count; i++) if (list.find(std::string(" ") + game_languages[i].key + " ") != std::string::npos) { labels.push_back(game_languages[i].label); keys.push_back(i); }
+			if (labels.size() > 1) {
+				any = true;
+				ui::row("Language", "The languages this game has been checked in. Applies the next time the game starts.");
+				std::string cur = tget(t, "game_language", "auto"); int v = 0;
+				for (size_t k = 1; k < keys.size(); k++) if (cur == game_languages[keys[k]].key) v = (int)k;
+				if (ui::choice("##lang", labels.data(), (int)labels.size(), &v)) target_write(t, "game_language", v ? game_languages[keys[v]].key : "auto");
+			}
+		}
 		if (game_option(*g, "fov")) { any = true; slider_row(t, "Field of view", "A wider view. 1.00× is the game's own.", "fov", 1.0, 0.75f, 1.5f, "%.2f×"); }
 		if (game_option(*g, "view_distance")) { any = true; slider_row(t, "View distance", "How far fading scenery reaches. 1.00× is the game's own.", "view_distance", 1.0, 1.0f, 3.0f, "%.2f×"); }
 		if (game_option(*g, "scenery_detail")) { any = true; slider_row(t, "Scenery detail", "How far small scenery details stay visible. 1.00× is the game's own.", "scenery_detail", 1.0, 1.0f, 8.0f, "%.1f×"); }
 		if (game_option(*g, "character_detail")) { any = true; slider_row(t, "Character detail", "How far characters and props keep their full detail. 1.00× is the game's own.", "character_detail", 1.0, 1.0f, 8.0f, "%.1f×"); }
+		if (game_option(*g, "qte_time")) { any = true; slider_row(t, "QTE time", "How long you get for the swipe in a takedown or an interrogation, the same at 30 and 60 fps. 1 second is what the game's slow motion gives.", "qte_time", 1.0, 1.0f, 3.0f, "%.1f s"); }
 		if (game_option(*g, "private_server")) {   /* (a game whose online needs its makers' servers: Killzone; Unit 13 needs none) */
 			any = true;
 			ui::row("Private server", "The community server that stands in for the game's own (host, or host:port). Empty: the game's own, long offline.");
@@ -1502,13 +1875,66 @@ static void setup_modal(SDL_Window *win) {
 }
 
 static bool g_add_open;   /* the Add a game dialog */
+/* the Experimental section's slot, dashed in the section's colour. With no experimental game yet it's a banner across the
+ * row saying what one is (any game Nativ has no pack for, built from the player's copy); after some, a card-sized
+ * "Add another game" tile at the end of the grid */
+static void dashed_box(ImDrawList *dl, ImVec2 p, ImVec2 q, float r, ImU32 c, float em) {
+	const float dash = em * 0.55f, gap = em * 0.4f, t = 1.3f, pi = 3.14159265f;
+	auto edge = [&](ImVec2 a, ImVec2 b) { float len = std::hypot(b.x - a.x, b.y - a.y); if (len <= 0) return; ImVec2 d((b.x - a.x) / len, (b.y - a.y) / len);
+		for (float s0 = 0; s0 < len; s0 += dash + gap) { float s1 = std::min(len, s0 + dash); dl->AddLine(ImVec2(a.x + d.x * s0, a.y + d.y * s0), ImVec2(a.x + d.x * s1, a.y + d.y * s1), c, t); } };
+	edge(ImVec2(p.x + r, p.y), ImVec2(q.x - r, p.y)); edge(ImVec2(q.x, p.y + r), ImVec2(q.x, q.y - r));
+	edge(ImVec2(q.x - r, q.y), ImVec2(p.x + r, q.y)); edge(ImVec2(p.x, q.y - r), ImVec2(p.x, p.y + r));
+	const ImVec2 cs[4] = { ImVec2(p.x + r, p.y + r), ImVec2(q.x - r, p.y + r), ImVec2(q.x - r, q.y - r), ImVec2(p.x + r, q.y - r) };
+	for (int k = 0; k < 4; k++) { dl->PathArcTo(cs[k], r, pi * (1 + 0.5f * k), pi * (1.5f + 0.5f * k)); dl->PathStroke(c, 0, t); }
+}
+static void add_slot(float w, bool first, bool busy) {
+	const float em = ImGui::GetFontSize(), r = ImGui::GetStyle().ChildRounding, pad = em * 1.2f;
+	ImGui::PushID("add_slot");
+	ImDrawList *dl = ImGui::GetWindowDrawList();
+	const char *title = first ? "Any other Vita game" : "Add another game";
+	const char *body = "Add your copy and Nativ builds it as an experimental game. It gets no game-specific work, so it may not start or may crash, and it comes with no support.";
+	const float bw = ImGui::CalcTextSize("+ Add a game").x + ImGui::GetStyle().FramePadding.x * 4, bh = ImGui::GetFrameHeight(), mr = em * (first ? 0.75f : 0.55f);
+	ImGui::PushFont(nullptr, em * 1.15f); const ImVec2 ts = ImGui::CalcTextSize(title); ImGui::PopFont();
+	ImVec2 p = ImGui::GetCursorScreenPos();
+	if (first) {   /* the banner: mark, title and what it means on the left, the button on the right */
+		const float textx = pad + mr * 2 + em * 0.9f, wrap = w - textx - bw - pad * 2;
+		const ImVec2 bs = ImGui::CalcTextSize(body, nullptr, false, wrap);
+		const float h = std::max(ts.y + em * 0.3f + bs.y, bh) + pad * 2;
+		const ImVec2 q(p.x + w, p.y + h);
+		dl->AddRectFilled(p, q, ui::u32(ui::experimental, 0.035f), r);
+		dashed_box(dl, p, q, r, ui::u32(ui::experimental, 0.45f), em);
+		ui::tier_mark(dl, ImVec2(p.x + pad + mr, p.y + h * 0.5f), mr, 1, ui::u32(ui::experimental, 0.9f));
+		const float ty = p.y + (h - (ts.y + em * 0.3f + bs.y)) * 0.5f;
+		ImGui::PushFont(nullptr, em * 1.15f); dl->AddText(ImVec2(p.x + textx, ty), ui::u32(ui::text), title); ImGui::PopFont();
+		ImGui::SetCursorScreenPos(ImVec2(p.x + textx, ty + ts.y + em * 0.3f));
+		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap); ImGui::PushStyleColor(ImGuiCol_Text, ui::muted); ImGui::TextWrapped("%s", body); ImGui::PopStyleColor(); ImGui::PopTextWrapPos();
+		ImGui::SetCursorScreenPos(ImVec2(q.x - pad - bw, p.y + (h - bh) * 0.5f));
+		ImGui::BeginDisabled(busy); if (ImGui::Button("+ Add a game", ImVec2(bw, 0))) g_add_open = true; ImGui::EndDisabled();
+		ImGui::SetCursorScreenPos(p); ImGui::Dummy(ImVec2(w, h));
+	} else {       /* the tile: a card's cover in size, the mark, "Add another game" and the button, centred */
+		const float h = w * 544.0f / 960.0f; const ImVec2 q(p.x + w, p.y + h);
+		const bool hov = ImGui::IsMouseHoveringRect(p, q) && !busy;
+		dl->AddRectFilled(p, q, ui::u32(ui::experimental, hov ? 0.07f : 0.035f), r);
+		dashed_box(dl, p, q, r, ui::u32(ui::experimental, hov ? 0.7f : 0.45f), em);
+		float y = p.y + (h - (mr * 2 + em * 0.6f + ts.y + em * 0.9f + bh)) * 0.5f;
+		ui::tier_mark(dl, ImVec2(p.x + w * 0.5f, y + mr), mr, 1, ui::u32(ui::experimental, 0.9f)); y += mr * 2 + em * 0.6f;
+		ImGui::PushFont(nullptr, em * 1.15f); dl->AddText(ImVec2(p.x + (w - ts.x) * 0.5f, y), ui::u32(ui::text), title); ImGui::PopFont(); y += ts.y + em * 0.9f;
+		ImGui::SetCursorScreenPos(ImVec2(p.x + (w - bw) * 0.5f, y));
+		ImGui::BeginDisabled(busy); if (ImGui::Button("+ Add a game", ImVec2(bw, 0))) g_add_open = true; ImGui::EndDisabled();
+		if (hov) ImGui::SetTooltip("%s", body);
+		ImGui::SetCursorScreenPos(p); ImGui::Dummy(ImVec2(w, h));
+	}
+	ImGui::PopID();
+}
 /* ---- a game's card: its cover (pic0), icon, name, state, one primary action */
+static std::string self_exe(void);   /* (below, with find_root) */
 static void game_card(const Game &g, float w, float name_h) {
 	const float em = ImGui::GetFontSize(), pad = em * 0.9f;
 	const float img_h = w * 544.0f / 960.0f;
 	const bool busy = g_task.running, mine = busy && std::find(g_task.games.begin(), g_task.games.end(), g.id) != g_task.games.end();
 	ImGui::PushID(g.id.c_str());
-	ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::card); ImGui::PushStyleColor(ImGuiCol_Border, ui::border);
+	const int kind = g.tier == "enhanced" ? 0 : g.tier == "experimental" ? 1 : -1;   /* its tier mark (ui::tier_badge); none for compatible */
+	ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::card); ImGui::PushStyleColor(ImGuiCol_Border, kind == 0 ? ui::with_alpha(ui::accent, 0.45f) : ui::border);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
 	ImGui::BeginChild("card", ImVec2(w, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoScrollbar);
 	ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -1528,6 +1954,12 @@ static void game_card(const Game &g, float w, float name_h) {
 		dl->AddText(nullptr, 0, ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (img_h - ts.y) * 0.5f), ui::u32(ui::muted, 0.75f), g.name.c_str(), nullptr, wrap);
 		ImGui::PopFont();
 	}
+	if (kind >= 0) {   /* the tier, over the cover's top-left corner; what it means on hover */
+		const ImVec2 b(p.x + pad * 0.75f, p.y + pad * 0.75f), sz = ui::tier_badge(dl, b, kind);
+		if (ImGui::IsMouseHoveringRect(b, ImVec2(b.x + sz.x, b.y + sz.y)) && ImGui::IsWindowHovered())
+			ImGui::SetTooltip("%s", kind == 0 ? "Enhanced with Nativ: tested with each release, with extras made for this game."
+			                                  : "Experimental: built from your copy with no game-specific work.\nIt may not start or may crash, and it comes with no support.");
+	}
 	if (icon.t) {   /* the icon over the cover's bottom-left corner */
 		float s = em * 3.0f; ImVec2 a(p.x + pad, p.y + img_h - s * 0.6f);
 		dl->AddRectFilled(ImVec2(a.x - 2, a.y - 2), ImVec2(a.x + s + 2, a.y + s + 2), ui::u32(ui::card), em * 0.5f);
@@ -1542,13 +1974,15 @@ static void game_card(const Game &g, float w, float name_h) {
 	ImGui::SetCursorPosY(y0 + name_h + ImGui::GetStyle().ItemSpacing.y);
 	ImGui::SetCursorPosX(pad);
 	if (mine) { ui::spinner(ui::accent); ImGui::TextDisabled("%s", task_status().c_str()); }
-	else if (g.built) { ui::dot(ui::ready); ImGui::TextUnformatted("Ready to play"); }
+	else if (g.built) { ui::dot(ui::ready); ImGui::TextUnformatted("Ready to play"); vsync_card_status(g, w - pad); }
 	else if (g.imported) { ui::dot(ui::warn); ImGui::TextUnformatted("Needs a one-time build"); }
 	else { ui::dot(ui::border); ImGui::TextDisabled("Not added yet"); }
 	ImGui::SetCursorPosX(pad);
 	{	/* the title id and the version: this copy's, else what the pack plays; a chip when the pack recommends another */
 		std::string line = g.id, rec = recommended_version(g), vs = played_versions(g);
-		if (!g.pack) line += "  -  experimental (no game pack)";
+		if (!g.pack) {}   /* (the badge says experimental) */
+		else if (g.version == "unknown") line += "  ·  a version its pack doesn't play";
+		else if (g.unsupported) line += "  ·  a version Nativ doesn't play yet";
 		else if (g.imported && !g.version.empty() && g.version != "-") line += "  ·  " + (g.region.empty() ? "" : g.region + " ") + g.version;
 		else if (!g.imported && !vs.empty()) line += "  ·  plays " + (g.region.empty() ? "" : g.region + " ") + vs;
 		ImGui::TextDisabled("%s", line.c_str());
@@ -1566,6 +2000,11 @@ static void game_card(const Game &g, float w, float name_h) {
 	float bw = w - pad * 2, more = ImGui::GetFrameHeight();
 	ImGui::BeginDisabled(busy);
 	if (g.built) { if (ui::primary_button("Play", ImVec2(bw - more - ImGui::GetStyle().ItemSpacing.x, 0))) start_play(g); ImGui::SameLine(); }
+	else if (g.unsupported) {   /* the click is the player's choice to try it: from now on it builds without the pack's hooks */
+		if (ImGui::Button("Try it anyway", ImVec2(bw - more - ImGui::GetStyle().ItemSpacing.x, 0))) start_experimental(g);
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip("This version isn't one %s's game pack was made for.\nTried anyway it plays without the pack's game-specific work (hooks):\nexperimental, so it may not start or may crash, and it comes with no support.", g.name.c_str());
+		ImGui::SameLine();
+	}
 	else if (g.imported) { if (ui::primary_button("Build", ImVec2(bw - more - ImGui::GetStyle().ItemSpacing.x, 0))) start_build(g); ImGui::SameLine(); }
 	else { if (ImGui::Button("Add your copy…", ImVec2(bw - more - ImGui::GetStyle().ItemSpacing.x, 0))) g_add_open = true; ImGui::SameLine(); }
 	ImGui::EndDisabled();
@@ -1582,6 +2021,13 @@ static void game_card(const Game &g, float w, float name_h) {
 		if (ImGui::MenuItem("Game settings…")) { make_dir(g_dump + "/decrypted/" + g.id + "/recomp"); g_game_settings = g.id; }
 		ImGui::EndDisabled();
 		if (ImGui::MenuItem("Show its folder")) open_folder(g_dump + "/decrypted/" + g.id);
+		ImGui::BeginDisabled(busy || !g.imported);
+		if (ImGui::MenuItem("Add to Steam")) {   /* (a non-Steam game starting it with --play: Steam's Game Mode, a Steam Deck) */
+			Step s = step("Adding it to Steam", vitarecomp({"steam", g.id})); s.env.push_back("NATIV_LAUNCHER_EXE=" + self_exe());
+			task_start("Adding " + g.name + " to Steam", "steam", g.id, {s});
+		}
+		ImGui::EndDisabled();
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Adds it to Steam as a non-Steam game, with its own art, so Steam (and a Steam Deck's\nGame Mode) can start it. Close Steam first: it rewrites its list when it quits.");
 		ImGui::BeginDisabled(busy);
 		if (ImGui::MenuItem("Report a problem…"))   /* (the logs, settings and F5 pictures in one zip, shown in its folder) */
 			task_start("Making a bug report for " + g.name, "report", g.id, {step("Collecting the logs and settings", vitarecomp({"report", g.id}))});
@@ -1682,12 +2128,31 @@ static void hub_ui(SDL_Window *win) {
 	ImGui::PushFont(nullptr, em * 1.15f);
 	for (const Game &g : g_games) { float hh = ImGui::CalcTextSize(g.name.c_str(), nullptr, false, cw - em * 1.8f).y; if (hh > name_h) name_h = hh; }
 	ImGui::PopFont();
-	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
-	for (size_t i = 0; i < g_games.size(); i++) {
-		if (i % cols) ImGui::SameLine();
-		ImGui::BeginGroup(); game_card(g_games[i], cw, name_h); ImGui::EndGroup();
+	/* two sections: Enhanced with Nativ (the games Nativ ships a pack for, with their own Nativ work) and the rest, built
+	 * from the player's copy as experimental ones (a game with no pack, a version its pack doesn't play) */
+	for (int sec = 0; sec < 2; sec++) {
+		std::vector<const Game *> gs;
+		for (const Game &g : g_games) if ((g.tier == "experimental") == (sec == 1)) gs.push_back(&g);
+		if (gs.empty() && sec == 0) continue;   /* (the Experimental section always shows: it says where every other game goes) */
+		ImGui::Dummy(ImVec2(0, em * (sec ? 0.6f : 0.2f)));
+		{	/* the section's tier mark, then its heading and what it means */
+			const float r = em * 0.36f; ImVec2 c = ImGui::GetCursorScreenPos();
+			ui::tier_mark(ImGui::GetWindowDrawList(), ImVec2(c.x + r, c.y + ImGui::GetTextLineHeight() * 0.5f), r, sec, ui::u32(sec ? ui::experimental : ui::accent));
+			ImGui::Dummy(ImVec2(r * 2 + em * 0.3f, ImGui::GetTextLineHeight())); ImGui::SameLine();
+		}
+		ImGui::TextColored(sec ? ui::experimental : ui::accent, "%s", sec ? "Experimental" : "Enhanced with Nativ"); ImGui::SameLine();
+		ImGui::TextDisabled(sec ? "built from your copy with no game-specific work, and no support" : "tested with each release, with extras made for each game");
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
+		for (size_t i = 0; i < gs.size(); i++) {
+			if (i % cols) ImGui::SameLine();
+			ImGui::BeginGroup(); game_card(*gs[i], cw, name_h); ImGui::EndGroup();
+		}
+		if (sec == 1) {   /* where any other game goes: a banner while there's none, then a tile after them */
+			if (gs.empty()) add_slot(cw * cols + gap * (cols - 1), true, busy);
+			else { if (gs.size() % cols) ImGui::SameLine(); add_slot(cw, false, busy); }
+		}
+		ImGui::PopStyleVar();
 	}
-	ImGui::PopStyleVar();
 	ImGui::EndChild();
 
 	/* the activity bar: what's running (its step), the last failure, the log on demand */
@@ -1735,6 +2200,7 @@ static void hub_ui(SDL_Window *win) {
 	} else ImGui::PopStyleVar(2);
 	sac_modal();
 	online_name_modal();
+	vplay_modal();
 	setup_modal(win);
 	settings_modal();
 	game_settings_modal();
@@ -1784,6 +2250,24 @@ static int shot(SDL_Window *win, const char *path, int w, int h) {
 
 /* the repository (or an install of it): ATIV_ROOT, else the one the launcher sits in -- launcher/nativ, or beside it
  * at the top -- wherever it was moved, else where it was built */
+/* the launcher's own program, for a Steam shortcut to run (vitarecomp steam): on Linux the AppImage when it runs as one */
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+static std::string self_exe(void) {
+#ifdef _WIN32
+	wchar_t w[MAX_PATH * 4]; DWORD n = GetModuleFileNameW(nullptr, w, MAX_PATH * 4);
+	int m = WideCharToMultiByte(CP_UTF8, 0, w, (int)n, nullptr, 0, nullptr, nullptr); std::string s((size_t)m, '\0');
+	WideCharToMultiByte(CP_UTF8, 0, w, (int)n, &s[0], m, nullptr, nullptr); return s;
+#elif defined(__APPLE__)
+	char b[4096]; uint32_t n = sizeof b; if (_NSGetExecutablePath(b, &n) != 0) return "";
+	if (char *full = realpath(b, nullptr)) { std::string s = full; free(full); return s; }
+	return b;
+#else
+	if (const char *a = getenv("APPIMAGE")) if (*a) return a;
+	char b[4096]; ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1); if (n <= 0) return ""; b[n] = 0; return b;
+#endif
+}
 static std::string find_root(void) {
 	if (const char *r = getenv("ATIV_ROOT")) if (*r) return r;
 	if (const char *b = SDL_GetBasePath())
@@ -1803,9 +2287,23 @@ static std::string find_root(void) {
 /* the player's library (pipeline/datadir.py makes the same choice; the stages get this one as ATIV_DUMP): ATIV_DUMP, else
  * <root>/dump when it exists (a checkout, an install from before), else the platform's per-user data folder -- local, not
  * roaming, on Windows: a game is gigabytes -- so an update replaces the install without touching what the player made */
+static std::string default_library(void);
 static std::string library_dir(void) {
 	if (const char *d = getenv("ATIV_DUMP")) if (*d) return d;
+	if (portable_install()) return g_root + "/library";
 	if (exists(g_root + "/dump")) return g_root + "/dump";
+	{	/* the folder the player moved it to (Settings, Library: vitarecomp library move writes hub.ini's library_dir) */
+		std::string hub = pref_dir() + "hub.ini";
+		if (FILE *f = fopen(hub.c_str(), "r")) {
+			char line[1024]; std::string v;
+			while (fgets(line, sizeof line, f)) if (!strncmp(line, "library_dir=", 12)) { v = line + 12; while (!v.empty() && (v.back() == '\n' || v.back() == '\r')) v.pop_back(); }
+			fclose(f);
+			if (!v.empty() && exists(v)) return v;
+		}
+	}
+	return default_library();
+}
+static std::string default_library(void) {
 	const char *home = getenv("HOME"); std::string base;
 #ifdef _WIN32
 	const char *la = getenv("LOCALAPPDATA"), *up = getenv("USERPROFILE");
@@ -1873,7 +2371,17 @@ static bool mac_preflight(void) {
 }
 #endif
 
-int main(int, char **) {
+/* nativ --play <title>: that game started as the launcher opens (built first when it needs it, the launcher showing that), and
+ * the launcher closed when the game ends -- what a Steam shortcut runs (Add to Steam, the card's menu), so Steam's Game Mode
+ * starts the game and sees it end */
+static std::string g_autoplay;
+int main(int argc, char **argv) {
+	if (argc >= 2 && !strcmp(argv[1], "--vita-sync")) {   /* nativ --vita-sync ...: Vita sync from a terminal (vitasync.cpp's cli) */
+		g_root = find_root(); g_dump = library_dir();
+		vsync::init(pref_dir(), g_dump + "/backups/vita-sync", host_name());
+		return vsync::cli(argc - 2, argv + 2);
+	}
+	for (int i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], "--play")) g_autoplay = argv[i + 1];
 	g_root = find_root();
 	if (!exists(g_root + "/pipeline/vitarecomp.py")) {   /* (the launcher apart from its folder: run from inside the zip, or copied out alone) */
 		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Project Nativ", "Project Nativ can't find the rest of its files.\n\nIf you opened it from inside the zip, extract the whole zip first (on Windows: right-click it, Extract All), then open Project Nativ from the extracted folder.", nullptr);
@@ -1881,6 +2389,7 @@ int main(int, char **) {
 	}
 	g_dump = library_dir();
 	set_env("ATIV_DUMP", g_dump);   /* (the stages it runs: the same library whatever their own rule finds) */
+	if (portable_install()) { set_env("ATIV_PREFS", pref_dir()); set_env("RECOMP_SETTINGS_SHARED", pref_dir() + "settings.ini"); }   /* (and the games: the settings in its folder too) */
 	const char *shot_path = getenv("ATIV_SHOT");
 #ifdef SIGPIPE
 	signal(SIGPIPE, SIG_IGN);
@@ -1919,18 +2428,29 @@ int main(int, char **) {
 	io.IniFilename = nullptr;
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;   /* a controller (or the arrows) moves through everything; L1/R1 the tabs */
 	ui::load_system_font(io);
-	ui::apply(16.0f, scale);
+	ui::apply(16.0f, scale); g_dpi_scale = scale;
 	ImGui_ImplSDL3_InitForSDLGPU(win);
 	ImGui_ImplSDLGPU3_InitInfo info = {};
 	info.Device = g_gpu; info.ColorTargetFormat = shot_path ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(g_gpu, win); info.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
 	ImGui_ImplSDLGPU3_Init(&info);
 
 	prefs_load();
+	apply_ui_scale();
 	g_settings_writable = !shot_path || getenv("ATIV_PREFS");
 	if (g_settings_writable) settings_migrate();   /* (a screenshot run touches no one's settings but a test folder's) */
 	set_env("RECOMP_SETTINGS_SHARED", shared_path());   /* the games it starts read the same shared file (runtime/core/main.c) */
 	library_scan();
+	if (!shot_path) { vsync::init(pref_dir(), g_dump + "/backups/vita-sync", host_name()); vsync::set_on_synced(vsync_synced); vsync_library(); vsync::start(); }
+	else if (getenv("ATIV_PREFS")) vsync::init(pref_dir(), g_dump + "/backups/vita-sync", "");   /* (a screenshot: a test folder's pairing shown, nothing sent) */
 	g_setup_open = g_prefs["setup_done"] != "1" || !g_firmware;   /* first run, or the firmware still missing */
+	if (!g_autoplay.empty() && !shot_path) {
+		const Game *g = nullptr; for (const Game &x : g_games) if (x.id == g_autoplay) g = &x;
+		if (g && g->imported && !g_setup_open) start_play(*g);
+		else {
+			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Project Nativ", ("Project Nativ can't start " + g_autoplay + " yet: add it to your library first.").c_str(), nullptr);
+			g_autoplay.clear();
+		}
+	}
 	if (!g_firmware && g_prefs["setup_done"] == "1") g_setup_step = 1;
 	if (shot_path) {
 		std::string ui_sel = getenv("ATIV_SHOT_UI") ? getenv("ATIV_SHOT_UI") : "library";
@@ -1943,6 +2463,12 @@ int main(int, char **) {
 		g_settings_open = ui_sel.rfind("settings", 0) == 0; if (g_settings_open && ui_sel.size() > 9) g_settings_tab = atoi(ui_sel.c_str() + 9);
 		if (ui_sel.rfind("game:", 0) == 0) g_game_settings = ui_sel.substr(5);
 		if (ui_sel.rfind("name:", 0) == 0) g_name_game = ui_sel.substr(5);
+		if (ui_sel.rfind("vplay:", 0) == 0) {   /* the choice before a game starts, with sample saves */
+			for (const Game &g : g_games) if (g.id == ui_sel.substr(6)) { g_vplay.id = g.id; g_vplay.name = g.name; }
+			g_vplay.check.kind = vsync::CONFLICT;
+			g_vplay.check.vita = {"16 Nov, 21:12", "Sample: the Vita's newest save"}; g_vplay.check.pc = {"Today, 00:38", "Sample: this PC's newest save"};
+			g_vplay.phase = VP_CHOICE;
+		}
 		if (getenv("ATIV_SHOT_NOFW") && *getenv("ATIV_SHOT_NOFW")) { g_firmware = false; g_firmware_version.clear(); }
 		if (const char *u = getenv("ATIV_SHOT_UPDATE")) { g_update.tag = u; g_update.page = "https://example.invalid/"; }   /* (the notice, without asking anyone) */
 		files_check();   /* (an install's own check, as at start: what a damaged copy shows) */
@@ -1971,10 +2497,17 @@ int main(int, char **) {
 		static Uint64 last_scan;
 		if (g_task.running && SDL_GetTicks() - last_scan > 1500) { library_scan(); last_scan = SDL_GetTicks(); }   /* (a long add: its card follows) */
 		if (g_refresh.exchange(false)) {
-			if (g_task.kind == "play") { SDL_RestoreWindow(win); SDL_RaiseWindow(win); }   /* (the game closed: back to the library) */
+			if (g_task.kind == "play") vsync_after_play(g_task.game, !g_autoplay.empty() && g_task.ok);   /* (Nativ's save to a paired Vita; before quitting, when --play quits) */
+			if (g_task.kind == "play" && !g_autoplay.empty() && g_task.ok) quit = true;   /* (--play: the game ended, and with it the launcher Steam started) */
+			else if (g_task.kind == "play") { SDL_RestoreWindow(win); SDL_RaiseWindow(win); }   /* (the game closed: back to the library) */
 			library_scan();
 			if (g_task.kind == "scan" && g_task.ok) scan_load(scan_file());
 			if (g_task.kind == "report" && g_task.ok) open_folder(g_dump + "/reports");
+			if (g_task.kind == "library" && g_task.ok && g_prefs["portable_pending"] == "1") {   /* (Make this install portable: the marker, now the library is here) */
+				if (FILE *o = fopen((g_root + "/portable.txt").c_str(), "w")) { fputs("Project Nativ keeps its library and settings in this folder (library, settings).\n", o); fclose(o); }
+				prefs_set("portable_pending", ""); set_env("ATIV_PREFS", pref_dir()); set_env("RECOMP_SETTINGS_SHARED", pref_dir() + "settings.ini");
+			}
+			if (g_task.kind == "library") { std::string was = g_dump; set_env("ATIV_DUMP", ""); g_dump = library_dir(); set_env("ATIV_DUMP", g_dump); prefs_load(); if (g_dump != was) library_scan(); }   /* (a move: the library's new place) */
 			if (g_task.kind == "play") {   /* Windows refused the game (vitarecomp's SAC_BLOCKED line): the Smart App Control dialog */
 				bool blocked;
 				{ std::lock_guard<std::mutex> l(g_log_lock); blocked = !g_task.ok && g_log.find("Smart App Control is on", g_task.log_from) != std::string::npos; }
@@ -2000,6 +2533,7 @@ int main(int, char **) {
 	}
 	task_cancel();
 	if (g_task.reader.joinable()) g_task.reader.join();
+	vsync::stop();
 	SDL_WaitForGPUIdle(g_gpu);
 	for (auto &kv : g_tex) if (kv.second.t) SDL_ReleaseGPUTexture(g_gpu, kv.second.t);
 	ImGui_ImplSDL3_Shutdown(); ImGui_ImplSDLGPU3_Shutdown(); ImGui::DestroyContext();

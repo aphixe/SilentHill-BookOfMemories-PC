@@ -41,6 +41,8 @@
 #include "metrics.h"
 #include "settings.h"
 #include "overlay.h"
+#include "padbind.h"
+#include "framegen/framegen.h"
 
 enum { SELECT = 0x1, START = 0x8, UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80, LTRIG = 0x100, RTRIG = 0x200,
        TRIANGLE = 0x1000, CIRCLE = 0x2000, CROSS = 0x4000, SQUARE = 0x8000,
@@ -57,8 +59,27 @@ static uint8_t *frame;                 /* RGBA, the latest presented frame */
 static uint32_t fw, fh, new_frame;
 static volatile uint32_t buttons;
 static volatile uint8_t sticks[4] = {128, 128, 128, 128};
+/* a pad's sticks as it reports them, and through the deadzone ("stick_deadzone", 0-0.5: Settings, Controls; issue #8) into
+ * sticks[]: radial, and rescaled so the zone's edge is the stick at rest and full tilt stays full tilt -- a worn pad's drift
+ * kept from turning the camera or walking the player. 0 (the default): the pad's own values, as before */
+static int16_t pad_raw[4];
+static void pad_sticks(int only) {   /* (only: the stick whose axis moved, 0 left 1 right; -1 both) */
+	static float dz = -1; static uint64_t at; const uint64_t t = now_us();
+	if (dz < 0 || t - at > 500000) { at = t; dz = (float)settings_float("stick_deadzone", 0.0); if (!(dz > 0)) dz = 0; if (dz > 0.5f) dz = 0.5f; }
+	for (int s = 0; s < 4; s += 2) {
+		if (only >= 0 && s != 2 * only) continue;
+		if (!(dz > 0)) { sticks[s] = (uint8_t)((pad_raw[s] + 32768) >> 8); sticks[s + 1] = (uint8_t)((pad_raw[s + 1] + 32768) >> 8); continue; }
+		float x = pad_raw[s] / 32768.0f, y = pad_raw[s + 1] / 32768.0f, m = sqrtf(x * x + y * y);
+		const float k = m <= dz ? 0 : (m - dz) / (1 - dz) / m;
+		for (int i = 0; i < 2; i++) {
+			long v = lroundf((i ? y : x) * k * 32768.0f); if (v < -32768) v = -32768; if (v > 32767) v = 32767;
+			sticks[s + i] = (uint8_t)((v + 32768) >> 8);
+		}
+	}
+}
 static int active;
 static int self_paced; static uint64_t last_paced_us;   /* a present mode that doesn't wait for vsync: the present loop paces itself */
+static SDL_GPUPresentMode base_pm = SDL_GPU_PRESENTMODE_VSYNC;   /* the present mode chosen at start (frame generation asks for vsync while it is on) */
 static volatile int touch_down, touch_x, touch_y;   /* the mouse as the front touch panel (1920x1088) */
 /* Gamepad touch -- the agreed scheme (memory: input-touch-mapping-design): the triggers are L and R;
  * the bumpers are touch modifiers. A DS4/DualSense touchpad's fingers touch the front panel finger
@@ -74,6 +95,17 @@ static volatile int tp_down[TP_FINGERS], tp_port[TP_FINGERS], tp_x[TP_FINGERS], 
 /* a touchscreen's own fingers (screen_finger): the front panel where each touches the picture, the rear with RB held as it lands */
 enum { ST_FINGERS = 6 };
 static volatile int st_down[ST_FINGERS], st_port[ST_FINGERS], st_x[ST_FINGERS], st_y[ST_FINGERS]; static SDL_FingerID st_id[ST_FINGERS];
+/* A contact the game must see. It reads the panels once a frame, and a trackpad's tap-to-click (or a quick tap of a touchpad)
+ * goes down and up within a few milliseconds: between two reads, it touched nothing (LittleBigPlanet at 25-30 fps took
+ * several taps to start). A release waits until the game has read the contact once and it has lasted TOUCH_MIN_US, a short
+ * real tap's length; window_touch_contacts lifts it then, after reporting it */
+#define TOUCH_MIN_US 60000
+typedef struct { volatile int read, up; volatile uint64_t t0; } TouchHold;
+static TouchHold hold_mouse[2], hold_tp[TP_FINGERS], hold_st[ST_FINGERS];   /* hold_mouse: the left button's front contact, the right's rear */
+static uint64_t now_us(void);
+static void hold_down(TouchHold *h) { h->read = 0; h->up = 0; h->t0 = now_us(); }
+static int hold_release(TouchHold *h) { if (h->read && now_us() - h->t0 >= TOUCH_MIN_US) { h->up = 0; return 1; } h->up = 1; return 0; }   /* 1: lift it now */
+static int hold_due(TouchHold *h) { h->read = 1; if (h->up && now_us() - h->t0 >= TOUCH_MIN_US) { h->up = 0; return 1; } return 0; }   /* a read reported it: 1 when its release is due */
 static volatile int cur_mode;              /* 0 off, 1 front (LB held), 2 rear (RB held) */
 static volatile int cur_down, cur_x[2] = {960, 960}, cur_y[2] = {544, (REAR_Y0 + REAR_Y1) / 2};
 /* Two cursors (two-finger gestures -- Killzone's valves): while a bumper is held, once BOTH sticks have moved the cursor
@@ -163,6 +195,12 @@ static void tilt_section_update(void) {
 	}
 	tilt_section = on;
 }
+/* the controller's bindings (ui/padbind.h), read with the keyboard's in kb_reload */
+static PadBinds pbind; static int pb_loaded;
+static const char *pb_get(const char *key, void *u) { return settings_has(key) ? settings_str(key, "", (char *)u, 32) : NULL; }
+/* a binding changes in the shared settings, or in this game's own file when it has its own ("bindings_own") */
+static int binds_own(void) { return settings_int("bindings_own", 0) != 0; }
+static void bind_put(const char *key, const char *v) { if (binds_own()) settings_set_own(key, v); else settings_set_str(key, v); }
 static void kb_reload(void) {   /* the bindings from settings (at start, and when the menu closes: a rebind may have changed them) */
 	for (int i = 0; i < KB_N; i++) {
 		char b[48]; const char *name = settings_str(kb_binds[i].key, kb_binds[i].def, b, sizeof b);
@@ -171,16 +209,49 @@ static void kb_reload(void) {   /* the bindings from settings (at start, and whe
 	}
 	mouse_lmb_bit = mouse_bit_named("mouse_left", RTRIG); mouse_rmb_bit = mouse_bit_named("mouse_right", LTRIG);
 	char sb[16]; shoulders_swapped = !strcmp(settings_str("shoulder_buttons", "triggers", sb, sizeof sb), "bumpers");
+	char pb[32]; pb_resolve(&pbind, pb_get, pb, shoulders_swapped); pb_loaded = 1;
 }
 int window_kb_count(void) { return KB_N; }
 const char *window_kb_label(int i) { return i >= 0 && i < KB_N ? kb_binds[i].label : ""; }
 const char *window_kb_key_name(int i) { return i >= 0 && i < KB_N ? SDL_GetKeyName(kb_binds[i].kc) : ""; }
 void window_kb_bind(int i, SDL_Keycode k) {   /* the menu's Rebind: that action now on that key (a key another action had is taken from it) */
-	if (i < 0 || i >= KB_N || k == SDLK_UNKNOWN) return;
-	for (int j = 0; j < KB_N; j++) if (j != i && kb_binds[j].kc == k) { kb_binds[j].kc = SDLK_UNKNOWN; settings_set_str(kb_binds[j].key, ""); }
-	kb_binds[i].kc = k; settings_set_str(kb_binds[i].key, SDL_GetKeyName(k)); settings_save();
+	if (i < 0 || i >= KB_N || k == SDLK_UNKNOWN || k == SDLK_F10 || k == SDLK_ESCAPE) return;   /* (the menu's own keys stay the menu's) */
+	for (int j = 0; j < KB_N; j++) if (j != i && kb_binds[j].kc == k) { kb_binds[j].kc = SDLK_UNKNOWN; bind_put(kb_binds[j].key, ""); }
+	kb_binds[i].kc = k; bind_put(kb_binds[i].key, SDL_GetKeyName(k)); settings_save();
 }
-void window_kb_reset(void) { for (int i = 0; i < KB_N; i++) settings_set_str(kb_binds[i].key, kb_binds[i].def); settings_save(); kb_reload(); }
+void window_kb_reset(void) { for (int i = 0; i < KB_N; i++) bind_put(kb_binds[i].key, kb_binds[i].def); settings_save(); kb_reload(); }
+/* the controller's side, for the Controls page (overlay.cpp): action a's input (an id: SDL_GamepadButton, or 32/33 the
+ * triggers, -1 none). The page labels them with the pad's own names; the file has SDL's */
+int window_pad_count(void) { return PBA_N; }
+int window_pad_input(int a) { if (!pb_loaded) kb_reload(); return a >= 0 && a < PBA_N ? pbind.in[a] : PBI_NONE; }
+static void pad_store(int a) { char k[24]; bind_put(pb_key(a, k, sizeof k), pb_input_name(pbind.in[a])); }
+int window_pad_bind(int a, int input) {   /* the action that lost the input to it, -1 none */
+	if (!pb_loaded) kb_reload();
+	PadBinds was = pbind; const int other = pb_set(&pbind, a, input);
+	if (memcmp(&was, &pbind, sizeof pbind)) { pad_store(a); if (other >= 0) pad_store(other); settings_save(); }
+	return other;
+}
+void window_pad_reset(void) {   /* every controller button back to the default (an empty value reads as the default, in the shared set or this game's own) */
+	for (int a = 0; a < PBA_N; a++) { char k[24]; pb_key(a, k, sizeof k); if (binds_own()) settings_set_own(k, ""); else settings_set_str(k, ""); }
+	settings_save(); kb_reload();
+}
+int window_binds_own(void) { return binds_own(); }
+/* "Different buttons for this game": on, this game's file gets a copy of the buttons in use (keys and controller), which
+ * the shared set no longer moves; off, that copy is dropped and the shared set reads again */
+void window_binds_set_own(int on) {
+	if (on == binds_own()) return;
+	if (on) {
+		if (!pb_loaded) kb_reload();
+		settings_set_own("bindings_own", "1");
+		for (int i = 0; i < KB_N; i++) settings_set_own(kb_binds[i].key, SDL_GetKeyName(kb_binds[i].kc));
+		for (int a = 0; a < PBA_N; a++) pad_store(a);
+	} else {
+		for (int i = 0; i < KB_N; i++) settings_clear_own(kb_binds[i].key);
+		for (int a = 0; a < PBA_N; a++) { char k[24]; settings_clear_own(pb_key(a, k, sizeof k)); }
+		settings_clear_own("bindings_own");
+	}
+	settings_save(); kb_reload();
+}
 int window_kbm_active(void) { return kbm_on; }
 /* a game's raw-look hook, once per game frame: the mouse's motion since its last call, in counts (y down),
  * and whether the mouse is looking at all (0: nothing to apply, the deltas are 0) */
@@ -343,29 +414,31 @@ static void touch_to_point(int tx, int ty, float *x, float *y) {
  * own hotkeys (F1, F2, F10, F12, Guide, R3, the menu bar) are overlay.cpp's shortcuts table: keep that in
  * sync with the event loop below. */
 static const char *const ctrl_rows[][3] = {
-	{"D-pad", "Arrow keys", "D-pad"},
-	{"Cross / Circle / Square / Triangle", "Space / C / F / E", "Cross / Circle / Square / Triangle (Xbox: A / B / X / Y)"},
-	{"Start / Select", "Enter / Tab", "Options / Share or Create (Xbox: Menu / View)"},
-	{"L / R", "Right mouse / left mouse (or Q / R)", "L2 / R2 (Xbox: LT / RT)"},
 	{"Left / right stick", "WASD / the mouse", "Left / right stick"},
-	{"Front touch panel", "Left mouse button (click, drag); hold Alt first while the mouse looks; a swipe prompt: just drag; a two-finger turn: hold and drag down / up; a touchscreen: touch the picture", "Touchpad; or hold L1: a stick + Cross / L2 / R2 (both sticks: two fingers); a two-finger turn: both sticks out, rolled"},
-	{"Rear touch panel", "Right mouse button (click, drag); hold Alt first while the mouse looks; a touchscreen: touch with R1 held", "Touchpad with R1 held; or hold R1: a stick + Cross / L2 / R2 (both sticks: two fingers)"},
-	{"Motion sensor (tilt, aim)", "--", "Gyro (DS4/DualSense); R3 recentres"},
-	{"A PS TV layout's L2 / R2 / L3 / R3 (controller only)", "--", "L1 / R1 / L3 / R3"},
+	{"Front touch panel", "Left mouse button (click, drag); hold Alt first while the mouse looks; a swipe prompt: just drag; a two-finger turn: hold and drag down / up; a touchscreen: touch the picture", ""},
+	{"Rear touch panel", "Right mouse button (click, drag); hold Alt first while the mouse looks; a touchscreen: touch with the rear cursor button held", ""},
+	{"Motion sensor (tilt, aim)", "--", ""},
+	{"A PS TV layout's L2 / R2 / L3 / R3 (controller only)", "--", ""},
 };
-/* the pad column with "shoulder_buttons" = bumpers (the bumpers are L and R, the triggers hold the touch cursor) */
-static const char *const ctrl_rows_swapped[][2] = {
-	{"L / R", "L1 / R1 (Xbox: LB / RB)"},
-	{"Front touch panel", "Touchpad; or hold L2: a stick + Cross / L1 / R1 (both sticks: two fingers); a two-finger turn: both sticks out, rolled"},
-	{"Rear touch panel", "Touchpad with R2 held; or hold R2: a stick + Cross / L1 / R1 (both sticks: two fingers)"},
-	{"A PS TV layout's L2 / R2 / L3 / R3 (controller only)", "L2 / R2 / L3 / R3"},
-};
+/* the pad column is made from the bindings, named by the page's labeller (overlay.cpp: the pad's own names) */
+static const char *(*pad_labeller)(int input);
+void window_set_pad_labeller(const char *(*f)(int input)) { pad_labeller = f; }
 extern int display_pstv_looked(void);
 int window_controls_count(void) { return (int)(sizeof ctrl_rows / sizeof ctrl_rows[0]) - !display_pstv_looked(); }   /* (the last row: a PS TV layout's, only in a game that has one) */
 void window_controls_row(int i, const char **action, const char **key, const char **pad) {
+	static char buf[4][320];
 	if (i < 0 || i >= window_controls_count()) { *action = *key = *pad = ""; return; }
 	*action = ctrl_rows[i][0]; *key = ctrl_rows[i][1]; *pad = ctrl_rows[i][2];
-	if (shoulders_swapped) for (size_t j = 0; j < sizeof ctrl_rows_swapped / sizeof ctrl_rows_swapped[0]; j++) if (!strcmp(*action, ctrl_rows_swapped[j][0])) *pad = ctrl_rows_swapped[j][1];
+	if (!pb_loaded) kb_reload();
+	#define LAB(a) (pad_labeller ? pad_labeller(pbind.in[a]) : pb_input_name(pbind.in[a]))
+	if (i == 1 || i == 2) {
+		const int rear = i == 2;
+		snprintf(buf[i], sizeof buf[i], "Touchpad; or hold %s: a stick + %s / %s / %s (both sticks: two fingers)%s", LAB(rear ? PBA_R2 : PBA_L2), LAB(PBA_CROSS), LAB(PBA_L), LAB(PBA_R),
+		         rear ? "" : "; a two-finger turn: both sticks out, rolled");
+		*pad = buf[i];
+	} else if (i == 3) { snprintf(buf[i], sizeof buf[i], "Gyro (DS4/DualSense); %s recentres", LAB(PBA_R3)); *pad = buf[i]; }
+	else if (i == 4) { snprintf(buf[i], sizeof buf[i], "%s / %s / %s / %s", LAB(PBA_L2), LAB(PBA_R2), LAB(PBA_L3), LAB(PBA_R3)); *pad = buf[i]; }
+	#undef LAB
 }
 int window_touch(int *x, int *y) { *x = touch_x; *y = touch_y; return touch_down; }
 /* A game hook's word that the game wants a front-panel swipe now (Killzone: a brutal melee / interrogation gesture window):
@@ -408,14 +481,14 @@ int window_last_touch_key(int port) { return last_touch_key[port & 1]; }
 int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
 	int n = 0;
 	#define ADD(k, x, y) do { if (n < max) { keys[n] = (k); xs[n] = (x); ys[n] = (y); n++; } } while (0)
-	if (port == 0 && touch_down) ADD(1, touch_x, touch_y);
-	if (port == 1 && mouse_rear_down) ADD(1, mouse_rear_x, mouse_rear_y);
+	if (port == 0 && touch_down) { ADD(1, touch_x, touch_y); if (hold_due(&hold_mouse[0])) touch_down = 0; }
+	if (port == 1 && mouse_rear_down) { ADD(1, mouse_rear_x, mouse_rear_y); if (hold_due(&hold_mouse[1])) mouse_rear_down = 0; }
 	if (cur_down && cur_mode == port + 1) ADD(2, cur_x[port], cur_y[port]);
 	if (cur_down && cur2_on && cur_mode == port + 1) ADD(3, cur2_x[port], cur2_y[port]);   /* (the second cursor: key 3) */
 	if (port == 0 && flick_down) ADD(4, flick_x, flick_y);   /* (a right-stick flick's swipe: key 4) */
 	if (port == 0 && twist_down) { ADD(5, twist_x[0], twist_y[0]); ADD(6, twist_x[1], twist_y[1]); }   /* (a twist's two fingers: keys 5, 6) */
-	for (int i = 0; i < TP_FINGERS; i++) if (tp_down[i] && tp_port[i] == port) ADD(10 + i, tp_x[i], tp_y[i]);
-	for (int i = 0; i < ST_FINGERS; i++) if (st_down[i] && st_port[i] == port) ADD(20 + i, st_x[i], st_y[i]);   /* (a touchscreen's fingers: keys 20+) */
+	for (int i = 0; i < TP_FINGERS; i++) if (tp_down[i] && tp_port[i] == port) { ADD(10 + i, tp_x[i], tp_y[i]); if (hold_due(&hold_tp[i])) tp_down[i] = 0; }
+	for (int i = 0; i < ST_FINGERS; i++) if (st_down[i] && st_port[i] == port) { ADD(20 + i, st_x[i], st_y[i]); if (hold_due(&hold_st[i])) st_down[i] = 0; }   /* (a touchscreen's fingers: keys 20+) */
 	#undef ADD
 	if (n && port >= 0 && port < 2) last_touch_key[port] = keys[0];
 	return n;
@@ -463,11 +536,11 @@ static void screen_finger(const SDL_Event *e) {
 	const float mx = e->tfinger.x * (float)w, my = e->tfinger.y * (float)h;   /* (SDL's finger positions: 0-1 across the window) */
 	int k = -1, free_k = -1;
 	for (int i = 0; i < ST_FINGERS; i++) { if (st_down[i] && st_id[i] == e->tfinger.fingerID) k = i; else if (!st_down[i] && free_k < 0) free_k = i; }
-	if (e->type == SDL_EVENT_FINGER_UP || e->type == SDL_EVENT_FINGER_CANCELED) { if (k >= 0) st_down[k] = 0; return; }
+	if (e->type == SDL_EVENT_FINGER_UP || e->type == SDL_EVENT_FINGER_CANCELED) { if (k >= 0 && (e->type == SDL_EVENT_FINGER_CANCELED || hold_release(&hold_st[k]))) st_down[k] = 0; return; }
 	int tx, ty;
 	if (k < 0) {   /* a new finger (a motion of one that landed on the bars is ignored) */
 		if (e->type != SDL_EVENT_FINGER_DOWN || free_k < 0 || !mouse_to_touch(mx, my, 0, &tx, &ty)) return;
-		k = free_k; st_id[k] = e->tfinger.fingerID; st_port[k] = rb_held;
+		k = free_k; st_id[k] = e->tfinger.fingerID; st_port[k] = rb_held; hold_down(&hold_st[k]);
 	} else if (!mouse_to_touch(mx, my, 1, &tx, &ty)) return;
 	st_x[k] = tx; st_y[k] = st_port[k] ? clampi(ty, REAR_Y0, REAR_Y1) : ty;
 	st_down[k] = 1;
@@ -485,11 +558,22 @@ void *window_handle(void) { return win; }
 static SDL_AudioStream *streams[8];
 static uint32_t afreq[8], achan[8];
 static int nstreams;
+static volatile int sfree[8];   /* a released port's stream (audio_close), still bound to the device, for the next open */
+static float av_audio_ms[8] = {10, 10, 10, 10, 10, 10, 10, 10};   /* the A/V sync's per-port terms (av_auto_delay) */
+static int av_applied[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 int audio_open(uint32_t freq, uint32_t channels, uint32_t samples) {
 	(void)samples;
-	if (!active || nstreams >= 8) return 0;
+	if (!active) return 0;
 	if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
 	SDL_AudioSpec want = {SDL_AUDIO_S16, (int)channels, (int)freq};
+	/* a released port's stream first: the new port's format, nothing queued, its A/V terms started over */
+	for (int k = 0; k < nstreams; k++) if (sfree[k] && SDL_SetAudioStreamFormat(streams[k], &want, 0)) {
+		SDL_ClearAudioStream(streams[k]);
+		afreq[k] = freq; achan[k] = channels; av_audio_ms[k] = 10; av_applied[k] = -1;
+		sfree[k] = 0;
+		return k + 1;
+	}
+	if (nstreams >= 8) return 0;
 	/* the device's own buffer, in sample frames (before the first stream opens it): small, so what the
 	 * game hears as "played" is close to what the speakers play (RECOMP_AUDIO_FRAMES overrides) */
 	if (!nstreams) SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, getenv("RECOMP_AUDIO_FRAMES") ? getenv("RECOMP_AUDIO_FRAMES") : "256");
@@ -498,6 +582,20 @@ int audio_open(uint32_t freq, uint32_t channels, uint32_t samples) {
 	SDL_ResumeAudioStreamDevice(s);
 	streams[nstreams] = s; afreq[nstreams] = freq; achan[nstreams] = channels;
 	return ++nstreams;   /* 1-based handle; 0 means "failed to open" to callers */
+}
+/* the port was released (sceAudioOutReleasePort): what it still held is dropped, and its stream waits for the next open */
+void audio_close(int dev) {
+	if (dev < 1 || dev > nstreams) return;
+	SDL_ClearAudioStream(streams[dev - 1]);
+	sfree[dev - 1] = 1;
+}
+static int av_extra_bytes(int k) { return av_applied[k] > 0 ? (int)((uint64_t)av_applied[k] * afreq[k] / 1000) * (int)achan[k] * 2 : 0; }
+/* the bytes the game handed over that haven't played yet (sceAudioOutGetRestSample): the queue less the A/V delay this side
+ * holds, which the game's own timing never sees (audio_output) */
+int audio_rest_bytes(int dev) {
+	if (dev < 1 || dev > nstreams || sfree[dev - 1]) return 0;
+	int q = SDL_GetAudioStreamQueued(streams[dev - 1]) - av_extra_bytes(dev - 1);
+	return q > 0 ? q : 0;
 }
 /* ---- automatic A/V sync: the audio held back so that sound and picture of one moment of game time come
  * out together, from measured terms (no per-game or per-frame-rate tuning):
@@ -509,8 +607,6 @@ int audio_open(uint32_t freq, uint32_t channels, uint32_t samples) {
  * late; RECOMP_AV_BIAS_MS, default 10) + "audio_sync_trim_ms" (-100..100, settings.ini only, per game). Uncharted's cutscene dialogue ran ~47 ms ahead of the mouths with
  * none, and the right fixed value moved with the frame rate (2026-10-09). */
 static volatile float av_video_ms = 25.0f;   /* flip -> submit + compositor, averaged (the present loop) */
-static float av_audio_ms[8] = {10, 10, 10, 10, 10, 10, 10, 10};
-static int av_applied[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 int window_audio_auto_delay_ms(void) { return av_applied[0] < 0 ? 0 : av_applied[0]; }
 static int av_auto_delay(int port) {
 	extern float display_frame_period_ms(void);
@@ -524,7 +620,7 @@ static int av_auto_delay(int port) {
 	return av_applied[port];
 }
 void audio_output(int dev, const void *buf, uint32_t bytes) {
-	if (dev < 1 || dev > nstreams) return;
+	if (dev < 1 || dev > nstreams || sfree[dev - 1]) return;
 	SDL_AudioStream *s = streams[dev - 1];
 	/* the overlay is open, or the menu bar's Game > Pause is on: the game is paused (display.c's vblank
 	 * wait parks it; see that file's comment), but a buffer already queued before the pause would
@@ -592,10 +688,54 @@ void audio_output(int dev, const void *buf, uint32_t bytes) {
 	}
 }
 
+/* frame generation (runtime/gfx/framegen): a game drawing fewer frames than the display refreshes has each frame shown
+ * for n refreshes; all but the last of them show frames made between it and the one before (t = 1/n, 2/n, ...), so the
+ * motion steps every refresh. n: the median of the last 8 gaps between new frames, in refreshes (2 for a 30 fps game on
+ * 60 Hz, 4 on 120 Hz; 1, nothing to make, at the display's own rate). The made frames come first, so the picture is
+ * (n-1)/n of a game frame later than without: the price of the smoothness. A late game frame: the newest stays up. */
+static int fg_late;   /* refreshes a new game frame waits behind the made ones (the A/V sync's picture term counts them) */
+extern void gfx_gpu_frame_gen_vectors(int on);
+/* mv, mw x mh: the game's motion for src when it is fresh (the renderer's motion pass, window_frame_vectors), or 0 */
+static SDL_GPUTexture *frame_gen(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *src, uint32_t w, uint32_t h, uint32_t levels, int fresh, SDL_GPUTexture *mv, uint32_t mw, uint32_t mh) {
+	static int on, since, gaps[8], ngap, phase, n = 1;
+	static int log = -1; static unsigned made, frames, moved; static uint64_t t_log;   /* counted each second (RECOMP_FRAME_GEN_LOG=1 logs them) */
+	if (log < 0) log = getenv("RECOMP_FRAME_GEN_LOG") != 0;
+	if (!fg_wanted()) { if (on) { fg_forget(); on = 0; metrics_set_frame_gen(0); gfx_gpu_frame_gen_vectors(0); } fg_late = 0; return src; }
+	if (!on) { fg_forget(); on = 1; ngap = 0; since = 0; phase = 0; n = 1; }
+	gfx_gpu_frame_gen_vectors(fg_game_motion());   /* (the renderer's motion pass runs while frame generation takes its vectors) */
+	since++;
+	if (fresh) {
+		gaps[ngap++ % 8] = since; since = 0;
+		int k = ngap < 8 ? ngap : 8, s[8];
+		memcpy(s, gaps, sizeof s);
+		for (int i = 1; i < k; i++) for (int j = i; j > 0 && s[j - 1] > s[j]; j--) { int x = s[j]; s[j] = s[j - 1]; s[j - 1] = x; }
+		n = s[k / 2]; if (n < 1) n = 1; if (n > 4) n = 4;
+		fg_vectors(fg_game_motion() ? mv : 0, mw, mh, 0); if (mv && fg_game_motion()) moved++;
+		fg_frame(gpu, cmd, src, w, h, levels);
+		phase = 0; frames++;
+	}
+	fg_late = n >= 2 ? n - 1 : 0;
+	if (now_us() - t_log > 1000000) {   /* each second: the frames shown, for the fps counters (metrics.c), and RECOMP_FRAME_GEN_LOG=1's cadence */
+		metrics_set_frame_gen(made ? frames + made : 0);
+		if (log) fprintf(stderr, "    framegen: every game frame shown for %d refreshes, %u game frames (%u with the game's motion) and %u made in the last second\n", n, frames, moved, made);
+		made = frames = moved = 0; t_log = now_us();
+	}
+	if (n < 2 || phase >= n - 1) return src;
+	SDL_GPUTexture *g = fg_make(gpu, cmd, (float)(phase + 1) / (float)n);
+	phase++;
+	if (g) made++;
+	return g ? g : src;
+}
+
 /* the GPU backend's frame: blitted (on the game thread) into one of three RGBA8 textures here, the
  * present loop shows the latest; three so the one being written is never the one being shown */
 static SDL_GPUTexture *gtex[3]; static uint32_t gtw[3], gth[3]; static int gidx = -1, gshow = -1, gnew;
 static uint32_t gtl[3];   /* each one's mip levels (window_present_gpu: more than one when it is over twice the window's size) */
+/* each slot's motion for frame generation (gfx_gpu.c's fgv_snapshot, through window_frame_vectors): the renderer's RG16F
+ * vectors, gmw x gmh of them covering the frame; ghv 0: none came with it */
+static SDL_GPUTexture *gmv[3]; static uint32_t gmvw[3], gmvh[3], gmw[3], gmh[3]; static int ghv[3];
+static SDL_GPUTexture *pend_mv; static uint32_t pend_w, pend_h, pend_rw, pend_rh;   /* window_frame_vectors' for the next window_present_gpu (the same thread) */
+void window_frame_vectors(void *mv, uint32_t w, uint32_t h, uint32_t rw, uint32_t rh) { pend_mv = mv; pend_w = w; pend_h = h; pend_rw = rw; pend_rh = rh; }
 void window_pixel_size(uint32_t *w, uint32_t *h) { *w = win_pw; *h = win_ph; }
 static uint64_t gready_us[3];   /* when each was handed over (the game's flip, as the GPU backend presents it): RECOMP_LATENCY_LOG */
 static int frames_in_flight = 2;
@@ -678,21 +818,44 @@ void window_present_gpu(void *src, uint32_t w, uint32_t h, int raw) {
 		pthread_mutex_unlock(&lock);
 		int done = osd_round_trip(src, dst, w, h);
 		pthread_mutex_lock(&lock);
-		if (done) { gidx = n; gnew = 1; new_frame = 0; gready_us[n] = now_us(); } else osd = 0;
+		if (done) { gidx = n; gnew = 1; new_frame = 0; gready_us[n] = now_us(); ghv[n] = 0; pend_mv = 0; } else osd = 0;
 	}
 	if (!osd) {
 		SDL_GPUCommandBuffer *cmd = gtex[n] ? SDL_AcquireGPUCommandBuffer(gpu) : 0;
 		if (cmd && raw) {
 			/* raw: an sRGB frame (Killzone's). A blit would decode it on the way into this plain texture; a copy moves
-			 * the bytes as they are, which is what the display scans out */
-			SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
-			SDL_GPUTextureLocation s = { .texture = src }, d = { .texture = gtex[n] };
-			SDL_CopyGPUTextureToTexture(cp, &s, &d, w, h, 1, false);
-			SDL_EndGPUCopyPass(cp);
+			 * the bytes as they are, which is what the display scans out. Metal copies only between identical formats:
+			 * there post.c's pass reads the frame and encodes it back (byte for byte) */
+			extern int post_srgb_raw(SDL_GPUDevice *, SDL_GPUCommandBuffer *, SDL_GPUTexture *, SDL_GPUTexture *, uint32_t, uint32_t);
+			const char *dv = SDL_GetGPUDeviceDriver(gpu);
+			if (!(dv && !strcmp(dv, "vulkan")) && post_srgb_raw(gpu, cmd, src, gtex[n], w, h)) {}
+			else {
+				SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+				SDL_GPUTextureLocation s = { .texture = src }, d = { .texture = gtex[n] };
+				SDL_CopyGPUTextureToTexture(cp, &s, &d, w, h, 1, false);
+				SDL_EndGPUCopyPass(cp);
+			}
 		} else if (cmd) {
 			SDL_GPUBlitInfo blit = { .source = { .texture = src, .w = w, .h = h }, .destination = { .texture = gtex[n], .w = w, .h = h }, .load_op = SDL_GPU_LOADOP_DONT_CARE, .filter = SDL_GPU_FILTER_NEAREST };
 			SDL_BlitGPUTexture(cmd, &blit);
 		}
+		ghv[n] = 0;
+		if (cmd && pend_mv) {   /* the frame's motion beside it (frame_gen) */
+			if (gmv[n] && (gmvw[n] != pend_w || gmvh[n] != pend_h)) { SDL_ReleaseGPUTexture(gpu, gmv[n]); gmv[n] = 0; }
+			if (!gmv[n]) {
+				SDL_GPUTextureCreateInfo mci = { .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT, .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+					.width = pend_w, .height = pend_h, .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1 };
+				gmv[n] = SDL_CreateGPUTexture(gpu, &mci); gmvw[n] = pend_w; gmvh[n] = pend_h;
+			}
+			if (gmv[n]) {
+				SDL_GPUCopyPass *mcp = SDL_BeginGPUCopyPass(cmd);
+				SDL_GPUTextureLocation ms = { .texture = (SDL_GPUTexture *)pend_mv }, md = { .texture = gmv[n] };
+				SDL_CopyGPUTextureToTexture(mcp, &ms, &md, pend_w, pend_h, 1, false);
+				SDL_EndGPUCopyPass(mcp);
+				ghv[n] = 1; gmw[n] = pend_rw; gmh[n] = pend_rh;
+			}
+		}
+		pend_mv = 0;
 		if (cmd) {
 			if (gtl[n] > 1) SDL_GenerateMipmapsForGPUTexture(cmd, gtex[n]);
 			SDL_SubmitGPUCommandBuffer(cmd);
@@ -819,16 +982,22 @@ void window_input_pad2(uint32_t *b, uint8_t s[4]) {
 	*b = (*b & ~(LTRIG | RTRIG)) | (v & LTRIG ? L1 : 0) | (v & RTRIG ? R1 : 0) | (v & PAD_L2 ? LTRIG : 0) | (v & PAD_R2 ? RTRIG : 0) | (v & (L3 | R3));
 }
 
-static uint32_t pad_bit(int b) {
-	switch (b) {
-	case SDL_GAMEPAD_BUTTON_SOUTH: return CROSS; case SDL_GAMEPAD_BUTTON_EAST: return CIRCLE;
-	case SDL_GAMEPAD_BUTTON_WEST: return SQUARE; case SDL_GAMEPAD_BUTTON_NORTH: return TRIANGLE;
-	case SDL_GAMEPAD_BUTTON_START: return START; case SDL_GAMEPAD_BUTTON_BACK: return SELECT;
-	case SDL_GAMEPAD_BUTTON_DPAD_UP: return UP; case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return DOWN;
-	case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return LEFT; case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return RIGHT;
-	case SDL_GAMEPAD_BUTTON_LEFT_STICK: return L3; case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return R3;
+/* the Vita input an action presses (L and R, and L2 and R2, are the shoulder code's below) */
+static uint32_t pad_action_bit(int a) {
+	switch (a) {
+	case PBA_CROSS: return CROSS; case PBA_CIRCLE: return CIRCLE; case PBA_SQUARE: return SQUARE; case PBA_TRIANGLE: return TRIANGLE;
+	case PBA_START: return START; case PBA_SELECT: return SELECT;
+	case PBA_UP: return UP; case PBA_DOWN: return DOWN; case PBA_LEFT: return LEFT; case PBA_RIGHT: return RIGHT;
+	case PBA_L3: return L3; case PBA_R3: return R3;
 	default: return 0;
 	}
+}
+_Static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0 && SDL_GAMEPAD_BUTTON_BACK == 4 && SDL_GAMEPAD_BUTTON_START == 6 && SDL_GAMEPAD_BUTTON_RIGHT_STICK == 8 &&
+               SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER == 10 && SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14 && SDL_GAMEPAD_BUTTON_MISC1 == 15 && SDL_GAMEPAD_BUTTON_TOUCHPAD == 20,
+               "padbind.h numbers the buttons as SDL does");
+static int pad_input_down(SDL_Gamepad *pad, int in) {   /* an input as held now (a trigger: past its press point) */
+	if (in == PBI_LTRIG || in == PBI_RTRIG) return ptrig[in - PBI_LTRIG];
+	return pad && in >= 0 && SDL_GetGamepadButton(pad, (SDL_GamepadButton)in);
 }
 /* The two shoulder pairs, whichever physical pair each is ("shoulder_buttons": the triggers by default are pad_main).
  * pad_main: the game's L and R; with the touch cursor up (the other pair held) a press is the cursor's touch, like
@@ -847,7 +1016,7 @@ static void pad_second(SDL_Gamepad *pad, int k, int dn) {
 	if (k) rb_held = dn; else lb_held = dn;
 	int m = rb_held ? 2 : lb_held ? 1 : 0;
 	if (m != cur_mode) { cur_cross = cur_trig[0] = cur_trig[1] = 0; cur2_on = 0; cur_used_l = cur_used_r = 0; }   /* a cursor touch (and the split) ends with its mode */
-	if (m && !cur_mode && pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH)) { cur_cross = 1; buttons &= ~CROSS; }   /* Cross already held: it's the touch now, not Cross */
+	if (m && !cur_mode && pad && pad_input_down(pad, pbind.in[PBA_CROSS])) { cur_cross = 1; buttons &= ~CROSS; }   /* Cross already held: it's the touch now, not Cross */
 	if (m && !cur_mode) for (int j = 0; j < 2; j++) if (j ? rtrig_on : ltrig_on) { cur_trig[j] = trig_touch[j] = 1; buttons &= ~(j ? RTRIG : LTRIG); }   /* L or R already held: the touch too */
 	cur_mode = m;
 	cur_down = m && (cur_cross || cur_trig[0] || cur_trig[1]);
@@ -862,10 +1031,26 @@ static void kbm_used(void) {
 	kbm_pstv_said = 1;
 	overlay_toast_titled("Controller layout", "The PS TV layout is for a controller: keyboard and mouse don't play the game in it. For them, choose touch controls when the game starts (or [F10] > Game > Controller layout).", 10.0);
 }
+/* a controller input pressed or let go (a button's id, or a trigger past its press point): whatever it is bound to */
+static void pad_input(SDL_Gamepad *pad, int in, int dn) {
+	if (!pb_loaded) kb_reload();
+	const int a = pb_find(&pbind, in);
+	if (a < 0) return;
+	if (a == PBA_L || a == PBA_R) pad_main(pad, a == PBA_R, dn);
+	else if (a == PBA_L2 || a == PBA_R2) pad_second(pad, a == PBA_R2, dn);
+	else if (a == PBA_CROSS && (cur_mode || cur_down || cur_cross)) {
+		cur_cross = dn && cur_mode;            /* Cross is the touch while the cursor's pair is held */
+		cur_down = cur_mode && (cur_cross || cur_trig[0] || cur_trig[1]);
+		if (!dn) buttons &= ~CROSS;            /* (a Cross pressed before the pair, let go after) */
+	} else {
+		if (a == PBA_R3 && dn) motion_recenter();   /* R3 (the Vita has no stick clicks): the gyro's heading becomes straight ahead */
+		if (dn) buttons |= pad_action_bit(a); else buttons &= ~pad_action_bit(a);
+	}
+}
 static void pad_resync(SDL_Gamepad *pad) {   /* L and R as held now (the menu closing): no event says so */
 	for (int k = 0; k < 2; k++) {
 		ptrig[k] = pad && SDL_GetGamepadAxis(pad, k ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER : SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000;
-		if (pad) pad_main(pad, k, shoulders_swapped ? SDL_GetGamepadButton(pad, k ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER : SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) : ptrig[k]);
+		if (pad) pad_main(pad, k, pad_input_down(pad, pbind.in[k ? PBA_R : PBA_L]));
 	}
 }
 
@@ -933,7 +1118,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 		 * gfx_gpu.c fetch_blit) */
 		SDL_GPUPresentMode pm = pe ? (!strcmp(pe, "immediate") ? SDL_GPU_PRESENTMODE_IMMEDIATE : !strcmp(pe, "mailbox") ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC)
 		                           : dv && !strcmp(dv, "vulkan") ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
-		if (pm != SDL_GPU_PRESENTMODE_VSYNC && SDL_WindowSupportsGPUPresentMode(gpu, win, pm) && SDL_SetGPUSwapchainParameters(gpu, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm)) self_paced = 1;
+		if (pm != SDL_GPU_PRESENTMODE_VSYNC && SDL_WindowSupportsGPUPresentMode(gpu, win, pm) && SDL_SetGPUSwapchainParameters(gpu, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm)) { self_paced = 1; base_pm = pm; }
 		fprintf(stderr, "    window: present mode %s\n", !self_paced ? "vsync" : pm == SDL_GPU_PRESENTMODE_MAILBOX ? "mailbox" : "immediate");
 	}
 	/* frames the swapchain may have queued for presentation (SDL's default 2): each one is a refresh
@@ -987,7 +1172,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			 * closed. Opening (or re-opening by the same gamepad combo) clears whatever buttons/touch
 			 * were down so the game never sees them as still held on resume. */
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F10) { overlay_toggle(); if (overlay_is_open()) { buttons = 0; touch_down = 0; gamepad_touch_release(); } }
-			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_ESCAPE) { if (overlay_is_open()) overlay_close(); else overlay_bar_dismiss(); }   /* (closed: Escape hides the menu bar and its menus) */
+			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_ESCAPE) { if (overlay_is_open()) { if (!overlay_cancel_rebind()) overlay_close(); } else overlay_bar_dismiss(); }   /* (a rebind waiting: Escape cancels it; closed: Escape hides the menu bar and its menus) */
 			if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) { overlay_toggle(); if (overlay_is_open()) { buttons = 0; touch_down = 0; gamepad_touch_release(); } }
 			if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) pad_back = 1;
 			if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) { pad_back = 0; pad_combo_latch = 0; }
@@ -1067,7 +1252,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 				pad_gyro = g && a;
 				fprintf(stderr, "gamepad: %s%s%s\n", SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "?", SDL_GetNumGamepadTouchpads(pad) > 0 ? ", touchpad" : "", pad_gyro ? ", gyro" : "");
 			}
-			if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) { SDL_CloseGamepad(pad); pad = 0; __atomic_store_n(&pad_connected, 0, __ATOMIC_RELAXED); pad_gyro = 0; motion_lost(); gamepad_touch_release(); buttons = 0; for (int i = 0; i < 4; i++) sticks[i] = 128; }
+			if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) { SDL_CloseGamepad(pad); pad = 0; __atomic_store_n(&pad_connected, 0, __ATOMIC_RELAXED); pad_gyro = 0; motion_lost(); gamepad_touch_release(); buttons = 0; for (int i = 0; i < 4; i++) { sticks[i] = 128; pad_raw[i] = 0; } }
 			if (e.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE) {
 				if (e.gsensor.sensor == SDL_SENSOR_ACCEL) motion_feed_accel(e.gsensor.data, e.gsensor.sensor_timestamp);
 				else if (e.gsensor.sensor == SDL_SENSOR_GYRO) motion_feed_gyro(e.gsensor.data, e.gsensor.sensor_timestamp);
@@ -1075,32 +1260,20 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e.gaxis.value > 16000 || e.gaxis.value < -16000))) {
 				kbm_auto = 0; snprintf(kbm_why, sizeof kbm_why, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? "pad button %d" : "pad axis %d", e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? e.gbutton.button : e.gaxis.axis);
 			}   /* the pad in hand: auto's choice */
-			if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) motion_recenter();   /* R3 (the Vita has no stick clicks): the gyro's heading becomes straight ahead */
-			if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
-				int dn = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, b = e.gbutton.button;
-				if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
-					const int k = b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
-					if (shoulders_swapped) pad_main(pad, k, dn); else pad_second(pad, k, dn);
-				} else if (b == SDL_GAMEPAD_BUTTON_SOUTH && (cur_mode || cur_down || cur_cross)) {
-					cur_cross = dn && cur_mode;            /* Cross is the touch while a bumper is held */
-					cur_down = cur_mode && (cur_cross || cur_trig[0] || cur_trig[1]);
-					if (!dn) buttons &= ~CROSS;            /* (a Cross pressed before the bumper, let go after) */
-				} else if (dn) buttons |= pad_bit(b);
-				else buttons &= ~pad_bit(b);
-			}
+			if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) pad_input(pad, e.gbutton.button, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);   /* (the bindings: padbind.h) */
 			if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
 				/* a trigger is pressed past ~37%, released under ~24% (no chatter at the edge) */
 				const int k = e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, was = ptrig[k];
 				if (!was && e.gaxis.value > 12000) ptrig[k] = 1;
 				else if (was && e.gaxis.value < 8000) ptrig[k] = 0;
-				if (ptrig[k] != was) { if (shoulders_swapped) pad_second(pad, k, ptrig[k]); else pad_main(pad, k, ptrig[k]); }
+				if (ptrig[k] != was) pad_input(pad, PBI_LTRIG + k, ptrig[k]);
 			}
 			if (e.type == SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN || e.type == SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION || e.type == SDL_EVENT_GAMEPAD_TOUCHPAD_UP) {
 				int f = e.gtouchpad.finger;
 				if (e.gtouchpad.touchpad == 0 && f >= 0 && f < TP_FINGERS) {
-					if (e.type == SDL_EVENT_GAMEPAD_TOUCHPAD_UP) tp_down[f] = 0;
+					if (e.type == SDL_EVENT_GAMEPAD_TOUCHPAD_UP) { if (hold_release(&hold_tp[f])) tp_down[f] = 0; }
 					else {
-						if (e.type == SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN || !tp_down[f]) tp_port[f] = rb_held;   /* the panel is chosen as the finger lands */
+						if (e.type == SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN || !tp_down[f]) { tp_port[f] = rb_held; hold_down(&hold_tp[f]); }   /* the panel is chosen as the finger lands */
 						float u = e.gtouchpad.x < 0 ? 0 : e.gtouchpad.x > 1 ? 1 : e.gtouchpad.x, v = e.gtouchpad.y < 0 ? 0 : e.gtouchpad.y > 1 ? 1 : e.gtouchpad.y;
 						tp_x[f] = clampi((int)(u * 1920.f), 0, 1919);
 						tp_y[f] = tp_port[f] ? clampi(REAR_Y0 + (int)(v * (REAR_Y1 - REAR_Y0 + 1)), REAR_Y0, REAR_Y1) : clampi((int)(v * 1088.f), 0, 1087);
@@ -1116,7 +1289,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if (rel_on && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP)) {   /* captured: the look, and R / L */
 				if (e.type == SDL_EVENT_MOUSE_MOTION && now_us() - rel_since_us < 60000) continue;
 				if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT && gesture_wanted()) {   /* a swipe: see window_touch_gesture_hint */
-					gesture_drag = 1; touch_x = 960; touch_y = 544; touch_down = 1; gesture_t0 = now_us();
+					gesture_drag = 1; touch_x = 960; touch_y = 544; touch_down = 1; hold_down(&hold_mouse[0]); gesture_t0 = now_us();
 					fprintf(stderr, "    touch swipe: down (mouse, a gesture window)\n"); continue;
 				}
 				if (gesture_drag && e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
@@ -1151,16 +1324,15 @@ void window_run(void *(*fn)(void *), void *arg) {
 				continue;
 			}
 			int tx, ty;
-			if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT && mouse_to_touch(e.button.x, e.button.y, 0, &tx, &ty)) { touch_x = tx; touch_y = ty; touch_down = 1; }   /* (a click on the bars touches nothing) */
-			if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) touch_down = 0;
+			if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT && mouse_to_touch(e.button.x, e.button.y, 0, &tx, &ty)) { touch_x = tx; touch_y = ty; touch_down = 1; hold_down(&hold_mouse[0]); }   /* (a click on the bars touches nothing) */
+			if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT && hold_release(&hold_mouse[0])) touch_down = 0;
 			if (e.type == SDL_EVENT_MOUSE_MOTION && touch_down && mouse_to_touch(e.motion.x, e.motion.y, 1, &tx, &ty)) { touch_x = tx; touch_y = ty; }
 			/* the right button: the rear panel, at the same place on the picture (the rear panel's
 			 * coordinates face the same way as the front's; it's shorter, so y clamps to its rows) */
-			if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT && mouse_to_touch(e.button.x, e.button.y, 0, &tx, &ty)) { mouse_rear_x = tx; mouse_rear_y = clampi(ty, REAR_Y0, REAR_Y1); mouse_rear_down = 1; }
-			if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT) mouse_rear_down = 0;
+			if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT && mouse_to_touch(e.button.x, e.button.y, 0, &tx, &ty)) { mouse_rear_x = tx; mouse_rear_y = clampi(ty, REAR_Y0, REAR_Y1); mouse_rear_down = 1; hold_down(&hold_mouse[1]); }
+			if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT && hold_release(&hold_mouse[1])) mouse_rear_down = 0;
 			if (e.type == SDL_EVENT_MOUSE_MOTION && mouse_rear_down && mouse_to_touch(e.motion.x, e.motion.y, 1, &tx, &ty)) { mouse_rear_x = tx; mouse_rear_y = clampi(ty, REAR_Y0, REAR_Y1); }
-			if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.axis < 4)
-				sticks[e.gaxis.axis] = (uint8_t)((e.gaxis.value + 32768) >> 8);
+			if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.axis < 4) { pad_raw[e.gaxis.axis] = e.gaxis.value; pad_sticks(e.gaxis.axis / 2); }
 		}
 		{	/* keyboard + mouse, once a loop: which scheme, the capture, WASD as the left stick, the look's stand-in */
 			static uint64_t last; uint64_t t = now_us(); double dt = last ? (t - last) / 1e6 : 0; last = t;
@@ -1203,6 +1375,22 @@ void window_run(void *(*fn)(void *), void *arg) {
 				if (!want) { if (gesture_drag) { gesture_drag = 0; touch_down = 0; } if (twist_drag) { twist_drag = 0; twist_down = twist_pad; } if (kbm_lmb) buttons &= ~mouse_lmb_bit; if (kbm_rmb) buttons &= ~mouse_rmb_bit; kbm_lmb = kbm_rmb = 0; __atomic_store_n(&mouse_dx_q8, 0, __ATOMIC_RELAXED); __atomic_store_n(&mouse_dy_q8, 0, __ATOMIC_RELAXED); }
 				rel_on = want;
 			}
+#ifdef _WIN32
+			/* Windows can drop the pointer's confinement behind relative mode while SDL still reports it on: a quick upward
+			 * look then carried the hidden pointer out over the title bar, where it showed, and a click (fire) there started
+			 * a window move that held the game still (issue 75). While captured, the pointer is confined to the middle of the
+			 * window, and brought back if it's outside anyway */
+			if (win && rel_on) {
+				static int rw, rh; int ww, wh, px, py; SDL_GetWindowSize(win, &ww, &wh); SDL_GetWindowPosition(win, &px, &py);
+				if ((!SDL_GetWindowMouseRect(win) || ww != rw || wh != rh) && ww > 8 && wh > 8) { SDL_Rect r = { ww / 4, wh / 4, ww / 2, wh / 2 }; SDL_SetWindowMouseRect(win, &r); rw = ww; rh = wh; }
+				float gx, gy; SDL_GetGlobalMouseState(&gx, &gy);
+				if (gx < px || gy < py || gx >= px + ww || gy >= py + wh) {
+					static int said; if (!said++) fprintf(stderr, "mouse: the pointer left the window while captured -- brought back\n");
+					SDL_SetWindowRelativeMouseMode(win, false); SDL_SetWindowRelativeMouseMode(win, true);
+					SDL_WarpMouseInWindow(win, ww * 0.5f, wh * 0.5f); rel_since_us = now_us();
+				}
+			} else if (win && SDL_GetWindowMouseRect(win)) SDL_SetWindowMouseRect(win, NULL);
+#endif
 			tilt_section_update();
 			if (dt > 0) {   /* the motion sensor's source, and the virtual pad's tilt */
 				/* keyboard + mouse, or a pad without a gyro: the virtual pad; a pad with one in hand: its gyro. A change
@@ -1364,7 +1552,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if (open && !was_open) { buttons = 0; touch_down = 0; gamepad_touch_release(); for (int i = 0; i < KB_N; i++) kb_binds[i].held = 0; }   /* let go of what was held as it opened */
 			if (was_open && !open) {
 				kb_reload();   /* (the Controls page may have rebound keys) */
-				for (int i = 0; i < 4; i++) sticks[i] = pad ? (uint8_t)((SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i) + 32768) >> 8) : 128;
+				for (int i = 0; i < 4; i++) pad_raw[i] = pad ? SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i) : 0;
+				pad_sticks(-1);
 				pad_resync(pad);   /* and L and R: one held through the menu sends no new event (the other pair, held through, waits for a new press) */
 			}
 			was_open = open;
@@ -1380,6 +1569,19 @@ void window_run(void *(*fn)(void *), void *arg) {
 			const uint64_t period = (uint64_t)(1e6 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f));
 			while (!__atomic_load_n(&gnew, __ATOMIC_ACQUIRE) && !__atomic_load_n(&new_frame, __ATOMIC_ACQUIRE) && now_us() - last_paced_us < period) SDL_DelayPrecise(250000);
 			last_paced_us = now_us();
+		}
+		{	/* frame generation shows a made frame on a refresh of its own: with mailbox (Vulkan's default, self-paced above) this
+			 * loop's timer drifts against the display's refresh and the made frames would land two in one refresh or none.
+			 * Vsync while it is on (unless RECOMP_PRESENT_MODE asked for a mode); the start's mode again when it is off */
+			static int fg_vsync = 0; int want = base_pm != SDL_GPU_PRESENTMODE_VSYNC && fg_wanted();
+			if (want != fg_vsync) {
+				extern void gfx_lock_enter(void), gfx_lock_leave(void);
+				gfx_lock_enter();
+				if (SDL_SetGPUSwapchainParameters(gpu, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, want ? SDL_GPU_PRESENTMODE_VSYNC : base_pm)) { self_paced = !want; fg_vsync = want; }
+				else fg_vsync = want;   /* (refused: leave it, don't retry every refresh) */
+				gfx_lock_leave();
+				fprintf(stderr, "    window: present mode %s (frame generation %s)\n", self_paced ? "mailbox" : "vsync", want ? "on" : "off");
+			}
 		}
 		uint64_t t_blit0 = now_us();
 		SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu);
@@ -1422,8 +1624,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 		int have_frame = new_frame;
 		uint32_t pw = fw, ph = fh;
 		SDL_GPUTransferBuffer *up_xfer = 0;
-		if (gnew) { gshow = gidx; gnew = 0; }
+		int fresh = 0;   /* a new game frame this refresh (frame generation's cadence) */
+		if (gnew) { gshow = gidx; gnew = 0; fresh = 1; }
 		SDL_GPUTexture *gsrc = gshow >= 0 ? gtex[gshow] : 0; uint32_t gw = gshow >= 0 ? gtw[gshow] : 0, gh = gshow >= 0 ? gth[gshow] : 0, gl = gshow >= 0 ? gtl[gshow] : 1;
+		SDL_GPUTexture *gmvs = gshow >= 0 && ghv[gshow] ? gmv[gshow] : 0; uint32_t gmvw2 = gshow >= 0 ? gmw[gshow] : 0, gmvh2 = gshow >= 0 ? gmh[gshow] : 0;   /* (its motion: frame_gen) */
 		if (have_frame && gpu && ensure_src_texture(pw, ph)) {
 			void *dst = SDL_MapGPUTransferBuffer(gpu, xfer, true);
 			/* the overlay goes on AFTER the game frame, into this upload copy -- never into
@@ -1441,6 +1645,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			SDL_UploadToGPUTexture(cp, &src, &dst, true);
 			SDL_EndGPUCopyPass(cp);
 		}
+		if (got_swap && swap && gsrc) gsrc = frame_gen(cmd, gsrc, gw, gh, gl, fresh, gmvs, gmvw2, gmvh2);
 		if (got_swap && swap && (gsrc || src_tex)) {
 			/* the 960x544-aspect frame inside the (resizable) window, in whichever aspect mode the
 			 * overlay's Display page picked (present_rect, above: fit/stretch/fill) */
@@ -1508,7 +1713,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			}
 			if (gsrc && gshow >= 0 && gshow != last_shown && gready_us[gshow]) {
 				uint64_t d = t_blit3 - gready_us[gshow];
-				if (d < 200000) av_video_ms += ((float)d / 1e3f + 1.5f * refresh_ms - av_video_ms) * 0.05f;
+				if (d < 200000) av_video_ms += ((float)d / 1e3f + (1.5f + (float)fg_late) * refresh_ms - av_video_ms) * 0.05f;   /* (+ the refreshes frame generation shows made frames first) */
 				sum += d; n++; if (d > mx) mx = d;
 				if (on && t_blit3 - t_rep > 1000000) {
 					extern float display_frame_period_ms(void);

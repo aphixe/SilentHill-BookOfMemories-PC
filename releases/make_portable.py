@@ -46,6 +46,7 @@ if os.path.isfile(shipped):
     env.append(["RECOMP_SHADER_RECIPES_SHIPPED", "shaders.txt"])
 env += [["RECOMP_MODULES", ",".join(m + ".img" for m in g.MODS)], ["RECOMP_TITLE", g.TITLE_ID], ["RECOMP_GAME_NAME", g.NAME],
         ["RECOMP_LOG", "0"], ["RECOMP_HITCH_LOG", "50"], ["RECOMP_STALL_PROF", "150"],
+        ["RECOMP_WAIT_STATS", "60"], ["RECOMP_WAIT_SLOW_ONLY", "1"],  # #11: separate CPU, scheduler and renderer waits in slow menu logs
         ["RECOMP_FS", "fs"], ["RECOMP_SAVEDATA", "../Saves"], ["RECOMP_SETTINGS", "settings.ini"], ["RECOMP_PLAIN_TITLE", g.NAME]]
 with open(os.path.join(game, "launch.cfg"), "w", encoding="utf-8", newline="\n") as f:
     f.write(f"exe={g.EXE}\n")

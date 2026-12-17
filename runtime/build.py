@@ -48,6 +48,25 @@ DARWIN = platform.system() == "Darwin"
 _print_lock = threading.Lock()
 
 
+def _roomy_stack():
+    """the compilers' stack: as much as the hard limit allows, up to 1 GB (they inherit it). Linux gives a process 8 MB, and
+    clang 23 ran out of it on one of Borderlands 2's generated files (game_part11.c, 22 MB): a SIGSEGV with no message, the
+    vectorizer-free retry the same, 73 s and done with the limit raised (2026-11-23). macOS's hard limit is 64 MB"""
+    try:
+        import resource
+    except ImportError:   # (Windows)
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        want = 1 << 30 if hard == resource.RLIM_INFINITY else min(1 << 30, hard)
+        if soft != resource.RLIM_INFINITY and soft < want: resource.setrlimit(resource.RLIMIT_STACK, (want, hard))
+    except (ValueError, OSError):
+        pass
+
+
+_roomy_stack()
+
+
 def say(s):
     with _print_lock: print(s, flush=True)
 
@@ -59,6 +78,32 @@ def die(s):
 def newer(a, b):   # zsh's a -nt b
     try: return os.stat(a).st_mtime_ns > os.stat(b).st_mtime_ns
     except FileNotFoundError: return os.path.exists(a)
+
+
+def made_from(paths):
+    """what an object is compiled from, each input's size and modification time: the object is current while these are
+    exactly what they were, whichever way the clock has moved. "Newer than its object" missed changed sources under objects
+    stamped in the future: a PC that dual-boots with Linux reads its hardware clock (UTC) as local time until Windows syncs
+    it, 7 hours ahead here, and every part file the next session changed looked older than its object -- WipEout's missed
+    function, regenerated with it, was never compiled, and each rebuild stopped at the same call (Windows, 2026-11-24)"""
+    out = []
+    for p in paths:
+        try:
+            st = os.stat(p); out.append(f"{p}\t{st.st_mtime_ns}\t{st.st_size}")
+        except OSError:
+            out.append(f"{p}\t-")
+    return "\n".join(out) + "\n"
+
+
+def object_current(o, record):   # (record: made_from of its inputs now; an object with none of its own is compiled again)
+    try:
+        return os.path.isfile(o) and open(o + ".from", encoding="utf-8").read() == record
+    except OSError:
+        return False
+
+
+def object_made(o, record):
+    with open(o + ".from", "w", encoding="utf-8", newline="\n") as f: f.write(record)
 
 
 def out_of(cmd):
@@ -181,7 +226,16 @@ def main(argv):
     work = []
     for s in srcs:
         o = os.path.join(OBJ, os.path.splitext(os.path.basename(s))[0] + ".o")
-        if not os.path.isfile(o) or newer(s, o) or newer(rt, o): work.append(([CC, "-c"] + FLAGS + [s, "-o", o], s, o, CC, False))
+        rec = made_from([s, rt])
+        if not object_current(o, rec): work.append(([CC, "-c"] + FLAGS + [s, "-o", o], s, o, CC, False, rec))
+    # (the rule above is for parts of ~10-12 MB of C; a compiler's memory grows with its file, so larger parts take
+    # proportionally fewer at once: recomp.py caps a part near 23 MB, and a game split before that cap could have 113 MB ones)
+    if work and not ENV.get("JOBS"):
+        big = max(os.path.getsize(w[1]) for w in work) / 1e6
+        scale = max(1, -(-int(big) // 12))
+        if scale > 1:
+            jobs = max(1, min(memory_gb() // (per * scale), os.cpu_count() or 1))
+            print(f"  largest part {big:.0f} MB: {jobs} compiles at once")
     # the in-game overlay (runtime/ui/overlay.cpp, this project's one C++ file) and Dear ImGui itself
     # (third_party/imgui/, MIT: see its own README for the pinned release): built once into their own
     # cached objects -- nothing here depends on which game is being linked -- and reused by that game's later builds
@@ -204,16 +258,34 @@ def main(argv):
     CXXFLAGS += ["-I", IMGUIOBJ]
     for s in imgui_srcs:
         o = os.path.join(IMGUIOBJ, os.path.splitext(os.path.basename(s))[0] + ".o")
-        if not os.path.isfile(o) or newer(s, o) or newer(os.path.join(RT, "ui", "overlay.h"), o) or (s.endswith("overlay.cpp") and newer(PROMPTS_H, o)):
-            work.append(([CXX, "-c"] + CXXFLAGS + [s, "-o", f"{o}.{os.getpid()}"], s, o, CXX, True))
+        rec = made_from([s, os.path.join(RT, "ui", "overlay.h")] + ([PROMPTS_H] if s.endswith("overlay.cpp") else []))
+        if not object_current(o, rec):
+            work.append(([CXX, "-c"] + CXXFLAGS + [s, "-o", f"{o}.{os.getpid()}"], s, o, CXX, True, rec))
 
+    # A generated file the compiler fails on is compiled once more with its vectorizers off: the code is ours, but the
+    # optimiser has bugs of its own. Apple clang 21's loop vectorizer made an add between a 4- and a 16-lane vector out of
+    # a loop of LittleBigPlanet's summing bytes four at a time, and the back end died on it ("Do not know how to split this
+    # operator's operand!"). The first attempt's messages are shown only when the second fails too. The object stays
+    # newer than its source, so later builds keep it.
+    gcc = "Free Software Foundation" in " ".join(out_of([CC, "--version"]))
+    NOVEC = ["-fno-tree-vectorize"] if gcc else ["-fno-vectorize", "-fno-slp-vectorize"]
     def compile_one(w):
-        argv, s, o, cc, tmp = w
-        r = subprocess.run(argv)
+        argv, s, o, cc, tmp, rec = w
+        generated = not tmp and not s.startswith(os.path.join(ROOT, "third_party"))
+        r = subprocess.run(argv, capture_output=generated, text=generated)
+        if r.returncode and generated:
+            r2 = subprocess.run(argv[:-3] + NOVEC + argv[-3:])   # (after -O2: clang takes an -O level as turning them back on, the last word wins)
+            if not r2.returncode:
+                object_made(o, rec)
+                say(f"  {cc} {os.path.basename(s)} (again with the vectorizers off: the compiler failed on it)")
+                return None
+            sys.stderr.write(r.stderr)
         if r.returncode:
             if tmp: _rm(argv[-1])
             return s
+        if generated and r.stderr: sys.stderr.write(r.stderr)
         if tmp: os.replace(argv[-1], o)
+        object_made(o, rec)
         say(f"  {cc} {os.path.basename(s)}")
         return None
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex: failed = [f for f in ex.map(compile_one, work) if f]
@@ -242,16 +314,16 @@ def main(argv):
     # overlay.cpp + Dear ImGui are C++: cc (clang) won't pull its runtime in for object files alone, the
     # same reasoning as the spirv-cross block's own comment above
     CXXLIB = ["-lc++"] if DARWIN or WIN or LT else ["-lstdc++"]   # (zig's libc++ for the install's toolchain)
-    # libavcodec (FFmpeg): the H.264 decoder behind sceAvcdec* (video.c) -- linked where pkg-config finds it
+    # libavcodec (FFmpeg): the H.264 decoder behind sceAvcdec* (video.c) and the AAC and MP3 ones behind sceAudiodec* (audiodec.c) -- linked where pkg-config finds it
     # (Homebrew's ffmpeg, a Linux distribution's libavcodec-dev); without it movies fail to start, as before
     AVCODEC = []
-    if LT:   # the toolchain's static H.264-only FFmpeg, as on Windows
+    if LT:   # the toolchain's static FFmpeg (H.264, AAC, MP3), as on Windows
         if os.path.isfile(os.path.join(LT, "ffmpeg", "lib", "libavcodec.a")): AVCODEC = ["-DRECOMP_AVCODEC", "-I" + os.path.join(LT, "ffmpeg", "include"), os.path.join(LT, "ffmpeg", "lib", "libavcodec.a"), os.path.join(LT, "ffmpeg", "lib", "libavutil.a")]
-    elif MT:   # the Mac toolchain's static H.264-only FFmpeg
+    elif MT:   # the Mac toolchain's static FFmpeg (H.264, AAC, MP3)
         if os.path.isfile(os.path.join(MT, "ffmpeg", "lib", "libavcodec.a")): AVCODEC = ["-DRECOMP_AVCODEC", "-I" + os.path.join(MT, "ffmpeg", "include"), os.path.join(MT, "ffmpeg", "lib", "libavcodec.a"), os.path.join(MT, "ffmpeg", "lib", "libavutil.a")]
     elif not WIN and pkg_exists("libavcodec", "libavutil"):
         AVCODEC = ["-DRECOMP_AVCODEC"] + out_of(["pkg-config", "--cflags", "--libs", "libavcodec", "libavutil"])
-    elif WIN and os.path.isfile(os.path.join(WT, "ffmpeg", "lib", "libavcodec.a")):   # Windows: the toolchain's static H.264-only FFmpeg (runtime/platform/win/setup-toolchain.sh)
+    elif WIN and os.path.isfile(os.path.join(WT, "ffmpeg", "lib", "libavcodec.a")):   # Windows: the toolchain's static FFmpeg (H.264, AAC, MP3) (runtime/platform/win/setup-toolchain.sh)
         AVCODEC = ["-DRECOMP_AVCODEC", "-I" + os.path.join(WT, "ffmpeg", "include"), os.path.join(WT, "ffmpeg", "lib", "libavcodec.a"), os.path.join(WT, "ffmpeg", "lib", "libavutil.a"), "-lole32", "-luser32", "-lbcrypt"]
     # libcurl: SceHttp (http.c) -- a game's HTTPS to its own (or a community) server; without it the HTTP calls stay stubs
     CURL = ["-DRECOMP_CURL"] + out_of(["pkg-config", "--cflags", "--libs", "libcurl"]) if not WIN and not LT and not MT and pkg_exists("libcurl") else []   # (none in the Linux install's toolchain: stubs, as on Windows)
@@ -266,25 +338,84 @@ def main(argv):
     # the guest addresses the game's hooks use for this build of it (vitarecomp: the pack's GAME_ADDRS; hooks.c game_addr)
     if ENV.get("RECOMP_GAME_ADDRS"): ENVDEF.append(f'-DRECOMP_GAME_ADDRS="{ENV["RECOMP_GAME_ADDRS"]}"')
     host = [part(f) for f in (
-        "main hle libc io sysmem apputil fios psarc gxp_index kernel gpu video display gesture gxm_sony usse usse_spirv gfx_soft gfx_gpu "
+        "main hle libc io sysmem apputil trophy fios psarc gxp_index kernel gpu video audiodec audioin display gesture gxm_sony usse usse_spirv gfx_soft gfx_gpu "
         "gfx_dispatch gfx_coverage gfx_capture guestwatch metrics settings hooks motion window gpulock ngs stallprof waitstats memscan jpeg camera post "
-        "ssao fsr/fsr net np http sha1 ssl_local online/m2_server online/m2_wire online/m2_rooms online/m2_proxy online/discovery online/basic_msg online/stun online/overlay online/dht online/upnp online/aes128 online/status online/crypto").split()]
+        "ssao fsr/fsr framegen/framegen net np http sha1 ssl_local online/m2_server online/m2_wire online/m2_rooms online/m2_proxy online/discovery online/basic_msg online/stun online/overlay online/dht online/upnp online/aes128 online/status online/crypto").split()]
     # the game's own host code (vitarecomp: every .c in packs/<title>/), in this game's build alone
     host += [f for f in (ENV.get("RECOMP_PACK_SOURCES") or "").split(os.pathsep) if f]
     objs = sorted(glob.glob(os.path.join(glob.escape(OBJ), "*.o"))) + sorted(glob.glob(os.path.join(glob.escape(IMGUIOBJ), "*.o")))
     # (Linux links libm/pthread explicitly; zlib: PSARC archives)
-    link = [CC] + FLAGS + ENVDEF + ["-Wall"] + sdl_cflags + PLATFORM + host + EXTRA + objs + sdl_libs + SPIRV_CROSS + AVCODEC + CURL + CXXLIB + LIBS + ["-o", OUT]
+    # The runtime's own sources (and the pack's): each compiled to an object of its own, in parallel, and kept while its
+    # source, every header it includes (the compiler's -MMD list) and its exact command are unchanged -- a game's rebuild
+    # after an update or a pack change compiles only what changed, where every build compiled all ~70 files one after
+    # another in the link (the idea of contributor PR #73). The game's built-in settings (ENVDEF) go only to the files
+    # that read them, so a change to its RUN_ENV recompiles those alone.
+    extras = SPIRV_CROSS + AVCODEC + CURL + EXTRA
+    srcs_h, cflags_x, link_x, i = [], [], [], 0
+    while i < len(extras):
+        a = extras[i]
+        if a == "-framework": link_x += extras[i:i + 2]; i += 2; continue
+        if a.endswith((".c", ".m")): srcs_h.append(a)
+        elif a.startswith(("-I", "-D")): cflags_x.append(a)
+        else: link_x.append(a)
+        i += 1
+    HOSTOBJ = os.path.join(OBJ, "host"); os.makedirs(HOSTOBJ, exist_ok=True)
+    reads_envdef = {"main.c", "hooks.c", "window.c"}
+    hwork, hobjs = [], []
+    for s in PLATFORM + host + srcs_h:
+        rel = os.path.relpath(s, ROOT) if os.path.abspath(s).startswith(os.path.abspath(ROOT) + os.sep) else os.path.basename(s)
+        o = os.path.join(HOSTOBJ, rel.replace(os.sep, "_").replace("/", "_").rsplit(".", 1)[0] + ".o"); hobjs.append(o)
+        argv = [CC, "-c"] + FLAGS + (ENVDEF if os.path.basename(s) in reads_envdef else []) + ["-Wall"] + sdl_cflags + cflags_x + [s, "-MMD", "-MF", o + ".d", "-o", f"{o}.{os.getpid()}"]
+        cmd = "\0".join(argv[:-1])   # (without the temporary's name)
+        if host_object_current(o, cmd): continue
+        hwork.append((argv, s, o, cmd))
+    def compile_host(w):
+        argv, s, o, cmd = w
+        if subprocess.run(argv).returncode: _rm(argv[-1]); return s
+        os.replace(argv[-1], o)
+        with open(o + ".cmd", "w") as f: f.write(cmd)
+        deps = host_deps(o)
+        if deps is not None: object_made(o, made_from(deps))
+        return None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(jobs, 4)) as ex: failed = [f for f in ex.map(compile_host, hwork) if f]
+    if failed: die("build: " + ", ".join(os.path.basename(f) for f in failed) + " did not compile")
+    if hwork: say(f"  {len(hwork)} of the runtime's {len(hobjs)} files compiled")
+    link = [CC] + FLAGS + hobjs + objs + sdl_libs + link_x + CXXLIB + LIBS + ["-o", OUT]
     sys.stdout.flush()
     r = subprocess.run(link)
     if r.returncode: return r.returncode
     def beside(src):   # SDL copied next to the binary, replaced whole: a game still running keeps the file it loaded
         dst = os.path.join(os.path.dirname(OUT), os.path.basename(src)); tmp = dst + f".new{os.getpid()}"
+        # Windows locks loaded DLLs, even for a second build with identical SDL.
+        if WIN and os.path.isfile(dst):
+            import filecmp
+            if filecmp.cmp(src, dst, shallow=False):
+                return
         shutil.copyfile(src, tmp); os.replace(tmp, dst)
     if WIN: beside(os.path.join(SDLW, "bin", "SDL3.dll"))
     if LT: beside(os.path.join(LT, "SDL3", "lib", "libSDL3.so.0"))   # (what -rpath $ORIGIN finds)
     if MT: beside(os.path.join(MT, "SDL3", "lib", "libSDL3.0.dylib"))   # (what -rpath @executable_path finds)
     say(f"built {OUT}")
     return 0
+
+
+def host_deps(o):
+    """the source and headers o was compiled from, its dependency list (.d); None if there is none"""
+    try:
+        deps = open(o + ".d").read().replace("\\\n", " ").split(": ", 1)[1]   # (after "target: "; a Windows target has a drive letter's colon)
+    except (OSError, IndexError):
+        return None
+    return [d.replace("\\ ", " ") for d in re.split(r"(?<!\\)\s+", deps.strip()) if d]
+
+
+def host_object_current(o, cmd):
+    """o, compiled by exactly cmd, from its source and every header in its dependency list (.d) as they are now (made_from)"""
+    try:
+        if open(o + ".cmd").read() != cmd: return False
+    except OSError:
+        return False
+    deps = host_deps(o)
+    return deps is not None and object_current(o, made_from(deps))
 
 
 def _rm(p):

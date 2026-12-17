@@ -753,7 +753,8 @@ static void apply_swizzle(uint32_t format, int ncomp, float o[4]) {
  * SWIZZLE4 ones), 0 for formats whose components are placed by the decode itself */
 static int swizzle_ncomp(uint32_t base) {
 	return base == 0x00000000u || base == 0x01000000u || base == 0x09000000u || base == 0x0a000000u || base == 0x0b000000u || base == 0x12000000u || base == 0x88000000u ? 1
-	     : base == 0x0c000000u || base == 0x0d000000u || base == 0x1b000000u || base == 0x02000000u || base == 0x04000000u || (base >= 0x85000000u && base <= 0x87000000u) ? 4
+	     : base == 0x0c000000u || base == 0x0d000000u || base == 0x1b000000u || base == 0x02000000u || base == 0x04000000u || (base >= 0x85000000u && base <= 0x87000000u)
+	       || base == 0x94000000u || base == 0x95000000u ? 4   /* (P4 / P8: their palette entries are U8U8U8U8, placed as its bytes are) */
 	     : base == 0x98000000u || base == 0x99000000u ? 3 : 0;
 }
 static float small_float(uint32_t v, int mbits);
@@ -775,6 +776,7 @@ static void block_dims(uint32_t base, int *bw, int *bh, int *bytes, int *minbloc
 	case 0x86000000u: case 0x87000000u: *bw = 4; *bh = 4; *bytes = 16; return;                 /* UBC2 / UBC3 */
 	case 0x90000000u: case 0x91000000u: *bw = 2; *bh = 2; *bytes = 6; return;                  /* YUV420P2 / P3: 12 bits a texel (yuv_texel) */
 	case 0x92000000u: *bw = 1; *bh = 1; *bytes = 2; return;                                     /* YUV422 */
+	case 0x94000000u: *bw = 2; *bh = 1; *bytes = 1; return;                                     /* P4: two indices a byte */
 	default: *bw = *bh = 1; *bytes = (int)tex_bytes_per_texel(base); if (!*bytes) *bytes = 4; return;
 	}
 }
@@ -918,7 +920,7 @@ static uint32_t tex_bytes_per_texel(uint32_t base) {
 	case 0x05000000u: case 0x09000000u: case 0x0a000000u: case 0x0b000000u: case 0x07000000u:
 	case 0x02000000u: case 0x04000000u: return 2;                                          /* U5U6U5/U16/S16/F16/U8U8/U4U4U4U4/U1U5U5U5 */
 	case 0x98000000u: case 0x99000000u: return 3;                                          /* U8U8U8 / S8S8S8: three bytes, no padding */
-	case 0x00000000u: return 1;                                                            /* U8 */
+	case 0x00000000u: case 0x95000000u: return 1;                                          /* U8 / P8 */
 	default: return 0;                                                                     /* block-compressed / PVRTC / unknown: no flat per-face stride */
 	}
 }
@@ -997,6 +999,20 @@ void gfx_decode_texture_rgba8(const GfxTexture *t, uint8_t *out) {
 			for (int i = 0; i < 4; i++) p[i] = from_r[i] ? r : fixed[i];
 		}
 		fast = 1;
+	} else if ((base == 0x94000000u || base == 0x95000000u) && t->palette) {   /* P4 / P8: the palette decoded once (its entries placed by the
+		 * SWIZZLE4 mode, as U8U8U8U8's bytes are), then an index a texel: a 1024x512 UI page through texel() is milliseconds a decode */
+		static const int8_t m[8][4] = {{0, 1, 2, 3}, {2, 1, 0, 3}, {3, 2, 1, 0}, {1, 2, 3, 0}, {0, 1, 2, -1}, {2, 1, 0, -1}, {3, 2, 1, -1}, {1, 2, 3, -1}};
+		const int n = base == 0x94000000u ? 16 : 256; uint8_t pal[256][4];
+		for (int k = 0; k < n; k++) {
+			uint32_t v = RD32(t->palette + 4u * (uint32_t)k);
+			uint8_t c[4] = { (uint8_t)(v & 0xff), (uint8_t)((v >> 8) & 0xff), (uint8_t)((v >> 16) & 0xff), (uint8_t)(v >> 24) };
+			for (int i = 0; i < 4; i++) pal[k][i] = m[sw][i] < 0 ? 255 : c[m[sw][i]];
+		}
+		for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
+			uint32_t i = texel_index(t, x, y), idx = base == 0x95000000u ? RD8(t->data + i) : (RD8(t->data + i / 2) >> (4 * (i & 1))) & 15u;
+			memcpy(out + 4 * (y * w + x), pal[idx], 4);
+		}
+		fast = 1;
 	} else if (base == 0x0c000000u) {   /* U8U8U8U8: bytes c0 c1 c2 c3, R G B A by default; the SWIZZLE4 modes reorder them (-1: 1.0) */
 		static const int8_t m[8][4] = {{0, 1, 2, 3}, {2, 1, 0, 3}, {3, 2, 1, 0}, {1, 2, 3, 0}, {0, 1, 2, -1}, {2, 1, 0, -1}, {3, 2, 1, -1}, {1, 2, 3, -1}};
 		for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
@@ -1049,6 +1065,23 @@ void gfx_decode_texture_rgba8(const GfxTexture *t, uint8_t *out) {
  * ambient pass read garbage reflection directions from them */
 void gfx_decode_texture_f32(const GfxTexture *t, float *out) {
 	int w = t->width ? t->width : 1, h = t->height ? t->height : 1;
+	if ((t->format & 0xff000000u) == 0x1b000000u) {
+		/* F16F16F16F16 straight from its halves: texel_raw's read and apply_swizzle's placement, without the per-texel
+		 * format dispatch and coordinates. Assassin's Creed III: Liberation rewrites six of them every frame (2026-11-22) */
+		for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+			const uint32_t a = t->data + 8 * texel_index(t, (uint32_t)x, (uint32_t)y); float *o = out + 4 * (y * w + x);
+			for (int k = 0; k < 4; k++) o[k] = half_to_float_soft(RD16(a + 2 * (uint32_t)k));
+			apply_swizzle(t->format, 4, o);
+		}
+		static int check = -1; if (check < 0) check = getenv("RECOMP_GPU_DECODE_CHECK") != 0;   /* (as gfx_decode_texture_rgba8's) */
+		if (check) {
+			float ref[4]; int bad = -1;
+			for (int y = 0; y < h && bad < 0; y++) for (int x = 0; x < w && bad < 0; x++) { texel(t, (x + 0.5f) / w, (y + 0.5f) / h, ref); if (memcmp(ref, out + 4 * (y * w + x), sizeof ref)) bad = y * w + x; }
+			static int said; if (bad >= 0 && said++ < 20) fprintf(stderr, "    gfx: decode check: F16 texture %#x fmt %#x %dx%d: texel %d differs\n", t->data, t->format, w, h, bad);
+			static unsigned ok; if (bad < 0 && ++ok % 200 == 1) fprintf(stderr, "    gfx: decode check: %u F16 textures identical so far (last %#x fmt %#x %dx%d)\n", ok, t->data, t->format, w, h);
+		}
+		return;
+	}
 	for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) texel(t, (x + 0.5f) / w, (y + 0.5f) / h, out + 4 * (y * w + x));
 }
 /* YUV textures (linear; Uncharted's photo minigame shows its photos as YUV420P3, undecoded they came out
@@ -1099,6 +1132,12 @@ static void texel_raw(const GfxTexture *t, float u, float v, float out[4]) {
 		uint32_t a = at + 3 * texel_index(t, x, y);
 		for (int k = 0; k < 3; k++) { uint8_t b = RD8(a + (uint32_t)k); if (base == 0x98000000u) out[k] = b / 255.f; else { int8_t sv = (int8_t)b; out[k] = sv <= -127 ? -1.f : sv / 127.f; } }
 		out[3] = 1;
+	} else if (base == 0x94000000u || base == 0x95000000u) {   /* P4 / P8: an index into the texture's palette of U8U8U8U8 entries (the bytes c0..c3,
+		 * placed by the SWIZZLE4 mode as U8U8U8U8's are). P4 holds two indices a byte, the first texel in the low nibble (Vita3K's
+		 * palette.cpp too). Not decoded before: every texel came out as the fallback magenta (Persona 4 Golden's text and menus) */
+		uint32_t i = texel_index(t, x, y), idx = base == 0x95000000u ? RD8(at + i) : (RD8(at + i / 2) >> (4 * (i & 1))) & 15u;
+		uint32_t p = t->palette ? RD32(t->palette + 4 * idx) : 0;
+		out[0] = (p & 0xff) / 255.f; out[1] = ((p >> 8) & 0xff) / 255.f; out[2] = ((p >> 16) & 0xff) / 255.f; out[3] = (p >> 24) / 255.f;
 	} else if (base == 0x05000000u) {    /* U5U6U5 (as our render targets write it) */
 		uint16_t p = RD16(at + 2 * texel_index(t, x, y));
 		out[0] = (p >> 11) / 31.f; out[1] = ((p >> 5) & 63) / 63.f; out[2] = (p & 31) / 31.f; out[3] = 1;
@@ -1199,6 +1238,7 @@ static int target_bpp_of(const GfxTarget *t) {
 	case 0x30000000u: case 0x40000000u: case 0x50000000u: case 0x60000000u: case 0xF0000000u: case 0x20800000u: case 0x40800000u:
 	case 0xA0800000u: case 0xB0800000u: case 0xC0800000u: return 2;
 	case 0x80800000u: case 0x90800000u: return 1;
+	case 0x10000000u: return 3;   /* U8U8U8 (see target_read_raw_of) */
 	case 0x01000000u: case 0x11000000u: return 8;
 	default: return 4;
 	}
@@ -1227,7 +1267,7 @@ static uint32_t target_index(const GfxTarget *t, int x, int y) {
 	}
 	return (uint32_t)y * t->stride + (uint32_t)x;
 }
-/* U4U4U4U4 targets: output channel k (R, G, B, A) is nibble u4_order[swizzle][k] -- ABGR, ARGB,
+/* U4U4U4U4 and F16F16F16F16 targets: output channel k (R, G, B, A) is nibble (half) u4_order[swizzle][k] -- ABGR, ARGB,
  * RGBA, BGRA, the byte orders of the 8-bit default case (R in the low nibble, as the texture
  * decode reads the format) */
 static const uint8_t u4_order[4][4] = {{0, 1, 2, 3}, {2, 1, 0, 3}, {3, 2, 1, 0}, {1, 2, 3, 0}};
@@ -1244,7 +1284,12 @@ static void target_read_raw_of(const GfxTarget *t, int x, int y, float c[4]) {
 	uint32_t a = t->data + target_bpp_of(t) * target_index(t, x, y);
 	switch (target_base_of(t)) {
 	case 0x30000000u: { uint16_t p = RD16(a); c[0] = (p >> 11) / 31.f; c[1] = ((p >> 5) & 63) / 63.f; c[2] = (p & 31) / 31.f; c[3] = 1; return; }
-	case 0x01000000u: for (int k = 0; k < 4; k++) c[k] = half_to_float_soft(RD16(a + 2 * k)); return;
+	case 0x01000000u: {   /* F16x4: the channel order of the swizzle, as the 8-bit formats (u4_order: channel k at half o[k]) */
+		const uint8_t *o = u4_order[(t->format >> 20) & 3]; float p[4];
+		for (int k = 0; k < 4; k++) p[k] = half_to_float_soft(RD16(a + 2 * k));
+		for (int k = 0; k < 4; k++) c[k] = p[o[k]];
+		return;
+	}
 	case 0x00800000u: c[0] = half_to_float_soft(RD16(a)); c[1] = half_to_float_soft(RD16(a + 2)); c[2] = 0; c[3] = 1; return;
 	case 0x11000000u: { uint32_t r = RD32(a), g = RD32(a + 4); memcpy(&c[0], &r, 4); memcpy(&c[1], &g, 4); c[2] = 0; c[3] = 1; return; }
 	case 0x10800000u: { uint32_t r = RD32(a); memcpy(&c[0], &r, 4); c[1] = c[2] = 0; c[3] = 1; return; }
@@ -1261,6 +1306,13 @@ static void target_read_raw_of(const GfxTarget *t, int x, int y, float c[4]) {
 		c[0] = v0 < -1.f ? -1.f : v0; c[1] = v1 < -1.f ? -1.f : v1; c[2] = 0; c[3] = 1; return;
 	}
 	case 0x40800000u: c[0] = RD16(a) / 65535.f; c[1] = c[2] = 0; c[3] = 1; return;                    /* U16 */
+	case 0x10000000u: {   /* U8U8U8: three bytes a pixel, BGR (R lowest, as ABGR's) or RGB (B lowest), as a U8U8U8 texture reads
+	                       * them. It used to take the 4-byte default: LittleBigPlanet's 960x544 U8U8U8 target came down a
+	                       * third past its end, over the small textures the game keeps there (its speech bubbles lost their
+	                       * button icons and backgrounds) */
+		const int rgb = ((t->format >> 20) & 3) == 1; const uint8_t b0 = RD8(a), b1 = RD8(a + 1), b2 = RD8(a + 2);
+		c[0] = (rgb ? b2 : b0) / 255.f; c[1] = b1 / 255.f; c[2] = (rgb ? b0 : b2) / 255.f; c[3] = 1; return;
+	}
 	case 0x20800000u: { float v = (int16_t)RD16(a) / 32767.f; c[0] = v < -1.f ? -1.f : v; c[1] = c[2] = 0; c[3] = 1; return; }   /* S16 */
 	case 0x50000000u: {   /* U4U4U4U4: four nibbles in the 8-bit case's channel orders (ABGR: R lowest). Killzone:
 	                       * Mercenary renders a few small masks into one; the 4-byte default below read and
@@ -1296,7 +1348,12 @@ static void target_write_raw_of(const GfxTarget *t, int x, int y, const float c[
 	uint32_t a = t->data + target_bpp_of(t) * target_index(t, x, y);
 	switch (target_base_of(t)) {
 	case 0x30000000u: { uint32_t r = to8(c[0]) >> 3, g = to8(c[1]) >> 2, b = to8(c[2]) >> 3; WR16(a, (uint16_t)(r << 11 | g << 5 | b)); return; }
-	case 0x01000000u: for (int k = 0; k < 4; k++) WR16(a + 2 * k, float_to_half_soft(c[k])); return;
+	case 0x01000000u: {   /* F16x4 in the swizzle's channel order (u4_order), as the 8-bit formats: ABGR alone was kept before */
+		const uint8_t *o = u4_order[(t->format >> 20) & 3]; float p[4];
+		for (int k = 0; k < 4; k++) p[o[k]] = c[k];
+		for (int k = 0; k < 4; k++) WR16(a + 2 * k, float_to_half_soft(p[k]));
+		return;
+	}
 	case 0x00800000u: WR16(a, float_to_half_soft(c[0])); WR16(a + 2, float_to_half_soft(c[1])); return;
 	case 0x11000000u: { uint32_t r, g; memcpy(&r, &c[0], 4); memcpy(&g, &c[1], 4); WR32(a, r); WR32(a + 4, g); return; }
 	case 0x10800000u: { uint32_t r; memcpy(&r, &c[0], 4); WR32(a, r); return; }
@@ -1310,6 +1367,10 @@ static void target_write_raw_of(const GfxTarget *t, int x, int y, const float c[
 	case 0xB0800000u: WR8(a, (uint8_t)to8(c[0])); WR8(a + 1, (uint8_t)to8(c[1])); return;    /* U8U8 */
 	case 0xC0800000u: WR8(a, (uint8_t)to8s(c[0])); WR8(a + 1, (uint8_t)to8s(c[1])); return;  /* S8S8 */
 	case 0x40800000u: WR16(a, (uint16_t)to16(c[0])); return;                           /* U16 */
+	case 0x10000000u: {                                                                 /* U8U8U8 (target_read_raw_of's layout) */
+		const int rgb = ((t->format >> 20) & 3) == 1; const uint8_t r = (uint8_t)to8(c[0]), g = (uint8_t)to8(c[1]), b = (uint8_t)to8(c[2]);
+		WR8(a, rgb ? b : r); WR8(a + 1, g); WR8(a + 2, rgb ? r : b); return;
+	}
 	case 0x20800000u: WR16(a, (uint16_t)to16s(c[0])); return;                          /* S16 */
 	case 0x50000000u: {   /* U4U4U4U4 (target_read_of's layout), quantised from the 8-bit value so the GPU path's
 	                       * RGBA8 round trip (gfx_encode_target_rgba8) stores exactly the nibbles this path does */
@@ -1601,6 +1662,15 @@ static void fetch_interp(const GfxDraw *d, const UsseProgram *vprog, const UsseV
 	int n = vl->total_o > PC_U ? PC_U : vl->total_o;
 	for (int k = 0; k < n; k++) o->vary[k] = inst.o[k].f;
 }
+int gfx_vertex_position(const UsseProgram *vp, UsseDraw *vd, const GfxTexture *vtex, const uint32_t *pa, int npa, float pos[4]) {
+	if (!vp || !usse_supported(vp)) return 0;
+	static UsseInst inst;   /* (static: big; the render thread's only) */
+	memset(&inst, 0, sizeof inst);
+	for (int w = 0; w < npa && w < 160; w++) inst.pa[w].u = pa[w];
+	usse_run_primary(vp, &inst, vd, (void *)vtex, usse_texfn);
+	for (int c = 0; c < 4; c++) pos[c] = inst.o[c].f;
+	return 1;
+}
 /* a draw's extent on screen: its own vertex program run here (gfx_gpu.c's native-shape HUD, which needs to know where an
  * element lands to decide what it stays anchored to) for up to `samples` of its indices, spread evenly from the first to
  * the last -- enough to place an element, a text string's first and last glyphs included. out: min x, max x, min y,
@@ -1818,7 +1888,15 @@ static void shade_interp(const Tri *t, const DrawRec *r, int x, int y, float b0,
 	/* FRAGCOLOR_USED: the program reads the pixel's current colour (programmable blending -- Unit 13's
 	 * occlusion pass multiplies the lit HDR buffer by its half-res AO; without the preload it
 	 * multiplied by zero and the whole frame went black under the later passes) */
-	if (fl->frag_color_used) { float cur[4]; target_read(x, y, cur); usse_preload_color(&finst, fl, cur); }
+	if (fl->frag_color_used) {
+		float cur[4]; target_read(x, y, cur);
+		if (fl->color_type == 5 /* TY_F16 */ && fl->color_comps > 2 && (target.format & 0xf1800000u) == 0x11000000u) {
+			/* an F32F32 surface holding two halves a word (stored as words, below): its words back as they are, not as
+			 * floats made halves (Assassin's Creed III: Liberation's puddles blend into its scene buffer in the shader) */
+			UWord *bank = fl->native_color ? finst.o : finst.pa;
+			for (int k = 0; k < (fl->color_comps + 1) / 2; k++) memcpy(&bank[(fl->color_pa_start + k) % 160].u, &cur[k], 4);
+		} else usse_preload_color(&finst, fl, cur);
+	}
 	uint64_t t0 = usse_profile_on() ? now_ns() : 0;
 	/* RECOMP_TRACE_DRAW=k with RECOMP_DEBUG_PIXEL=x,y: that pixel's fragment program instruction by
 	 * instruction (the vertex trace above covers vertex 0 only; a text glyph's alpha went negative
@@ -1876,6 +1954,15 @@ static void shade_interp(const Tri *t, const DrawRec *r, int x, int y, float b0,
 	if (!probed && (fl->color_type == 8 /* TY_U32 */ || fl->color_type == 9 /* TY_S32 */)) {   /* a probe shows as floats even on a raw-word target */
 		const UWord *bank = fl->native_color ? finst.o : finst.pa;
 		int n = fl->color_comps > 0 && fl->color_comps <= 4 ? fl->color_comps : 1;
+		for (int k = 0; k < n; k++) raw[k] = bank[(fl->color_pa_start + k) % 160].u;
+		*nraw = n;
+	} else if (!probed && fl->color_type == 5 /* TY_F16 */ && fl->color_comps > 2 && (target.format & 0xf1800000u) == 0x11000000u) {
+		/* more half-float components than an F32F32 surface has channels: the pixel back end stores the output words as
+		 * they are, two halves a word (Vita3K-Plus's fragment output packing, "used in assassin creed 3"), and the passes
+		 * after read the surface back as four halves. Converted to two floats, Assassin's Creed III: Liberation's scene
+		 * buffer came out green and magenta with noise everywhere (2026-11-22). */
+		const UWord *bank = fl->native_color ? finst.o : finst.pa;
+		int n = (fl->color_comps + 1) / 2;
 		for (int k = 0; k < n; k++) raw[k] = bank[(fl->color_pa_start + k) % 160].u;
 		*nraw = n;
 	}
@@ -2291,6 +2378,26 @@ static void render_points_interp(const GfxDraw *d, const UsseProgram *vp, DrawRe
 		record_tri(&q[0], &q[1], &q[2]); record_tri(&q[1], &q[3], &q[2]);
 	}
 }
+/* SCE_GXM_PRIMITIVE_LINES: each segment a quad (gfx.h's gfx_line_offset, the rule gfx_gpu.c draws by too): its two
+ * endpoints' vertices moved apart across the line by half the width each way -- target pixels over the viewport's
+ * scale, times w, as render_points_interp moves a sprite's corners -- recorded as two triangles. Both backends dropped
+ * lines until 2026-11: Persona 4 Golden draws four one-pixel ones every frame */
+static void render_lines_interp(const GfxDraw *d, const UsseProgram *vp, DrawRec *r) {
+	const UsseVertexLayout *vl = r->vlayout;
+	r->d.cull = 0;   /* a line has no winding */
+	float kx, ky; gfx_line_pixels(d, scene_target.width, scene_target.height, &kx, &ky);
+	for (uint32_t i = 0; i + 1 < d->count; i += 2) {
+		Vert a, b; fetch_interp(d, vp, vl, &r->vdraw, index_at(d, i), &a); fetch_interp(d, vp, vl, &r->vdraw, index_at(d, i + 1), &b);
+		float wa = a.w ? a.w : 1, wb = b.w ? b.w : 1, ox, oy;
+		gfx_line_offset(d, (b.x / wb - a.x / wa) * kx, (b.y / wb - a.y / wa) * ky, &ox, &oy);
+		Vert q[4] = { a, a, b, b };   /* a's two sides, then b's */
+		for (int c = 0; c < 4; c++) {
+			float s = (c & 1) ? 1.0f : -1.0f, w = c < 2 ? wa : wb;
+			q[c].x += s * ox / kx * w; q[c].y += s * oy / ky * w;
+		}
+		record_tri(&q[0], &q[1], &q[2]); record_tri(&q[1], &q[3], &q[2]);
+	}
+}
 /* RECOMP_SHADERS=interp: run the draw's own vertex/fragment GXP programs. Returns 0 (caller
  * should fall back to the stand-in path) if either program uses an instruction usse.c doesn't
  * support yet. */
@@ -2315,6 +2422,7 @@ static int render_interp(const GfxDraw *d) {
 	memset(&scratch, 0, sizeof scratch); usse_run_secondary(fp, &scratch, &r->fdraw);
 	if (tr) { usse_set_trace(0); trace_vprog = vp; }
 	if (gfx_prim_kind(d->prim) == GFX_PRIM_POINTS) { render_points_interp(d, vp, r); return 1; }
+	if (gfx_prim_kind(d->prim) == GFX_PRIM_LINES) { render_lines_interp(d, vp, r); return 1; }
 	/* triangles, strips (alternate ones rewound) and fans: gfx.h's gfx_prim_tri, as gfx_gpu.c expands them */
 	uint32_t ntri = gfx_prim_tris(d->prim, d->count), pos[3];
 	Vert a, b, cc;
@@ -2415,12 +2523,15 @@ static void shot(uint32_t base, uint32_t w, uint32_t h, uint32_t pitch) {
 	fclose(f);
 }
 static int shot_window(void) { return (long)frame >= shot_from && (shot_to < 0 || (long)frame <= shot_to); }
-int gfx_soft_shot_due(void) { init(); return shot_every && frame % shot_every == 0 && shot_window(); }   /* will this present write a RECOMP_SHOT? (gfx_gpu.c syncs guest memory only then) */
+/* the frames written: every RECOMP_SHOT-th in the window, and the RECOMP_SHOT_LAST frame the test reads whether the series lands
+ * on it or not (SHOT_EVERY=60 with TEST_FRAMES=5800 exited at 5800 without its shot, and the test failed: "no frame 5800") */
+static int shot_due(void) { return (shot_every && frame % shot_every == 0 && shot_window()) || (shot_last >= 0 && (long)frame >= shot_last); }
+int gfx_soft_shot_due(void) { init(); return shot_due(); }   /* will this present write a RECOMP_SHOT? (gfx_gpu.c syncs guest memory only then) */
 int gfx_soft_skip_window;   /* set by gfx_gpu.c when it has shown the frame itself */
 void gfx_soft_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pitch, uint32_t format) {
 	init();
 	if ((long)frame == dump_frame) fprintf(stderr, " present frame %llu: %u draws\n", (unsigned long long)frame, ndraw);
-	if (shot_every && frame % shot_every == 0 && shot_window()) shot(base, width, height, pitch);
+	if (shot_due()) shot(base, width, height, pitch);
 	if (shot_last >= 0 && (long)frame >= shot_last) { fprintf(stderr, "frame %llu shot: the last one asked for (RECOMP_SHOT_LAST), exiting\n", (unsigned long long)frame); fflush(stderr); gfx_gpu_builds_stop(); exit(0); }   /* a scripted test used to run to its timeout: minutes for a frame that takes seconds */
 	usse_profile_report();
 	extern void window_present(uint32_t base, uint32_t w, uint32_t h, uint32_t pitch);

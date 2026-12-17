@@ -19,6 +19,7 @@
 #include <string.h>
 #include <time.h>
 #include "hle.h"
+#include "ngs_rules.h"
 #ifndef _WIN32
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -26,14 +27,25 @@
 #include "third_party/libatrac9/libatrac9.h"   /* MIT, vendored unmodified */
 
 
-enum { DEF_MASTER = 1, DEF_SIMPLE, DEF_REVERB, DEF_OTHER, DEF_SCREAM, DEF_SCREAM_AT9, DEF_COMPRESSOR, DEF_SIDECHAIN };
+enum { DEF_MASTER = 1, DEF_SIMPLE, DEF_REVERB, DEF_OTHER, DEF_SCREAM, DEF_SCREAM_AT9, DEF_COMPRESSOR, DEF_SIDECHAIN, DEF_TEMPLATE1, DEF_ATRAC9, DEF_SIMPLE_AT9,
+       DEF_MIXER, DEF_EQ, DEF_DISTORTION };
+/* DEF_TEMPLATE1 (sceNgsVoiceDefGetTemplate1) and DEF_ATRAC9 (sceNgsVoiceDefGetAtrac9Voice): the long voices, a PCM player or an ATRAC9
+ * decoder and then generator, mixer, equalizer, envelope, distortion and four more equalizers (Vita3K's BUSS_NORMAL_PLAYER, BUSS_ATRAC9).
+ * The stages are found by their parameter blocks' ids (stage_module), not their places, so they run as the shorter voices' do. Asked for
+ * by CRI's ADX2 on its NGS path (Persona 4 Golden): the definitions came back 0, its racks were made of silent voices */
 /* a bus that passes what reaches it through (no dynamics yet): the compressor, and the side-chain
  * compressor -- the same with a second input (1) carrying the key signal that drives its gain
  * reduction, which is never part of its output */
-#define PASS_BUS(d) ((d) == DEF_COMPRESSOR || (d) == DEF_SIDECHAIN)
+#define PASS_BUS(d) ((d) == DEF_COMPRESSOR || (d) == DEF_SIDECHAIN || (d) == DEF_MIXER || (d) == DEF_EQ || (d) == DEF_DISTORTION)
+/* (DEF_MIXER, DEF_EQ, DEF_DISTORTION: sceNgsVoiceDefGetMixerBuss / EqBuss / DistortionBuss, buses that gather what is routed to
+ * them, passed through as the compressor is -- no equalisation or distortion yet. They came back 0: a rack of silent voices,
+ * and everything Need for Speed Most Wanted's races routed through them dropped) */
 /* voices whose module 0 is a PCM player (the simple voice FMOD uses; Sony's Scream library's) */
-#define PCM_PLAYER(d) ((d) == DEF_SIMPLE || (d) == DEF_SCREAM)
-#define PLAYER_VOICE(d) (PCM_PLAYER(d) || (d) == DEF_SCREAM_AT9)   /* a voice that plays data and can finish */
+#define PCM_PLAYER(d) ((d) == DEF_SIMPLE || (d) == DEF_SCREAM || (d) == DEF_TEMPLATE1)
+/* (DEF_SIMPLE_AT9, sceNgsVoiceDefGetSimpleAtrac9Voice: the simple voice with the ATRAC9 decoder for its player -- Need for
+ * Speed Most Wanted's; it came back 0 and those racks were silent) */
+#define AT9_VOICE(d) ((d) == DEF_SCREAM_AT9 || (d) == DEF_ATRAC9 || (d) == DEF_SIMPLE_AT9)   /* a voice whose module 0 is the ATRAC9 decoder */
+#define PLAYER_VOICE(d) (PCM_PLAYER(d) || AT9_VOICE(d))   /* a voice that plays data and can finish */
 /* ATRAC9 player parameters: descriptor, four buffers of 16 bytes {data, bytes, s16 loops, s16 next,
  * s16 discard at start, s16 at end}, +72 float frequency, +76 float scalar, +88 s8 channels,
  * +92 the codec's configuration word */
@@ -42,18 +54,19 @@ enum { DEF_MASTER = 1, DEF_SIMPLE, DEF_REVERB, DEF_OTHER, DEF_SCREAM, DEF_SCREAM
 #define A_SCALAR 76
 #define A_CHANNELS 88
 #define A_CONFIG 92
-#define MAX_MODULES 8
+#define MAX_MODULES 10   /* (the long voices: DEF_TEMPLATE1, DEF_ATRAC9) */
 /* player parameter layout (see render_player) */
 #define P_BUF(i) (8 + 12 * (i))
 #define P_FREQ 56
 #define P_SCALAR 60
 #define P_CHANNELS 76
 #define P_TYPE 79
-#define P_START 80
+#define P_START NGS_PLAYER_START_BUFFER   /* +81, not +80 (ngs_rules.h) */
 #define PARAMS_SIZE 512
 typedef struct Voice {
 	uint32_t handle, def;
 	int playing, paused;
+	int started;                           /* the game has played a voice the runtime runs from its creation (master, reverb, bus): ngs_voice_play */
 	uint32_t params[MAX_MODULES];          /* guest memory: each module's parameter block */
 	int bypass[MAX_MODULES];
 	/* player state */
@@ -83,9 +96,9 @@ typedef struct Voice {
 	 * channel (the equalizer's four filters, then the filter module's) */
 	int env_pt, releasing, released_out; float env_ms, env_level, rel_from, rel_ms;
 	float bq[5][2][2];
-	uint64_t at9_waited, at9_decoded;   /* RECOMP_NGS_AT9_LOG: output samples spent waiting for data, source samples decoded */
+	uint64_t at9_decoded;   /* RECOMP_NGS_AT9_LOG: source samples decoded */
 } Voice;
-typedef struct { uint32_t src, dst, input; float vol[2][2]; int active; } Patch;
+typedef struct { uint32_t src, out, sub, dst, input; float vol[2][2]; int active; } Patch;
 #define ENV_ID 0x5ce3   /* the envelope module's parameter block id (voice_stages, below) */
 static int stages_off(void); static int stage_module(const Voice *v, uint32_t id);
 
@@ -287,13 +300,14 @@ static void dump_setup(void) {
 static void dump_log_line(Voice *v, const char *what, const char *extra) {
 	if (!dump_log) return;
 	VStat *st = &vstat[VIDX(v)]; uint32_t pp = v->params[0];
-	int at9 = v->def == DEF_SCREAM_AT9;
+	int at9 = AT9_VOICE(v->def);
 	float freq, scal; memcpy(&freq, G(pp + (at9 ? A_FREQ : P_FREQ)), 4); memcpy(&scal, G(pp + (at9 ? A_SCALAR : P_SCALAR)), 4);
 	fprintf(dump_log, "upd %llu v %d def %u %s buf %u pos %u freq %.1f scal %.4f ch %d type %d start %u lead %u limit %u startbytes %u map %u %u src_off %u out_off %u%s\n",
 	        (unsigned long long)updates, VIDX(v), v->def, what, v->buffer, v->byte_pos, freq, scal,
 	        (int8_t)RD8(pp + (at9 ? A_CHANNELS : P_CHANNELS)), at9 ? 9 : (int8_t)RD8(pp + P_TYPE), at9 ? 0 : RD8(pp + P_START),
 	        at9 ? 0 : RD32(pp + 64), at9 ? 0 : RD32(pp + 68), at9 ? 0 : RD32(pp + 72), at9 ? 0 : RD8(pp + 77), at9 ? 0 : RD8(pp + 78),
 	        st->src.ch ? st->src.bytes / (2 * st->src.ch) : 0, st->out.bytes / 4, extra ? extra : "");
+	{ struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); fprintf(dump_log, "    at t %.3f\n", ts.tv_sec + ts.tv_nsec / 1e9); }   /* (the host's clock: lines up with other logs) */
 	if (at9) for (int i = 0; i < 4; i++) fprintf(dump_log, "    at9 buf %d: data %#x bytes %u loops %d next %d skip %d/%d\n", i, RD32(pp + A_BUF(i)), RD32(pp + A_BUF(i) + 4), (int16_t)RD16(pp + A_BUF(i) + 8), (int16_t)RD16(pp + A_BUF(i) + 10), (int16_t)RD16(pp + A_BUF(i) + 12), (int16_t)RD16(pp + A_BUF(i) + 14));
 	else for (int i = 0; i < 4; i++) fprintf(dump_log, "    buf %d: data %#x bytes %u loops %d next %d\n", i, RD32(pp + P_BUF(i)), RD32(pp + P_BUF(i) + 4), (int16_t)RD16(pp + P_BUF(i) + 8), (int16_t)RD16(pp + P_BUF(i) + 10));
 	fflush(dump_log);
@@ -320,6 +334,12 @@ static void h_def_scream(Cpu *c) { RET(defn(DEF_SCREAM)); }
 static void h_def_scream_at9(Cpu *c) { RET(defn(DEF_SCREAM_AT9)); }
 static void h_def_compressor(Cpu *c) { RET(defn(DEF_COMPRESSOR)); }
 static void h_def_sidechain(Cpu *c) { RET(defn(DEF_SIDECHAIN)); }
+static void h_def_template1(Cpu *c) { RET(defn(DEF_TEMPLATE1)); }
+static void h_def_atrac9(Cpu *c) { RET(defn(DEF_ATRAC9)); }
+static void h_def_simple_at9(Cpu *c) { RET(defn(DEF_SIMPLE_AT9)); }
+static void h_def_mixer(Cpu *c) { RET(defn(DEF_MIXER)); }
+static void h_def_eq(Cpu *c) { RET(defn(DEF_EQ)); }
+static void h_def_distortion(Cpu *c) { RET(defn(DEF_DISTORTION)); }
 
 /* ---- system and racks */
 static void h_sys_mem(Cpu *c) { WR32(A1, 0x10000); RET(0); }   /* (params, *size) */
@@ -351,10 +371,23 @@ static void h_rack_init(Cpu *c) {
 static void h_rack_voice(Cpu *c) { uint32_t n = RD32(A0); WR32(A2, A1 < n ? RD32(A0 + 8 + 4 * A1) : 0); RET(A1 < n ? 0 : 0x804a0005u); }
 
 /* ---- patches: (SceNgsPatchSetupInfo*: source voice, output index, sub index, destination, input index, *patch) */
+/* sceNgsPatchCreateRouting(SceNgsPatchSetupInfo *{source voice, output, sub-output, destination voice, input}, *handle). A
+ * removed patch's slot is taken again, and a voice output's sub-output holds one patch: routing it again replaces the
+ * old one. The table only grew before: Need for Speed Most Wanted re-routes its voices every few updates (52,000 patches
+ * in two minutes), so past 1024 every new patch went into the last slot, the game's next remove took that one out, and
+ * every voice was left routed nowhere -- the whole game silent (2026-11-22) */
 static void h_patch_create(Cpu *c) {
+	const uint32_t src = RD32(A0), out = RD32(A0 + 4), sub = RD32(A0 + 8);
 	pthread_mutex_lock(&lock);
-	Patch *p = &patches[npatches < 1024 ? npatches++ : 1023];
-	p->src = RD32(A0); p->dst = RD32(A0 + 12); p->input = RD32(A0 + 16);
+	int k = -1, freek = -1;
+	for (int i = 0; i < npatches && k < 0; i++) {
+		if (patches[i].active && patches[i].src == src && patches[i].out == out && patches[i].sub == sub) k = i;
+		else if (!patches[i].active && freek < 0) freek = i;
+	}
+	if (k < 0) k = freek >= 0 ? freek : npatches < (int)(sizeof patches / sizeof *patches) ? npatches++ : -1;
+	if (k < 0) { pthread_mutex_unlock(&lock); RET(0x804a0005u); return; }
+	Patch *p = &patches[k];
+	p->src = src; p->out = out; p->sub = sub; p->dst = RD32(A0 + 12); p->input = RD32(A0 + 16);
 	p->vol[0][0] = p->vol[1][1] = 1; p->vol[0][1] = p->vol[1][0] = 0; p->active = 1;
 	pthread_mutex_unlock(&lock);
 	dump_setup();
@@ -362,11 +395,29 @@ static void h_patch_create(Cpu *c) {
 	WR32(A1, 0x60000000u + (uint32_t)(p - patches)); RET(0);
 }
 static Patch *patch_of(uint32_t h) { uint32_t i = h - 0x60000000u; return i < (uint32_t)npatches ? &patches[i] : 0; }
-static void h_patch_remove(Cpu *c) { Patch *p = patch_of(A0); if (p) p->active = 0; RET(0); }
+static void h_patch_remove(Cpu *c) {
+	Patch *p = patch_of(A0); if (p) p->active = 0;
+	if (p && dump_log) { fprintf(dump_log, "upd %llu patch %d removed\n", (unsigned long long)updates, (int)(p - patches)); fflush(dump_log); }
+	RET(0);
+}
+/* sceNgsVoiceGetOutputPatch(voice, output index, sub index, *patch): the routing made from that output, and an error when
+ * there is none -- which is how a game asks whether to route it: Need for Speed Most Wanted creates the patch only when
+ * this fails. Answering success with a null handle (and before that, as a stub, success with *patch untouched) made it
+ * believe every output was routed: its compressor never reached the master bus and the game had no sound at all
+ * (2026-11-22) */
+static void h_voice_output_patch(Cpu *c) {
+	uint32_t h = 0;
+	pthread_mutex_lock(&lock);
+	for (int i = npatches - 1; i >= 0; i--)
+		if (patches[i].active && patches[i].src == A0 && patches[i].out == A1 && patches[i].sub == A2) { h = 0x60000000u + (uint32_t)i; break; }
+	pthread_mutex_unlock(&lock);
+	if (A3) WR32(A3, h);
+	RET(h ? 0 : 0x804a0005u);
+}
 static void h_patch_volumes(Cpu *c) {   /* (patch, SceNgsVolumeMatrix*: float m[2][2]) */
 	Patch *p = patch_of(A0);
 	if (p && A1) for (int i = 0; i < 4; i++) { float f; memcpy(&f, G(A1 + 4 * i), 4); p->vol[i / 2][i % 2] = f; }
-	if (p && dump_log) { Voice *s = voice_of(p->src); fprintf(dump_log, "upd %llu patch %d vol: v %d -> v %d  %.3f %.3f / %.3f %.3f\n", (unsigned long long)updates, (int)(p - patches), s ? VIDX(s) : -1, voice_of(p->dst) ? VIDX(voice_of(p->dst)) : -1, p->vol[0][0], p->vol[0][1], p->vol[1][0], p->vol[1][1]); }
+	if (p && dump_log) { Voice *s = voice_of(p->src); fprintf(dump_log, "upd %llu patch %d vol: v %d -> v %d  %.4g %.4g / %.4g %.4g (lr 0x%08x)\n", (unsigned long long)updates, (int)(p - patches), s ? VIDX(s) : -1, voice_of(p->dst) ? VIDX(voice_of(p->dst)) : -1, p->vol[0][0], p->vol[0][1], p->vol[1][0], p->vol[1][1], c->r[14]); }
 	RET(0);
 }
 
@@ -421,15 +472,19 @@ static void vo_state_log(Voice *v, uint32_t lr, uint64_t us) {
 /* ---- voices */
 static void h_voice_play(Cpu *c) {
 	Voice *v = voice_of(A0);
+	if (v && ngs_voice_play(PLAYER_VOICE(v->def), &v->playing, &v->started)) {   /* already playing: left as it is */
+		static uint8_t said[512]; if (!said[VIDX(v)]) { said[VIDX(v)] = 1; fprintf(stderr, "    ngs: Play on voice %d, which plays already: left as it is (SCE_NGS_ERROR)\n", VIDX(v)); }
+		RET(NGS_ERROR); return;
+	}
 	if (v) { v->playing = 1; v->paused = 0; v->buffer = 0; v->byte_pos = 0; v->samples_gen = v->bytes_consumed = 0; v->loops_done = 0; v->upd_active = 0;
 		v->frac = 1; memset(v->rs_h, 0, sizeof v->rs_h); v->rs_i = 0;   /* (1: the first output fetches the first source sample) */
 		v->pcm_len = v->pcm_pos = 0; v->at9_cfg = 0; v->stage_on = 0;   /* (a fresh decoder: ATRAC9 frames carry state) */
 		v->ad_valid = 0; v->ad_idx = 0; memset(v->ad_hist, 0, sizeof v->ad_hist);
-		v->at9_waited = v->at9_decoded = 0; v->env_pt = 0; v->env_ms = 0; v->env_level = 0; v->releasing = v->released_out = 0; v->rel_ms = 0; memset(v->bq, 0, sizeof v->bq);
-		uint32_t pp = v->params[0]; if (pp && PCM_PLAYER(v->def)) { v->buffer = (uint8_t)RD8(pp + P_START); if (v->buffer > 3) v->buffer = 0; } }
+		v->at9_decoded = 0; v->env_pt = 0; v->env_ms = 0; v->env_level = 0; v->releasing = v->released_out = 0; v->rel_ms = 0; memset(v->bq, 0, sizeof v->bq);
+		uint32_t pp = v->params[0]; if (pp && PCM_PLAYER(v->def)) v->buffer = ngs_player_start((int8_t)RD8(pp + P_START)); }
 	dump_setup();
 	if (v && dump_dir && PLAYER_VOICE(v->def)) {
-		VStat *st = &vstat[VIDX(v)]; uint32_t pp = v->params[0]; int at9 = v->def == DEF_SCREAM_AT9;
+		VStat *st = &vstat[VIDX(v)]; uint32_t pp = v->params[0]; int at9 = AT9_VOICE(v->def);
 		st->plays++; st->last_type = at9 ? 9 : RD8(pp + P_TYPE); st->last_ch = RD8(pp + (at9 ? A_CHANNELS : P_CHANNELS));
 		memcpy(&st->last_freq, G(pp + (at9 ? A_FREQ : P_FREQ)), 4); memcpy(&st->last_scal, G(pp + (at9 ? A_SCALAR : P_SCALAR)), 4);
 		dump_log_line(v, "play", 0);
@@ -440,9 +495,9 @@ static void h_voice_play(Cpu *c) {
 		for (int i = 0; i < 24; i++) fprintf(stderr, " %08x", RD32(pp + 4 * i));
 		fprintf(stderr, "\n");
 	}
-	if (v && v->def == DEF_SCREAM_AT9) at9_polls[VIDX(v)] = 0;
+	if (v && AT9_VOICE(v->def)) at9_polls[VIDX(v)] = 0;
 	if (v && PCM_PLAYER(v->def) && vo_log_on()) vo_audible[VIDX(v)] = 0;
-	if (v && v->def == DEF_SCREAM_AT9 && vo_log_on()) {
+	if (v && AT9_VOICE(v->def) && vo_log_on()) {
 		vo_audible[VIDX(v)] = 0;
 		char chain[400]; vo_chain(chain, sizeof chain);
 		fprintf(stderr, "    vo: v%d play handle %#x us %llu upd %llu lr %#x from %s\n", VIDX(v), A0, (unsigned long long)vo_us(), (unsigned long long)updates, c->r[14], chain);
@@ -451,8 +506,8 @@ static void h_voice_play(Cpu *c) {
 }
 static void h_voice_kill(Cpu *c) {   /* stopped dead: no callback */
 	Voice *v = voice_of(A0);
-	if (v && v->def == DEF_SCREAM_AT9 && vo_log_on()) fprintf(stderr, "    vo: v%d kill us %llu upd %llu lr %#x\n", VIDX(v), (unsigned long long)vo_us(), (unsigned long long)updates, c->r[14]);
-	if (v) { v->playing = 0; v->finishing = 0; v->releasing = v->released_out = 0; }
+	if (v && AT9_VOICE(v->def) && vo_log_on()) fprintf(stderr, "    vo: v%d kill us %llu upd %llu lr %#x\n", VIDX(v), (unsigned long long)vo_us(), (unsigned long long)updates, c->r[14]);
+	if (v) { v->playing = 0; v->started = 0; v->finishing = 0; v->releasing = v->released_out = 0; }
 	RET(0);
 }
 /* key-off = release: a voice with an envelope module plays on through its release (voice_stages) and
@@ -462,10 +517,10 @@ static void h_voice_kill(Cpu *c) {   /* stopped dead: no callback */
 static void h_voice_keyoff(Cpu *c) {
 	pthread_mutex_lock(&lock);
 	Voice *v = voice_of(A0);
-	if (v && v->def == DEF_SCREAM_AT9 && vo_log_on()) fprintf(stderr, "    vo: v%d keyoff us %llu upd %llu lr %#x\n", VIDX(v), (unsigned long long)vo_us(), (unsigned long long)updates, c->r[14]);
+	if (v && AT9_VOICE(v->def) && vo_log_on()) fprintf(stderr, "    vo: v%d keyoff us %llu upd %llu lr %#x\n", VIDX(v), (unsigned long long)vo_us(), (unsigned long long)updates, c->r[14]);
 	if (v && v->playing && !v->paused && PLAYER_VOICE(v->def) && !stages_off() && stage_module(v, ENV_ID) >= 0) {
 		if (!v->releasing) { v->releasing = 1; v->rel_ms = 0; v->rel_from = v->env_level; }
-	} else if (v) { if (v->playing && PLAYER_VOICE(v->def)) v->finishing = 1; v->playing = 0; v->releasing = 0; }
+	} else if (v) { if (v->playing && PLAYER_VOICE(v->def)) v->finishing = 1; v->playing = 0; v->started = 0; v->releasing = 0; }
 	pthread_mutex_unlock(&lock);
 	RET(v ? 0 : 0x804a0005u);
 }
@@ -498,7 +553,7 @@ static void h_voice_info(Cpu *c) {
 	Voice *v = voice_of(A0);
 	memset(G(A1), 0, 24);
 	if (v) { WR32(A1, v->playing ? 1u | (v->paused ? 0x20u : 0) | (v->releasing ? 0x40u : 0) : 0); WR32(A1 + 4, 4);   /* SceNgsVoiceState bits: ACTIVE 1, PAUSED 0x20, KEY_OFF 0x40 (4, written for paused before, is FINALIZE) */ WR32(A1 + 8, 1); WR32(A1 + 12, 1); WR32(A1 + 16, 4); WR32(A1 + 20, v->playing ? v->upd_active : 0); }
-	if (v && v->def == DEF_SCREAM_AT9 && at9_log_on() && at9_polls[VIDX(v)] < 12) { at9_polls[VIDX(v)]++; fprintf(stderr, "    at9 v%d upd %llu GetInfo (lr %#x) -> state %u\n", VIDX(v), (unsigned long long)updates, c->r[14], RD32(A1)); }
+	if (v && AT9_VOICE(v->def) && at9_log_on() && at9_polls[VIDX(v)] < 12) { at9_polls[VIDX(v)]++; fprintf(stderr, "    at9 v%d upd %llu GetInfo (lr %#x) -> state %u\n", VIDX(v), (unsigned long long)updates, c->r[14], RD32(A1)); }
 	RET(0);
 }
 /* (voice, module, params interface id, SceNgsBufferInfo* out): the module's parameter block */
@@ -547,7 +602,7 @@ static void h_voice_set_block(Cpu *c) {
 			for (uint32_t k = 8; k < psize; k += 4) { float f; uint32_t w = RD32(at + 8 + k); memcpy(&f, &w, 4); fprintf(stderr, " %g/%#x", f, w); }
 			fprintf(stderr, "\n");
 		}
-		if (module == 0 && v->def == DEF_SCREAM_AT9 && at9_log_on()) {   /* the buffer table as the game changes it: when each chunk is queued and chained */
+		if (module == 0 && AT9_VOICE(v->def) && at9_log_on()) {   /* the buffer table as the game changes it: when each chunk is queued and chained */
 			uint32_t op = v->params[0], np = at + 8; int changed = 0;
 			for (int i = 0; i < 4 && 8 + 16 * (uint32_t)(i + 1) <= psize; i++) if (RD32(op + A_BUF(i)) != RD32(np + A_BUF(i)) || RD32(op + A_BUF(i) + 4) != RD32(np + A_BUF(i) + 4) || RD16(op + A_BUF(i) + 10) != RD16(np + A_BUF(i) + 10)) changed = 1;
 			if (changed) {
@@ -583,13 +638,13 @@ static int ndue;
  * 0x01015ce6 -> 0x5ce6), or the player's own id while no parameters are set */
 static uint32_t module_id(Voice *v, int m) {
 	uint32_t id = RD32(v->params[m]) & 0xffff;
-	return id ? id : m ? 0 : v->def == DEF_SCREAM_AT9 ? 0x5caa : 0x5ce6;
+	return id ? id : m ? 0 : AT9_VOICE(v->def) ? 0x5caa : 0x5ce6;
 }
 /* the player module's events: END_OF_DATA 0, SWAPPED_BUFFER 1 (reason 2 the previous buffer, the
  * pointer the new one's data), LOOPED_BUFFER (2 for PCM, 4 for ATRAC9; reason 2 the loop count),
  * ATRAC9's DECODE_ERROR 3 (reason 2 the byte position) */
 enum { EV_END = 0, EV_SWAPPED = 1, EV_DECODE_ERROR = 3 };
-#define EV_LOOPED(v) ((v)->def == DEF_SCREAM_AT9 ? 4u : 2u)
+#define EV_LOOPED(v) (AT9_VOICE((v)->def) ? 4u : 2u)
 static void player_event(Voice *v, uint32_t reason, uint32_t reason2, uint32_t ptr) {
 	if (dump_log) { char ex[64]; snprintf(ex, sizeof ex, " reason2 %u ptr %#x", reason2, ptr); dump_log_line(v, reason == EV_END ? "END" : reason == EV_SWAPPED ? "SWAP" : reason == EV_DECODE_ERROR ? "DECODE_ERROR" : "LOOP", ex); }
 	if (!v->mod_cb[0] || ndue >= 256) return;
@@ -603,7 +658,7 @@ static void voice_finished(Voice *v) {
 /* ---- the player (module 0 of a simple voice), layout as FMOD fills it (84 bytes, id 0x01015ce6):
  *   +0 descriptor {id, size}; +8 four buffers {data, bytes, s16 loops (-1 forever), s16 next (-1 none)};
  *   +56 float playback frequency; +60 float scalar; +64 lead-in; +68 sample limit; +72 start bytes;
- *   +76 s8 channels; +77 channel map[2]; +79 s8 type (0 PCM s16); +80 s8 start buffer */
+ *   +76 s8 channels; +77 channel map[2]; +79 s8 type (0 PCM s16); +80 reserved; +81 s8 start buffer */
 /* one HE-VAG frame (16 bytes, third_party/hevag/hevag_coefs.h) into 28 samples, carrying the
  * channel's history */
 #include "third_party/hevag/hevag_coefs.h"
@@ -662,6 +717,16 @@ static void rs_read(const Voice *v, double step, float *l, float *r) {
 	*l = sl; *r = sr;
 }
 
+/* a PCM or ADPCM player's current buffer holds no whole frame: on to its next, as from a finished buffer
+ * (ngs_rules.h: FMOD's hardware streams start on an empty buffer 0); 0 where the chain ends */
+static int pass_empty(Voice *v, uint32_t pp, uint32_t data, int hops) {
+	int next = ngs_player_pass_empty(data, (int16_t)RD16(pp + P_BUF(v->buffer) + 10), hops);
+	if (next < 0) return 0;
+	uint32_t prev = v->buffer;
+	v->byte_pos = 0; v->loops_done = 0; v->buffer = (uint32_t)next;
+	player_event(v, EV_SWAPPED, prev, RD32(pp + P_BUF(next)));
+	return 1;
+}
 /* the Scream/simple player's ADPCM type (SCE_NGS_PLAYER_TYPE_ADPCM, 1): HE-VAG frames of 16 bytes
  * per channel (stereo: a left frame then a right frame), 28 samples each, through the same buffer
  * chain and resampling as PCM. Unit 13's weapon and world effects are all ADPCM -- 563 of its 565
@@ -670,10 +735,11 @@ static void rs_read(const Voice *v, double step, float *l, float *r) {
 /* the next source sample of an ADPCM player into *l, *r: 1, or 0 when its data ends */
 static int fetch_adpcm(Voice *v, uint32_t pp, int ch, float rate, float *l, float *r) {
 	uint32_t frame_bytes = 16u * (uint32_t)ch;
-	for (;;) {
+	for (int hops = 0;;) {
 		if (v->buffer > 3) return 0;
 		uint32_t data = RD32(pp + P_BUF(v->buffer)), bytes = RD32(pp + P_BUF(v->buffer) + 4);
-		if (!data || bytes < frame_bytes) return 0;
+		if (bytes < frame_bytes) { if (!pass_empty(v, pp, data, hops++)) return 0; v->ad_idx = 0; v->ad_valid = 0; continue; }
+		if (!data) return 0;
 		if (v->byte_pos + frame_bytes > bytes) {   /* this buffer is done: repeat it, or move to the next (as the PCM path) */
 			int16_t loops = (int16_t)RD16(pp + P_BUF(v->buffer) + 8), next = (int16_t)RD16(pp + P_BUF(v->buffer) + 10);
 			v->byte_pos = 0; v->ad_idx = 0; v->ad_valid = 0;
@@ -711,10 +777,11 @@ static int fetch_adpcm(Voice *v, uint32_t pp, int ch, float rate, float *l, floa
 /* the next source sample of a PCM player: 1, or 0 when its data ends */
 static int fetch_pcm(Voice *v, uint32_t pp, int ch, float rate, float *l, float *r) {
 	uint32_t frame_bytes = 2u * (uint32_t)ch;
-	for (;;) {
+	for (int hops = 0;;) {
 		if (v->buffer > 3) return 0;
 		uint32_t data = RD32(pp + P_BUF(v->buffer)), bytes = RD32(pp + P_BUF(v->buffer) + 4);
-		if (!data || bytes < frame_bytes) return 0;
+		if (bytes < frame_bytes) { if (!pass_empty(v, pp, data, hops++)) return 0; continue; }
+		if (!data) return 0;
 		if (v->byte_pos + frame_bytes > bytes) {   /* this buffer is done: repeat it, or move to the next */
 			int16_t loops = (int16_t)RD16(pp + P_BUF(v->buffer) + 8), next = (int16_t)RD16(pp + P_BUF(v->buffer) + 10);
 			v->byte_pos = 0;
@@ -764,13 +831,13 @@ static void render_player(Voice *v, float *out /* stereo, granularity frames */)
 static int at9_log_on(void) { static int on = -1; if (on < 0) on = getenv("RECOMP_NGS_AT9_LOG") != 0; return on; }
 static void at9_log(Voice *v, uint32_t pp, uint32_t prev, const char *what) {
 	if (!at9_log_on()) return;
-	fprintf(stderr, "    at9 v%d upd %llu %s %u->%u: bytes %u discard %d/%d next-bytes %u | out %u decoded %llu waited %llu\n", VIDX(v), (unsigned long long)updates, what, prev, v->buffer,
+	fprintf(stderr, "    at9 v%d upd %llu %s %u->%u: bytes %u discard %d/%d next-bytes %u | out %u decoded %llu\n", VIDX(v), (unsigned long long)updates, what, prev, v->buffer,
 	        RD32(pp + A_BUF(prev) + 4), (int16_t)RD16(pp + A_BUF(prev) + 12), (int16_t)RD16(pp + A_BUF(prev) + 14), RD32(pp + A_BUF(v->buffer) + 4),
-	        v->samples_gen, (unsigned long long)v->at9_decoded, (unsigned long long)v->at9_waited);
+	        v->samples_gen, (unsigned long long)v->at9_decoded);
 }
-/* the next source sample of an ATRAC9 player: 1, 0 when its data ends (or fails), 2 while it waits for the game to
- * queue more */
+/* the next source sample of an ATRAC9 player: 1, or 0 when its data ends (or fails) */
 static int fetch_at9(Voice *v, uint32_t pp, float rate, float *l, float *r) {
+	int hops = 0;
 	while (v->pcm_pos >= v->pcm_len) {   /* the next frame */
 		int used = 0, e;
 		if (v->stage_on) {   /* inside a superframe joined from two buffers */
@@ -784,7 +851,17 @@ static int fetch_at9(Voice *v, uint32_t pp, float rate, float *l, float *r) {
 		}
 		if (v->buffer > 3) return 0;
 		uint32_t data = RD32(pp + A_BUF(v->buffer)), bytes = RD32(pp + A_BUF(v->buffer) + 4);
-		if (!data || !bytes) return 2;   /* waiting for the game to queue data */
+		if (!data || !bytes) {   /* nothing in this buffer: on to its next, or the end of the data (ngs_rules.h, the PCM player's
+			 * rule; Vita3K's ATRAC9 module ends there too). The player waited here for the game to queue more, and a voice
+			 * never ended: Borderlands 2's Wwise queues a whole line as buffer 0 with next 1 and leaves buffer 1 empty, then
+			 * waits for the voice to stop -- the intro's first line never finished and the player never got control */
+			int next = ngs_player_pass_empty(data, (int16_t)RD16(pp + A_BUF(v->buffer) + 10), hops++);
+			if (next < 0) { at9_log(v, pp, v->buffer, "end at an empty buffer"); return 0; }
+			uint32_t prev = v->buffer;
+			v->byte_pos = 0; v->loops_done = 0; v->at9_frame = 0; v->buffer = (uint32_t)next;
+			player_event(v, EV_SWAPPED, prev, RD32(pp + A_BUF(next)));
+			continue;
+		}
 		if (v->byte_pos >= bytes) {   /* this buffer is done: repeat it, or move to the next */
 			int16_t loops = (int16_t)RD16(pp + A_BUF(v->buffer) + 8), next = (int16_t)RD16(pp + A_BUF(v->buffer) + 10);
 			v->byte_pos = 0; v->at9_frame = 0;
@@ -810,7 +887,7 @@ static int fetch_at9(Voice *v, uint32_t pp, float rate, float *l, float *r) {
 				at9_log(v, pp, prev, "swap (joined)");
 			}
 			uint32_t ndata = RD32(pp + A_BUF(v->buffer));
-			if (!ndata) return 2;
+			if (!ndata) return 0;   /* the next buffer holds nothing: the data ends there (above) */
 			memcpy(v->stage + part, G(ndata), (size_t)v->at9_sf_bytes - part);
 			v->byte_pos = (uint32_t)v->at9_sf_bytes - part; v->bytes_consumed += (uint32_t)v->at9_sf_bytes;
 			v->stage_on = 1; v->stage_pos = 0;
@@ -859,9 +936,8 @@ static void render_at9(Voice *v, float *out) {
 	rs_init();
 	for (uint32_t f = 0; f < granularity; f++) {
 		while (v->frac >= 1.0) {   /* past the newest source sample: the next one */
-			float l, r; int st = fetch_at9(v, pp, freq * scal, &l, &r);
-			if (st == 0) { v->playing = 0; return; }
-			if (st == 2) { v->at9_waited += granularity - f; return; }
+			float l, r;
+			if (!fetch_at9(v, pp, freq * scal, &l, &r)) { v->playing = 0; return; }
 			rs_push(v, l, r); v->frac -= 1.0;
 		}
 		float l, r; rs_read(v, step, &l, &r);
@@ -1051,13 +1127,13 @@ static void h_system_update(Cpu *c) {
 	for (int i = 0; i < nvoices; i++) {
 		Voice *v = &voices[i];
 		if (!v->playing || v->paused) continue;
-		if (!PCM_PLAYER(v->def) && v->def != DEF_SCREAM_AT9) continue;
+		if (!PCM_PLAYER(v->def) && !AT9_VOICE(v->def)) continue;
 		memset(tmp, 0, sizeof(float) * 2 * gn);
 		int had = ndue;
-		if (v->def == DEF_SCREAM_AT9) render_at9(v, tmp); else render_player(v, tmp);
-		if ((v->def == DEF_SCREAM_AT9 || PCM_PLAYER(v->def)) && vo_log_on() && !vo_audible[i] && v->samples_gen) {
+		if (AT9_VOICE(v->def)) render_at9(v, tmp); else render_player(v, tmp);
+		if ((AT9_VOICE(v->def) || PCM_PLAYER(v->def)) && vo_log_on() && !vo_audible[i] && v->samples_gen) {
 			vo_audible[i] = 1;
-			const int at9 = v->def == DEF_SCREAM_AT9;
+			const int at9 = AT9_VOICE(v->def);
 			const uint32_t pp = v->params[0], b0 = RD32(pp + (at9 ? A_BUF(0) : P_BUF(0))), n0 = RD32(pp + (at9 ? A_BUF(0) : P_BUF(0)) + 4); uint32_t h = 2166136261u;   /* (FNV-1a of its first 256 bytes: the same sound started twice hashes the same) */
 			for (uint32_t k = 0; b0 && k < 256 && k < n0; k++) h = (h ^ RD8(b0 + k)) * 16777619u;
 			extern uint64_t display_frames(void);
@@ -1078,13 +1154,13 @@ static void h_system_update(Cpu *c) {
 			if (uf[i]) { uint32_t u = (uint32_t)updates; fwrite(&u, 4, 1, uf[i]); fflush(uf[i]); }
 		}
 		route(v, tmp, gn);
-		if (!v->playing && v->def == DEF_SCREAM_AT9) at9_log(v, v->params[0], v->buffer, "stopped");
+		if (!v->playing && AT9_VOICE(v->def)) at9_log(v, v->params[0], v->buffer, "stopped");
 		if (!v->playing) {   /* it ran out of data (or failed) during this granule: END_OF_DATA unless the decoder already said why */
-			int failed = 0; for (int k = had; k < ndue; k++) failed |= due[k].voice == v->handle && due[k].reason == EV_DECODE_ERROR && v->def == DEF_SCREAM_AT9;
+			int failed = 0; for (int k = had; k < ndue; k++) failed |= due[k].voice == v->handle && due[k].reason == EV_DECODE_ERROR && AT9_VOICE(v->def);
 			if (!failed) player_event(v, EV_END, 0, 0);
-			if (vo_log_on() && v->def == DEF_SCREAM_AT9) fprintf(stderr, "    vo: v%d callbacks at its end: module %#x finished %#x (queued %d)\n", i, v->mod_cb[0], v->fin_cb, ndue);
-			if (v->def == DEF_SCREAM_AT9) at9_polls[i] = 0;   /* (RECOMP_NGS_AT9_LOG: the engine's next polls -- how it takes the end, e.g. a line it then plays again) */
-			if (vo_log_on() && (v->def == DEF_SCREAM_AT9 || PCM_PLAYER(v->def))) { extern uint64_t display_frames(void); fprintf(stderr, "    vo: v%d def %u ended (out of data%s) frame %llu us %llu samples_gen %u\n", i, v->def, failed ? ", a decode error" : "", (unsigned long long)display_frames(), (unsigned long long)vo_us(), v->samples_gen); }
+			if (vo_log_on() && AT9_VOICE(v->def)) fprintf(stderr, "    vo: v%d callbacks at its end: module %#x finished %#x (queued %d)\n", i, v->mod_cb[0], v->fin_cb, ndue);
+			if (AT9_VOICE(v->def)) at9_polls[i] = 0;   /* (RECOMP_NGS_AT9_LOG: the engine's next polls -- how it takes the end, e.g. a line it then plays again) */
+			if (vo_log_on() && (AT9_VOICE(v->def) || PCM_PLAYER(v->def))) { extern uint64_t display_frames(void); fprintf(stderr, "    vo: v%d def %u ended (out of data%s) frame %llu us %llu samples_gen %u\n", i, v->def, failed ? ", a decode error" : "", (unsigned long long)display_frames(), (unsigned long long)vo_us(), v->samples_gen); }
 			v->finishing = 1;
 		}
 	}
@@ -1132,7 +1208,7 @@ static void h_system_update(Cpu *c) {
 		static uint64_t nu; if (nu++ % 300 == 0) {
 			for (int i = 0; i < nvoices; i++) {
 				Voice *v = &voices[i];
-				if (!v->playing || (!v->acc && !PCM_PLAYER(v->def) && v->def != DEF_SCREAM_AT9)) continue;
+				if (!v->playing || (!v->acc && !PCM_PLAYER(v->def) && !AT9_VOICE(v->def))) continue;
 				uint32_t pp = v->params[0], data = RD32(pp + P_BUF(0)), bytes = RD32(pp + P_BUF(0) + 4), nz = 0;
 				for (uint32_t k = 0; data && k < bytes && k < 8192; k += 2) nz += RD16(data + k) != 0;
 				double e = 0; if (v->acc) for (uint32_t k = 0; k < 2 * gn; k++) e += v->acc[k] * v->acc[k];
@@ -1172,7 +1248,7 @@ static void h_system_update(Cpu *c) {
 			 * after a healthy line's end the engine polls the voice in that same update; before a doubled one it never polls and
 			 * plays the line again 0.7 s later. Was the callback delivered, and when?) */
 			Voice *dv = vo_log_on() && d->reason == EV_END ? voice_of(d->voice) : 0;
-			if (dv && dv->def == DEF_SCREAM_AT9) fprintf(stderr, "    vo: v%d callback %s %#x delivered upd %llu\n", (int)VIDX(dv), d->fn == dv->fin_cb ? "finished" : "END", d->fn, (unsigned long long)updates);
+			if (dv && AT9_VOICE(dv->def)) fprintf(stderr, "    vo: v%d callback %s %#x delivered upd %llu\n", (int)VIDX(dv), d->fn == dv->fin_cb ? "finished" : "END", d->fn, (unsigned long long)updates);
 			guest_call(c, d->fn, info, 0);
 		}
 	}
@@ -1193,16 +1269,21 @@ static void h_voice_state(Cpu *c) {
 		 * left the dialogue running ahead of the lips by however long the window was */
 		WR32(A2, v->byte_pos); WR32(A2 + 4, v->buffer); WR32(A2 + 8, v->samples_gen);
 		WR32(A2 + 12, v->bytes_consumed); WR32(A2 + 16, v->samples_gen); WR32(A2 + 20, v->bytes_consumed);
-		if (v->def == DEF_SCREAM_AT9 && vo_log_on()) vo_state_log(v, c->r[14], vo_us());
-		if (v->def == DEF_SCREAM_AT9 && at9_log_on() && at9_polls[VIDX(v)] < 12) { at9_polls[VIDX(v)]++; fprintf(stderr, "    at9 v%d upd %llu GetStateData (lr %#x) -> bytepos %u buf %u samples %u consumed %u (playing %d)\n", VIDX(v), (unsigned long long)updates, c->r[14], v->byte_pos, v->buffer, v->samples_gen, v->bytes_consumed, v->playing); }
+		if (AT9_VOICE(v->def) && vo_log_on()) vo_state_log(v, c->r[14], vo_us());
+		if (AT9_VOICE(v->def) && at9_log_on() && at9_polls[VIDX(v)] < 12) { at9_polls[VIDX(v)]++; fprintf(stderr, "    at9 v%d upd %llu GetStateData (lr %#x) -> bytepos %u buf %u samples %u consumed %u (playing %d)\n", VIDX(v), (unsigned long long)updates, c->r[14], v->byte_pos, v->buffer, v->samples_gen, v->bytes_consumed, v->playing); }
 	} else memset(G(A2), 0, A3);
 	RET(0);
 }
 static void h_ok(Cpu *c) { RET(0); }
-static void h_patch_info(Cpu *c) {   /* (patch, SceNgsPatchRouteInfo*: output channels, input channels, float matrix[2][2]) */
+/* sceNgsPatchGetInfo(patch, SceNgsPatchRouteInfo*: output channels, input channels, float matrix[2][2], SceNgsPatchSystemInfo*:
+ * source voice, output, sub-output, destination voice, input). The system info wasn't written: Need for Speed Most Wanted
+ * checks its destination against the voice it means to reach and, on the garbage it read, removed and re-made every patch
+ * every few updates */
+static void h_patch_info(Cpu *c) {
 	Patch *p = patch_of(A0);
-	if (!p) { RET(0x804a0005u); return; }
+	if (!p || !p->active) { RET(0x804a0005u); return; }
 	if (A1) { WR32(A1, 2); WR32(A1 + 4, 2); memcpy(G(A1 + 8), p->vol, 16); }
+	if (A2) { WR32(A2, p->src); WR32(A2 + 4, p->out); WR32(A2 + 8, p->sub); WR32(A2 + 12, p->dst); WR32(A2 + 16, p->input); }
 	RET(0);
 }
 /* (start sample, samples, config, SceNgsAT9SkipBufferInfo*: start byte, bytes, samples to skip at
@@ -1223,7 +1304,9 @@ const HleEntry hle_ngs[] = {
 	{"sceNgsVoiceDefGetMasterBuss", h_def_master}, {"sceNgsVoiceDefGetSimpleVoice", h_def_simple},
 	{"sceNgsVoiceDefGetReverbBuss", h_def_reverb}, {"sceNgsVoiceDefGetScreamVoice", h_def_scream},
 	{"sceNgsVoiceDefGetScreamAtrac9Voice", h_def_scream_at9}, {"sceNgsVoiceDefGetCompressorBuss", h_def_compressor},
-	{"sceNgsVoiceDefGetCompressorSideChainBuss", h_def_sidechain},
+	{"sceNgsVoiceDefGetCompressorSideChainBuss", h_def_sidechain}, {"sceNgsVoiceDefGetTemplate1", h_def_template1}, {"sceNgsVoiceDefGetAtrac9Voice", h_def_atrac9},
+	{"sceNgsVoiceDefGetSimpleAtrac9Voice", h_def_simple_at9}, {"sceNgsVoiceDefGetMixerBuss", h_def_mixer},
+	{"sceNgsVoiceDefGetEqBuss", h_def_eq}, {"sceNgsVoiceDefGetDistortionBuss", h_def_distortion}, {"sceNgsVoiceGetOutputPatch", h_voice_output_patch},
 	{"sceNgsVoiceSetFinishedCallback", h_voice_finished_cb}, {"sceNgsVoiceSetModuleCallback", h_voice_module_cb},
 	{"sceNgsVoiceGetParamsOutOfRange", h_params_out_of_range}, {"sceNgsVoiceInit", h_ok}, {"sceNgsPatchGetInfo", h_patch_info},
 	{"sceNgsAT9GetSectionDetails", h_at9_section},

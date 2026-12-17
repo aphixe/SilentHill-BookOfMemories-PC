@@ -104,6 +104,8 @@ int usse_buffer_words(const UsseProgram *p, int c);   /* the words of uniform bu
 int usse_program_pa_words(const UsseProgram *p);    /* vertex: PA words per vertex record (a multiple of 4, at most 160) */
 uint32_t usse_float_to_lane(float v, int type);      /* a float as the lane bits of a register type (UsseAttrSlot.type) */
 int usse_is_fragment(const UsseProgram *p);
+int usse_has_secondary(const UsseProgram *p);   /* a secondary program to run per draw (usse_run_secondary does nothing without) */
+void usse_frame_tick(void);   /* a frame presented: usse_get checks each program's bytes whole again (gfx_dispatch.c) */
 int usse_supported(const UsseProgram *p);                 /* false: hit an unimplemented instruction; caller should fall back */
 const UsseVertexLayout *usse_vertex_layout(const UsseProgram *p);     /* only valid if !is_fragment */
 const UsseFragLayout *usse_fragment_layout(const UsseProgram *p);     /* only valid if is_fragment */
@@ -172,6 +174,8 @@ void usse_pack_iter(UsseInst *inst, const UsseIter *it, const float comps[4]);
 /* fragment colour output: read color_comps components of color_type starting at color_pa_start
  * (PA, or O if native_color) into out[4] (RGBA, 0..1 range already). */
 void usse_read_color(const UsseInst *inst, const UsseFragLayout *fl, float out[4]);
+/* the program writes its colour as raw words (a TY_U32/TY_S32 output: a packed G-buffer), not as values the target's format converts */
+int usse_frag_raw_color(const UsseFragLayout *fl);
 
 /* disassemble one decoded program to a FILE* (usse_dis.c); returns the number of instructions
  * whose instruction word matched no known encoding at all (should be 0: everything in §3 decodes

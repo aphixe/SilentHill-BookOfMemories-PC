@@ -104,14 +104,20 @@ void waitstats_present(void) {   /* display.c, each present: the report every ws
 		const uint64_t c = cpu_ns(t), used = c > t->cpu_at ? c - t->cpu_at : 0; t->cpu_at = c;
 		rows[nr].busy = 100.0 * (used < span ? used : span) / span; rows[nr].i = i; nr++;
 	}
-	qsort(rows, (size_t)nr, sizeof rows[0], by_busy);
-	fprintf(stderr, "    waits: %.0f presents in %.2f s (%.1f fps); per thread, busiest first: CPU busy%% | waits/frame, blocked ms/frame | sleeps ms/frame | renderer lock: queued/frame ms/frame, held/frame ms/frame max ms | wake latency avg/max us\n",
-	        nf, win / 1e9, nf / (win / 1e9));
-	for (int k = 0; k < nr && k < 14; k++) {
-		WsThread *t = ws_threads[rows[k].i];
-		fprintf(stderr, "    waits:   %-24s %5.1f%% | %6.1f %6.2f | %6.2f | %5.1f %6.2f, %6.1f %6.2f %6.2f | %6.1f %7.1f\n", t->name, rows[k].busy,
-		        t->waits / nf, t->wait_ns / nf / 1e6, t->sleep_ns / nf / 1e6, t->locks / nf, t->lock_ns / nf / 1e6, t->holds / nf, t->hold_ns / nf / 1e6, t->hold_max / 1e6,
-		        t->lat_n ? t->lat_ns / (double)t->lat_n / 1e3 : 0.0, t->lat_max / 1e3);
+	/* The portable player requests slow windows only. Keep resetting counters
+	 * on fast windows so a later stall is measured independently. */
+	static int slow_only = -1;
+	if (slow_only < 0) slow_only = getenv("RECOMP_WAIT_SLOW_ONLY") != NULL;
+	if (!slow_only || win >= nf * 60000000.0) {
+		qsort(rows, (size_t)nr, sizeof rows[0], by_busy);
+		fprintf(stderr, "    waits: %.0f presents in %.2f s (%.1f fps); per thread, busiest first: CPU busy%% | waits/frame, blocked ms/frame | sleeps ms/frame | renderer lock: queued/frame ms/frame, held/frame ms/frame max ms | wake latency avg/max us\n",
+		        nf, win / 1e9, nf / (win / 1e9));
+		for (int k = 0; k < nr && k < 14; k++) {
+			WsThread *t = ws_threads[rows[k].i];
+			fprintf(stderr, "    waits:   %-24s %5.1f%% | %6.1f %6.2f | %6.2f | %5.1f %6.2f, %6.1f %6.2f %6.2f | %6.1f %7.1f\n", t->name, rows[k].busy,
+			        t->waits / nf, t->wait_ns / nf / 1e6, t->sleep_ns / nf / 1e6, t->locks / nf, t->lock_ns / nf / 1e6, t->holds / nf, t->hold_ns / nf / 1e6, t->hold_max / 1e6,
+			        t->lat_n ? t->lat_ns / (double)t->lat_n / 1e3 : 0.0, t->lat_max / 1e3);
+		}
 	}
 	for (int i = 0; i < ws_n; i++) { WsThread *t = ws_threads[i]; t->waits = t->wait_ns = t->lat_n = t->lat_ns = t->lat_max = t->sleeps = t->sleep_ns = t->locks = t->lock_ns = t->holds = t->hold_ns = t->hold_max = 0; }
 	pthread_mutex_unlock(&ws_m);

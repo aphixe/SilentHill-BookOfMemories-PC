@@ -1,7 +1,18 @@
-# Changes from Project Nativ v0.1.5
+# Project Nativ v0.1.6
 
-This repository's first commit is the unmodified source of the Project Nativ v0.1.5 Windows release. Everything after it is this
-port's work, so `git diff` from that commit shows every change. Started November 2026.
+The runtime, recompiler, pipeline and launcher sources follow [v0.1.6](https://github.com/TheLostPantheon/nativ/tree/1707e5053045694b11986464cfa5819efdcf0e70).
+This update uses upstream's shader translator, raw render targets, keyboard dialog and shared file path handling.
+The port keeps its separate save folder, load timing, controls, menu gamma safeguard and encounter fixes.
+
+- Keep the game's internal register stepping in the CPU and GPU shader paths so the menu and scenery stay lit.
+- Use the recompiler's memory-backed registers for functions with at least 10,000 instructions to reduce compile time.
+- Avoid replacing an identical SDL DLL when another Windows test build is running.
+- Issue #10. Skip a draw when either bound program has no shader data, before queuing GPU work.
+- Issue #11. Record thread waits and renderer lock timings in slow portable sessions.
+
+## History before the update
+
+This repository's first commit is the unmodified source of the Project Nativ v0.1.5 Windows release. For the original port, `git diff` from that commit shows every change. Started November 2026.
 
 ## Added
 

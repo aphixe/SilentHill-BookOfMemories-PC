@@ -341,7 +341,7 @@ static void dec_vbw(uint64_t w, int sec, UOp *op) {
 	op->args[2] = (int32_t)BITS(w, 37, 36);     /* src2_exth */
 	op->mask = 0xF;
 	op->s0.bank = BK_NONE;
-	op->reps = (uint8_t)(BITS(w, 47, 44) + 1); op->repmode = RM_SLMSI;   /* its repeat_count: whole-matrix moves (Silent Hill: Book of Memories' UI vertex program) were one word */
+	op->reps = (uint8_t)(BITS(w, 47, 44) + 1); op->repmode = RM_SLMSI;   /* the repeat count, stepped as SLMSI says, one word a step (Vita3K's vbw); it was read as 1 */
 }
 
 /* ---- SOP2 / SOP2M / SOP3 (§3.11): U8 RGBA blend-style sum of products ---- */
@@ -555,7 +555,7 @@ static UOp decode_one(uint64_t w, int secondary) {
 			uint32_t fc = BITS(w, 40, 38);
 			if (fc == 5) { op.op = OP_NOP; return op; }               /* NOP */
 			if (fc == 0 || fc == 1) { dec_br(w, &op); return op; }    /* BR */
-			if (fc == 2) { op.op = OP_RET; return op; }               /* return: treated as end-of-program (interpreter stops at instr_count) */
+			if (fc == 2) { op.op = OP_NOP; op.sub = USSE_NOP_RET; return op; }   /* return: a subroutine's end where the program has calls (usse_code_entry), else a no-op */
 			op.op = OP_UNSUPPORTED; return op;
 		}
 		if (opcat == 1 && op2 == 2) { dec_smlsi(w, &op); return op; }
@@ -657,10 +657,16 @@ struct UsseProgram {
 	int is_fragment, supported;
 	int pa_words;          /* vertex: PA words the program can read (header's primary register count, the attribute slots, the index/instance registers), rounded up to 4 -- the GPU backend's per-vertex record */
 	UOp *sec, *prim; int nsec, nprim;
+	int sec_entry, prim_entry;   /* usse_code_entry's answer per stage: -1 no calls */
 	UsseVertexLayout vl;
 	UsseFragLayout fl;
 	uint32_t literal_addr, literal_words;   /* container 16's data, for the uniform-buffer-address table */
 	int8_t additive;   /* usse_fragment_fb_blend's answer + 1, once asked (0: not yet) */
+	/* usse_get's check that the bytes at addr are still this program: the whole program hashed once a frame (usse_epoch),
+	 * its first 64 bytes at every other draw */
+	uint32_t checked; uint64_t quick;
+	/* usse_setup_registers' containers, from the header once at decode (found: base and size; -1 none) */
+	int32_t cont_base[20], cont_size[20];
 	struct UsseProgram *next, *hnext;   /* the address table's chain; the content table's chain (decoded entries only) */
 };
 typedef struct {
@@ -800,7 +806,7 @@ static int32_t slot_offset(Ctx *cx, int mode, int bank, int slot, int r, const i
 	if (r != cx->cur_rep) { stage_commit(cx); cx->cur_rep = r; }   /* a new repeat: the previous one's writes land first */
 	int is_fpi = (bank == BK_FPI);
 	switch (mode) {
-	case RM_EXTERNAL: return is_fpi ? r : 4 * r;   /* internal registers step one a repeat here too: Silent Hill: Book of Memories' lighting (VMAD rpt 2 to i1, then i1 and i2 read) */
+	case RM_EXTERNAL: return is_fpi ? r : 4 * r;   /* Book of Memories lighting: repeated VMAD writes i1 then i2. */
 	case RM_INTERNAL: return is_fpi ? r : 0;
 	case RM_BOTH: return is_fpi ? r : 4 * r;
 	default: { int rr = r < 0 ? 0 : r > 16 ? 16 : r; int v = cx->inc[slot & 3][rr]; return in_mult_set(bank) ? v * mult[slot & 3] : v; }
@@ -1011,8 +1017,8 @@ static void exec_vtstmsk(Ctx *cx, const UOp *op) {
 static uint32_t rol32(uint32_t v, int s) { s &= 31; return s ? (v << s) | (v >> (32 - s)) : v; }
 static void exec_vbw(Ctx *cx, const UOp *op) {
 	static const int unit[4] = {1, 1, 1, 1};
-	for (int rep = 0; rep < op->reps; rep++) {
-	int off1 = slot_offset(cx, op->repmode, op->s1.bank, 1, rep, unit), off2 = slot_offset(cx, op->repmode, op->s2.bank, 2, rep, unit), offd = slot_offset(cx, op->repmode, op->dst.bank, 3, rep, unit);
+	for (int r = 0; r < op->reps; r++) {   /* (a repeat-2 OR #0 copies two words: an output pair's four halves) */
+	int off1 = slot_offset(cx, op->repmode, op->s1.bank, 1, r, unit), off2 = slot_offset(cx, op->repmode, op->s2.bank, 2, r, unit), offd = slot_offset(cx, op->repmode, op->dst.bank, 3, r, unit);
 	uint32_t a = read_i32(cx, &op->s1, off1, 0), b;
 	if (op->s2.bank == BK_IMM) b = (uint32_t)op->s2.num | ((uint32_t)op->imm << 7) | ((uint32_t)op->args[2] << 14);
 	else b = read_i32(cx, &op->s2, off2, 0);
@@ -1038,12 +1044,19 @@ static uint32_t u8_pack4(const float v[4]) {
 	uint32_t b = (uint32_t)(clamp01(v[2]) * 255.0f + 0.5f), a = (uint32_t)(clamp01(v[3]) * 255.0f + 0.5f);
 	return r | (g << 8) | (b << 16) | (a << 24);
 }
+/* The packed-U8 instructions (SOP2 / SOP2M / SOP3, I8MAD) work on whole words: an operand's four U8 lanes are its
+ * colour (bytes 0-2) and alpha (byte 3), as Vita3K's translator loads them (all four lanes). Read through the operand's
+ * U8 type, component 0 was byte 0 alone (green, blue and alpha came out 0) and only byte 0 of a result was written; and
+ * read_i32 negated the word for a negate flag, which these instructions use as a modifier of their own (SOP2's src1
+ * complement, I8MAD's subtract) */
+static uint32_t packed_word(Ctx *cx, const UOperand *o, int off) { UOperand w = *o; w.type = TY_U32; w.negabs = 0; return read_i32(cx, &w, off, 0); }
+static void packed_store(Ctx *cx, const UOperand *o, int off, uint32_t v) { UOperand w = *o; w.type = TY_U32; write_raw_lane(cx, &w, off, 0, v); }
 static float cop_eval(int op, float x, float y) { switch (op) { case 0: return x + y; case 1: return x - y; case 2: return x < y ? x : y; default: return x > y ? x : y; } }
 static void exec_sop2(Ctx *cx, const UOp *op) {
 	static const int unit[4] = {1, 1, 1, 1};
 	for (int r = 0; r < op->reps; r++) {
 		int off1 = slot_offset(cx, op->repmode, op->s1.bank, 1, r, unit), off2 = slot_offset(cx, op->repmode, op->s2.bank, 2, r, unit), offd = slot_offset(cx, op->repmode, op->dst.bank, 3, r, unit);
-		uint32_t w1 = read_i32(cx, &op->s1, off1, 0), w2 = read_i32(cx, &op->s2, off2, 0);
+		uint32_t w1 = packed_word(cx, &op->s1, off1), w2 = packed_word(cx, &op->s2, off2);
 		float c1[3], a1, c2[3], a2; u8_unpack(w1, c1, &a1); u8_unpack(w2, c2, &a2);
 		if (op->s1.negabs & 1) { for (int k = 0; k < 3; k++) c1[k] = 1 - c1[k]; a1 = 1 - a1; }
 		int csel1 = op->args[0] & 0xFF, cmod1 = op->args[0] & 0x100, csel2 = op->args[1] & 0xFF, cmod2 = op->args[1] & 0x100;
@@ -1059,11 +1072,11 @@ static void exec_sop2(Ctx *cx, const UOp *op) {
 		float out[4];
 		for (int k = 0; k < 3; k++) out[k] = cop_eval(op->sub, cf1[k] * c1[k], cf2[k] * c2[k]);
 		out[3] = cop_eval(op->sub2, af1 * a1, af2 * a2);
-		write_raw_lane(cx, &op->dst, offd, 0, u8_pack4(out));
+		packed_store(cx, &op->dst, offd, u8_pack4(out));
 	}
 }
 static void exec_sop2m(Ctx *cx, const UOp *op) {
-	uint32_t w1 = read_i32(cx, &op->s1, 0, 0), w2 = read_i32(cx, &op->s2, 0, 0);
+	uint32_t w1 = packed_word(cx, &op->s1, 0), w2 = packed_word(cx, &op->s2, 0);
 	float c1[3], a1, c2[3], a2; u8_unpack(w1, c1, &a1); u8_unpack(w2, c2, &a2);
 	float s1v[4] = {c1[0], c1[1], c1[2], a1}, s2v[4] = {c2[0], c2[1], c2[2], a2};
 	int sel1 = op->args[0] & 0xFF, mod1 = op->args[0] & 0x100, sel2 = op->args[1] & 0xFF, mod2 = op->args[1] & 0x100;
@@ -1076,13 +1089,13 @@ static void exec_sop2m(Ctx *cx, const UOp *op) {
 	}
 	for (int k = 0; k < 3; k++) res[k] = cop_eval(op->sub, t1[k], t2[k]);
 	res[3] = cop_eval(op->sub2, t1[3], t2[3]);
-	uint32_t old = read_i32(cx, &op->dst, 0, 0); float oldc[3], olda; u8_unpack(old, oldc, &olda);
+	uint32_t old = packed_word(cx, &op->dst, 0); float oldc[3], olda; u8_unpack(old, oldc, &olda);
 	float finalv[4] = {oldc[0], oldc[1], oldc[2], olda};
 	for (int k = 0; k < 4; k++) if (op->mask & (1 << k)) finalv[k] = res[k];
-	write_raw_lane(cx, &op->dst, 0, 0, u8_pack4(finalv));
+	packed_store(cx, &op->dst, 0, u8_pack4(finalv));
 }
 static void exec_sop3(Ctx *cx, const UOp *op) {
-	uint32_t w0 = read_i32(cx, &op->s0, 0, 0), w1 = read_i32(cx, &op->s1, 0, 0), w2 = read_i32(cx, &op->s2, 0, 0);
+	uint32_t w0 = packed_word(cx, &op->s0, 0), w1 = packed_word(cx, &op->s1, 0), w2 = packed_word(cx, &op->s2, 0);
 	float c0[3], a0, c1[3], a1, c2[3], a2; u8_unpack(w0, c0, &a0); u8_unpack(w1, c1, &a1); u8_unpack(w2, c2, &a2);
 	int csel1 = op->args[0] & 0xFF, cmod1 = op->args[0] & 0x100, csel2 = op->args[1] & 0xFF, cmod2 = op->args[1] & 0x100;
 	int asel1 = op->args[2] & 0xFF, amod1 = op->args[2] & 0x100;
@@ -1100,14 +1113,14 @@ static void exec_sop3(Ctx *cx, const UOp *op) {
 	float out[4];
 	for (int k = 0; k < 3; k++) out[k] = cop_eval(op->sub, cf1[k] * c1[k], cf2[k] * c2[k]);
 	out[3] = cop_eval(op->sub2, af1 * a1, af2 * a2);
-	write_raw_lane(cx, &op->dst, 0, 0, u8_pack4(out));
+	packed_store(cx, &op->dst, 0, u8_pack4(out));
 }
 static void exec_i8mad(Ctx *cx, const UOp *op) {
 	static const int unit[4] = {1, 1, 1, 1};
 	for (int r = 0; r < op->reps; r++) {
 		int off0 = slot_offset(cx, op->repmode, op->s0.bank, 0, r, unit), off1 = slot_offset(cx, op->repmode, op->s1.bank, 1, r, unit);
 		int off2 = slot_offset(cx, op->repmode, op->s2.bank, 2, r, unit), offd = slot_offset(cx, op->repmode, op->dst.bank, 3, r, unit);
-		uint32_t w0 = read_i32(cx, &op->s0, off0, 0), w1 = read_i32(cx, &op->s1, off1, 0), w2 = read_i32(cx, &op->s2, off2, 0);
+		uint32_t w0 = packed_word(cx, &op->s0, off0), w1 = packed_word(cx, &op->s1, off1), w2 = packed_word(cx, &op->s2, off2);
 		int csel0 = op->sub & 3, asel0 = op->sub2 & 1, csel1 = (op->sub2 >> 1) & 1, csel2 = (op->sub2 >> 2) & 1;
 		uint32_t addrgb = csel0 == 0 ? (w0 & 0xFFFFFF) : csel0 == 1 ? (w1 & 0xFFFFFF) : csel0 == 2 ? ((w0 >> 24) * 0x010101u) : ((w1 >> 24) * 0x010101u);
 		uint32_t adda = asel0 == 0 ? (w0 >> 24) : (w1 >> 24);
@@ -1120,7 +1133,7 @@ static void exec_i8mad(Ctx *cx, const UOp *op) {
 			if (v < 0) v = 0; if (v > 255) v = 255;
 			result |= ((uint32_t)v & 0xFF) << (8 * lane);
 		}
-		write_raw_lane(cx, &op->dst, offd, 0, result);
+		packed_store(cx, &op->dst, offd, result);
 	}
 }
 static void exec_i16mad(Ctx *cx, const UOp *op) {
@@ -1408,16 +1421,34 @@ static void exec_instruction(Ctx *cx, const UOp *op) {
 	default: break;   /* NOP and everything we treat as a no-op */
 	}
 }
+/* USSE subroutines. A compiler puts a subroutine at the start of the code, ending in a return, and the program's body
+ * after it; each call is a branch to the subroutine that saves the return address in the link register, and the
+ * return goes back there. Execution starts after the last return (Vita3K's analyser reads programs the same way). A
+ * call that ran as a plain jump (as before) went back into the subroutine and on through the body again, until the
+ * 100000-branch guard, for every vertex or pixel; and the GPU translator refused the program. Here a call saves pc + 1,
+ * a return with a saved address jumps to it, and one without ends the program: any number of calls, predicated or not.
+ * Returns the entry, or -1 for a program without calls (it starts at 0, and a return there stays a no-op). */
+int usse_code_entry(const UOp *c, int n) {
+	int last_ret = -1;
+	for (int i = 0; i < n; i++) if (c[i].op == OP_NOP && c[i].sub == USSE_NOP_RET) last_ret = i;
+	if (last_ret < 0) return -1;
+	for (int i = 0; i < n; i++) if (usse_is_call(&c[i], i, last_ret)) return last_ret + 1;
+	return -1;
+}
+int usse_program_entry(const UsseProgram *p, int secondary) { return secondary ? p->sec_entry : p->prim_entry; }
 static const char *opname(int op);
-static void run_program(Ctx *cx, const UOp *code, int n) {
+static void run_program(Ctx *cx, const UOp *code, int n, int entry) {
 	for (int s = 0; s < 4; s++) for (int r = 0; r <= 16; r++) cx->inc[s][r] = (int8_t)r;
-	int guard = 0, link = -1;
-	for (int pc = usse_entry(code, n); pc < n && !cx->t->killed; ) {
+	int guard = 0, link = -1, last_ret = entry > 0 ? entry - 1 : -1;
+	for (int pc = entry > 0 ? entry : 0; pc < n && !cx->t->killed; ) {
 		const UOp *op = &code[pc];
-		if (op->op == OP_RET) { if (link < 0) break; pc = link; link = -1; continue; }   /* (no call under way: the program ends) */
+		if (entry >= 0 && op->op == OP_NOP && op->sub == USSE_NOP_RET) {   /* a subroutine's return: back after its call, or the program's end */
+			if (link < 0) break;
+			pc = link; link = -1; continue;
+		}
 		if (op->op == OP_BR) {
 			if (pred_true(cx, op)) {
-				if (op->args[0]) link = pc + 1;   /* save_link: a call */
+				if (entry >= 0 && usse_is_call(op, pc, last_ret)) link = pc + 1;
 				pc = pc + op->imm;
 				if (++guard > 100000) break;   /* a runaway backward branch; stop rather than hang the pixel/vertex */
 				continue;
@@ -1483,11 +1514,11 @@ static void run_program(Ctx *cx, const UOp *code, int n) {
 void usse_set_trace(int on) { g_trace_force = on; }
 void usse_run_secondary(const UsseProgram *p, UsseInst *inst, UsseDraw *d) {
 	Ctx cx = {0}; cx.t = inst; cx.d = d; cx.secondary = 1;
-	run_program(&cx, p->sec, p->nsec);
+	run_program(&cx, p->sec, p->nsec, p->sec_entry);
 }
 void usse_run_primary(const UsseProgram *p, UsseInst *inst, UsseDraw *d, void *texctx, UsseTexFn texfn) {
 	Ctx cx = {0}; cx.t = inst; cx.d = d; cx.texctx = texctx; cx.texfn = texfn;
-	run_program(&cx, p->prim, p->nprim);
+	run_program(&cx, p->prim, p->nprim, p->prim_entry);
 }
 /* ---------------------------------------------------------------- 4/7. program cache + layouts */
 static int gxp_param_type_for(int cat_type) {   /* §1.3 type code -> our TY_* */
@@ -1611,6 +1642,7 @@ uint32_t usse_float_to_lane(float v, int type) { return float_to_lane(v, type); 
 /* the decode itself, into p (usse_get's tables, or usse_decode_uncached's own) */
 static void decode_program(UsseProgram *p, uint32_t prog_addr, uint32_t hash, uint32_t size) {
 	p->hash = hash; p->size = size; p->supported = 1; p->additive = 0;   /* (new bytes at a known address: decided again) */
+	for (int c = 0; c < 20; c++) { int base = 0, sz = 0; if (find_container(prog_addr, c, &base, &sz)) { p->cont_base[c] = base; p->cont_size[c] = sz; } else p->cont_base[c] = p->cont_size[c] = -1; }
 	uint32_t flags = RD32(prog_addr + H_FLAGS);
 	p->is_fragment = flags & 1;
 	uint32_t pn = RD32(prog_addr + H_PRIM_INSTR_COUNT), pc = pn ? prog_addr + H_PRIM_OFF + RD32(prog_addr + H_PRIM_OFF) : 0;
@@ -1626,6 +1658,7 @@ static void decode_program(UsseProgram *p, uint32_t prog_addr, uint32_t hash, ui
 	p->nprim = (int)pn; p->nsec = sn;
 	p->prim = decode_slice(pc, (int)pn, 0, &p->supported);
 	p->sec = decode_slice(sc, sn, 1, &p->supported);
+	p->prim_entry = usse_code_entry(p->prim, p->nprim); p->sec_entry = usse_code_entry(p->sec, p->nsec);
 	if (p->is_fragment) parse_fragment_layout(prog_addr, &p->fl); else parse_vertex_layout(prog_addr, &p->vl);
 	{	int n = RD16(prog_addr + H_PRIM_REGS);
 		if (!p->is_fragment) {
@@ -1639,20 +1672,30 @@ static void decode_program(UsseProgram *p, uint32_t prog_addr, uint32_t hash, ui
 	p->literal_words = RD32(prog_addr + H_LITERAL_SIZE) / 4;
 	p->literal_addr = prog_addr + H_LITERAL_DATA_OFF + RD32(prog_addr + H_LITERAL_DATA_OFF);
 }
+/* the frames, for usse_get's once-a-frame check (gfx_dispatch.c's present) */
+static uint32_t usse_epoch = 1;
+void usse_frame_tick(void) { usse_epoch++; }
+static uint64_t prog_quick(uint32_t a) { uint64_t h = 0x9E3779B97F4A7C15ull; for (uint32_t i = 0; i < 64; i += 8) { uint64_t w; memcpy(&w, G(a + i), 8); h = (h ^ w) * 0x100000001B3ull; } return h; }
 const UsseProgram *usse_get(uint32_t prog_addr) {
-	uint32_t size, hash = prog_content_hash(prog_addr, &size);
-	int h = (int)((prog_addr >> 4) % PROG_HASH_N), hc = (int)(hash % PROG_HASH_N);
+	/* every draw names its two programs, and hashing a whole program each time was most of what usse_get cost (1.7% of
+	 * Uncharted's main thread, 2026-11-17): once a frame the whole program, otherwise its header bytes */
+	int h = (int)((prog_addr >> 4) % PROG_HASH_N);
 	UsseProgram *e = 0;
 	for (UsseProgram *p = prog_table[h]; p; p = p->next) if (p->addr == prog_addr) { e = p; break; }
-	if (e && e->hash == hash && e->size == size) return e;
+	if (e && e->checked == usse_epoch && e->quick == prog_quick(prog_addr)) return e;
+	uint32_t size, hash = prog_content_hash(prog_addr, &size);
+	int hc = (int)(hash % PROG_HASH_N);
+	if (e && e->hash == hash && e->size == size) { e->checked = usse_epoch; e->quick = prog_quick(prog_addr); return e; }
 	if (!e) { e = calloc(1, sizeof *e); e->addr = prog_addr; e->next = prog_table[h]; prog_table[h] = e; }
 	for (UsseProgram *q = content_table[hc]; q; q = q->hnext) if (q->hash == hash && q->size == size && q != e) {   /* the same program decoded at another address: share the decode */
 		UsseProgram *next = e->next; *e = *q; e->next = next; e->hnext = 0; e->addr = prog_addr;
 		e->literal_addr = prog_addr + H_LITERAL_DATA_OFF + RD32(prog_addr + H_LITERAL_DATA_OFF);
+		e->checked = usse_epoch; e->quick = prog_quick(prog_addr);
 		return e;
 	}
 	UsseProgram *p = e; decode_program(p, prog_addr, hash, size);
 	p->hnext = content_table[hc]; content_table[hc] = p;
+	p->checked = usse_epoch; p->quick = prog_quick(prog_addr);
 	return p;
 }
 /* a decode kept out of usse_get's tables, of a program copied into scratch memory (the shader recipes' loader: programs
@@ -1665,6 +1708,7 @@ UsseProgram *usse_decode_uncached(uint32_t prog_addr) {
 }
 void usse_program_free(UsseProgram *p) { if (p) { free(p->prim); free(p->sec); free(p); } }
 int usse_is_fragment(const UsseProgram *p) { return p->is_fragment; }
+int usse_has_secondary(const UsseProgram *p) { return p->nsec > 0; }
 int usse_supported(const UsseProgram *p) { return p->supported; }
 int usse_primary_reads_memory(const UsseProgram *p) { for (int i = 0; i < p->nprim; i++) if (p->prim[i].op == OP_LDST) return 1; return 0; }
 const UOp *usse_program_code(const UsseProgram *p, int secondary, int *count) {
@@ -1697,9 +1741,8 @@ int usse_param_resource(uint32_t prog, const char *name, int *container) {
 /* the program's literal constants into their SA words (container 16, else 19) */
 static void literals_load(const UsseProgram *p, UsseDraw *d) {
 	uint32_t prog = p->addr;
-	int c19base = 0, c19size = 0; find_container(prog, 19, &c19base, &c19size);
-	int c16base = 0, c16size = 0;
-	int litbase = find_container(prog, 16, &c16base, &c16size) ? c16base : c19base;
+	const int c19base = p->cont_base[19] < 0 ? 0 : p->cont_base[19];
+	const int litbase = p->cont_base[16] >= 0 ? p->cont_base[16] : c19base;   /* (decode_program's, from the header) */
 	uint32_t lcnt = RD32(prog + H_LITERALS_COUNT), lbase = RD32(prog + H_LITERALS_OFF) ? prog + H_LITERALS_OFF + RD32(prog + H_LITERALS_OFF) : 0;
 	for (uint32_t i = 0; i < lcnt; i++) {
 		uint32_t e = lbase + 8 * i; int off = (int)RD32(e); uint32_t val = RD32(e + 4);
@@ -1710,14 +1753,14 @@ void usse_setup_registers(const UsseProgram *p, UsseDraw *d, uint32_t def_unifor
 	uint32_t prog = p->addr;
 	memset(d->sa, 0, sizeof d->sa); memset(d->sa_unit, 0, sizeof d->sa_unit);
 	for (int c = 0; c <= 14; c++) {
-		int base_sa, size_f32;
-		if (!find_container(prog, c, &base_sa, &size_f32) || size_f32 <= 0) continue;
+		const int base_sa = p->cont_base[c], size_f32 = p->cont_size[c];   /* (decode_program's, from the header) */
+		if (base_sa < 0 || size_f32 <= 0) continue;
 		uint32_t bufaddr = c == 14 ? def_uniform_buf : (ubuf ? ubuf[c] : 0);
 		if (!bufaddr) continue;
 		for (int w = 0; w < size_f32 && base_sa + w < 256 && base_sa + w >= 0; w++) d->sa[base_sa + w].u = RD32(bufaddr + 4 * (uint32_t)w);
 		if (c == 14 && uniform_filter) uniform_filter(p, prog, d, base_sa, size_f32);
 	}
-	int c19base = 0, c19size = 0; find_container(prog, 19, &c19base, &c19size);
+	const int c19base = p->cont_base[19] < 0 ? 0 : p->cont_base[19];
 	literals_load(p, d);
 	uint32_t ucnt = RD32(prog + H_UBINFO_COUNT), ubase = RD32(prog + H_UBINFO_OFF) ? prog + H_UBINFO_OFF + RD32(prog + H_UBINFO_OFF) : 0;
 	for (uint32_t i = 0; i < ucnt; i++) {
@@ -1768,6 +1811,7 @@ void usse_pack_iter_raw(UsseInst *inst, const UsseIter *it, const uint32_t raw[4
 	Ctx cx; memset(&cx, 0, sizeof cx); cx.t = inst;
 	for (int c = 0; c < n && c < 4; c++) write_raw_lane(&cx, &o, 0, c, raw[c]);
 }
+int usse_frag_raw_color(const UsseFragLayout *fl) { return fl && (fl->color_type == TY_U32 || fl->color_type == TY_S32); }
 void usse_read_color(const UsseInst *inst, const UsseFragLayout *fl, float out[4]) {
 	UOperand o; memset(&o, 0, sizeof o);
 	o.bank = (uint8_t)(fl->native_color ? BK_O : BK_PA); o.num = (uint16_t)fl->color_pa_start; o.type = (uint8_t)fl->color_type;
@@ -1908,7 +1952,7 @@ static const char *opname(int op) {
 	case OP_VDUAL: return "VDUAL"; case OP_VCOMP: return "VCOMP"; case OP_VMOV: return "VMOV"; case OP_VPCK: return "VPCK"; case OP_VTST: return "VTST";
 	case OP_VTSTMSK: return "VTSTMSK"; case OP_VBW: return "VBW"; case OP_SOP2: return "SOP2"; case OP_SOP2M: return "SOP2M"; case OP_SOP3: return "SOP3";
 	case OP_I8MAD: return "I8MAD"; case OP_I16MAD: return "I16MAD"; case OP_I32MAD: return "I32MAD"; case OP_I32MAD2: return "I32MAD2"; case OP_SMP: return "SMP";
-	case OP_RET: return "RET"; case OP_BR: return "BR"; case OP_SMLSI: return "SMLSI"; case OP_SMBO: return "SMBO"; case OP_KILL: return "KILL"; case OP_LIMM: return "LIMM";
+	case OP_BR: return "BR"; case OP_SMLSI: return "SMLSI"; case OP_SMBO: return "SMBO"; case OP_KILL: return "KILL"; case OP_LIMM: return "LIMM";
 	case OP_DEPTHF: return "DEPTHF"; case OP_LDST: return "LDST"; default: return "???";
 	}
 }
@@ -1932,7 +1976,7 @@ int usse_disassemble(const UsseProgram *p, void *out_FILE) {
 		for (int i = 0; i < n; i++) {
 			const UOp *o = &ops[i];
 			fprintf(f, "  %4d: %016llx  %-8s", i, (unsigned long long)o->raw, opname(o->op));
-			if (o->op == OP_UNSUPPORTED) { unk++; fprintf(f, "  <-- unsupported encoding"); } else fprintf(f, " m%x r%d/%d sub %d %d %d dst b%d %d t%d | s0 b%d %d t%d n%d sw%d%d%d%d | s1 b%d %d t%d n%d sw%d%d%d%d | s2 b%d %d t%d n%d sw%d%d%d%d", o->mask, o->reps, o->repmode, o->sub, o->sub2, o->sub3, o->dst.bank, o->dst.num, o->dst.type, o->s0.bank, o->s0.num, o->s0.type, o->s0.negabs, o->s0.swiz[0], o->s0.swiz[1], o->s0.swiz[2], o->s0.swiz[3], o->s1.bank, o->s1.num, o->s1.type, o->s1.negabs, o->s1.swiz[0], o->s1.swiz[1], o->s1.swiz[2], o->s1.swiz[3], o->s2.bank, o->s2.num, o->s2.type, o->s2.negabs, o->s2.swiz[0], o->s2.swiz[1], o->s2.swiz[2], o->s2.swiz[3]);
+			if (o->op == OP_UNSUPPORTED) { unk++; fprintf(f, "  <-- unsupported encoding"); }
 			fprintf(f, "\n");
 		}
 	}

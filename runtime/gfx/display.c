@@ -102,8 +102,18 @@ static void vblanks_add(uint64_t n) {
  * Ordinary per-frame reads now leave the clock on the vblank grid; a loop that spins on the time
  * still advances it and terminates. */
 static __thread uint32_t reads_in_row;
+/* The real clock counts from the game's start, from where the fixed clock starts (2^32 us). It was the host's monotonic
+ * clock, which is the machine's uptime: on a Mac up six days a game read about 5.4e5 s of process time, where a Vita
+ * reports the time since the process started. What a large time breaks is its fraction once the game keeps it as a
+ * float of seconds: at 5.4e5 s a float steps by 62.5 ms, so frames see no time pass and then a jump. WipEout 2048's menu
+ * came up with a black background and its Single Player tile missing in nearly every real-clock run, the half of the
+ * 32-bit cycle where the low word reads positive as well (so not a wrap); counted from the start, it was right every
+ * time, as it always was on the fixed clock, whose 2^32 us start steps by 0.5 ms (2026-11-20). */
+static uint64_t real_origin;
+__attribute__((constructor)) static void real_origin_init(void) { real_origin = raw_us(); }
+static uint64_t real_guest_us(void) { return (1ull << 32) + now_us() - real_origin; }
 uint64_t guest_time_us(void) {
-	if (!clock_fixed()) return now_us();
+	if (!clock_fixed()) return real_guest_us();
 	if (++reads_in_row > 16) __atomic_add_fetch(&vreads, 1, __ATOMIC_RELAXED);
 	vclock_idle();
 	return (1ull << 32) + vclock_edges() * 16667ull + __atomic_load_n(&vreads, __ATOMIC_RELAXED);
@@ -112,7 +122,7 @@ int guest_clock_fixed(void) { return clock_fixed(); }
 /* the same time as guest_time_us without its side effects (the fixed clock advances a microsecond
  * per read past 16 in a row): for an observer that must not perturb what the game sees -- metrics.c */
 uint64_t guest_time_us_peek(void) {
-	if (!clock_fixed()) return now_us();
+	if (!clock_fixed()) return real_guest_us();
 	return (1ull << 32) + vclock_edges() * 16667ull + __atomic_load_n(&vreads, __ATOMIC_RELAXED);
 }
 /* a thread's own sleep (sceKernelDelayThread) also moves the fixed clock by what it asked for:
@@ -333,7 +343,9 @@ static int frame_rate_60(void) {
 	static long until = -2;
 	if (until == -2) { const char *e = getenv("RECOMP_FRAME_RATE_UNTIL"); until = e && *e ? atol(e) : -1; }
 	if (until >= 0) return frames < (uint64_t)until;
-	return (env >= 0 ? env : settings_int("frame_rate", 30)) >= 60;
+	/* the setting counts only in a game whose pack offers it (RECOMP_GAME_OPTIONS frame_rate: hooks for its 1/30 s steps). In any other,
+	 * presenting every vblank ran its own fixed steps at twice the speed: the menu offered 60 to every game, experimental ones too */
+	return (env >= 0 ? env : settings_game_option("frame_rate") ? settings_int("frame_rate", 30) : 30) >= 60;
 }
 int display_frame_rate_60(void) { return frame_rate_60(); }
 float display_frame_dt(void) { uint64_t e = __atomic_load_n(clock_fixed() ? &frame_edges_g : &frame_edges, __ATOMIC_RELAXED); return (float)(e < 1 ? 1 : e > 2 ? 2 : e) / 60.0f; }   /* 1/60..1/30 s (hooks.c: a game's fixed 1/30 steps at 60 fps) */
@@ -429,6 +441,8 @@ static uint32_t port_len[8], port_freq[8], port_ch[8];
 static int port_dev[8];
 int audio_open(uint32_t freq, uint32_t channels, uint32_t samples);
 void audio_output(int dev, const void *buf, uint32_t bytes);
+void audio_close(int dev);
+int audio_rest_bytes(int dev);
 static uint64_t port_next[8];
 static uint32_t port_vol[8][2];   /* sceAudioOutSetVolume: 0..0x8000 (SCE_AUDIO_VOLUME_0DB) per channel */
 static void h_audio_open(Cpu *c) {   /* (type, samples per buffer, frequency, mode) */
@@ -443,11 +457,19 @@ static void h_audio_open(Cpu *c) {   /* (type, samples per buffer, frequency, mo
 }
 /* RECOMP_AUDIO_WAV=<file>: port 1's output as a WAV file (the header's sizes are patched as it grows);
  * RECOMP_AUDIO_WAV_DIR=<dir>: every port's buffers, each to <dir>/port<i>_<rate>Hz_<ch>ch.wav in its
- * own format, as the game hands them over (before the port's volume) */
+ * own format, as the game hands them over (before the port's volume); a port opened again after a
+ * release writes port<i>-<n>_... */
+static FILE *wav_f[8]; static uint32_t wav_bytes[8], wav_gen[8]; static const char *wav_dir;
 static void wav_write(uint32_t i, const void *pcm) {
-	static FILE *f[8]; static int tried; static uint32_t bytes[8]; static const char *dir;
-	if (!tried) { tried = 1; if (getenv("RECOMP_AUDIO_WAV")) f[0] = fopen(getenv("RECOMP_AUDIO_WAV"), "wb"); dir = getenv("RECOMP_AUDIO_WAV_DIR"); }
-	if (dir && !f[i]) { char path[1024]; snprintf(path, sizeof path, "%s/port%u_%uHz_%uch.wav", dir, i, port_freq[i], port_ch[i]); f[i] = fopen(path, "wb"); if (!f[i]) dir = 0; }
+	FILE **f = wav_f; uint32_t *bytes = wav_bytes; const char *dir; static int tried;
+	if (!tried) { tried = 1; if (getenv("RECOMP_AUDIO_WAV")) f[0] = fopen(getenv("RECOMP_AUDIO_WAV"), "wb"); wav_dir = getenv("RECOMP_AUDIO_WAV_DIR"); }
+	dir = wav_dir;
+	if (dir && !f[i]) {
+		char path[1024], gen[16] = "";
+		if (wav_gen[i]) snprintf(gen, sizeof gen, "-%u", wav_gen[i]);
+		snprintf(path, sizeof path, "%s/port%u%s_%uHz_%uch.wav", dir, i, gen, port_freq[i], port_ch[i]);
+		f[i] = fopen(path, "wb"); if (!f[i]) wav_dir = 0;
+	}
 	if (!f[i]) return;
 	uint32_t n = port_len[i] * port_ch[i] * 2, rate = port_freq[i], ch = port_ch[i];
 	if (!bytes[i]) {
@@ -481,12 +503,12 @@ static void h_audio_set_volume(Cpu *c) {
  * goes on rather than deadlock, and says so. */
 static uint64_t port_vnext[8];
 static uint64_t guest_vblank_us(void) { return (1ull << 32) + vclock_edges() * 16667ull; }
-static void audio_wait_guest(uint32_t i, uint64_t len) {
+void audio_wait_guest_at(uint64_t *vnext, uint32_t i, uint64_t len) {   /* (vnext: the port's own "next buffer" time; audioin.c's microphone too) */
 	vclock_idle();
 	uint64_t now = guest_vblank_us();
-	if (port_vnext[i] < now) port_vnext[i] = now;
-	uint64_t start = port_vnext[i];   /* this buffer starts playing when the previous one ends */
-	port_vnext[i] += len;
+	if (*vnext < now) *vnext = now;
+	uint64_t start = *vnext;   /* this buffer starts playing when the previous one ends */
+	*vnext += len;
 	if (start <= now) return;
 	int b = sched_block_begin();
 	pthread_mutex_lock(&vclock_m);
@@ -502,9 +524,13 @@ static void audio_wait_guest(uint32_t i, uint64_t len) {
 	pthread_mutex_unlock(&vclock_m);
 	if (b) sched_block_end();
 }
+static void audio_wait_guest(uint32_t i, uint64_t len) { audio_wait_guest_at(&port_vnext[i], i, len); }
 static void h_audio_output(Cpu *c) {   /* (port, buffer) */
 	uint32_t i = A0 - 1;
 	if (i >= 8 || !port_len[i]) { RET(0x80260003u); return; }
+	/* the result of an output on an open port is the samples it registered: the port's grain for a buffer, 0 for a NULL one (a
+	 * wait for the output to drain). A sound thread that checks for its grain (`cmp r0, #0x200; bne exit`) quit after its first buffer */
+	const uint32_t result = A1 ? port_len[i] : 0;
 	if (A1) wav_write(i, G(A1));
 	if (port_dev[i]) {
 		if (A1) {
@@ -519,7 +545,7 @@ static void h_audio_output(Cpu *c) {   /* (port, buffer) */
 			}
 		}
 		if (clock_fixed()) audio_wait_guest(i, (uint64_t)port_len[i] * 1000000 / port_freq[i]);
-		RET(0); return;
+		RET(result); return;
 	}
 	if (getenv("RECOMP_AUDIO_STATS") && A1) {   /* how loud the buffers are (silent while NGS is missing?) */
 		static uint64_t nb; int16_t *pcm = (int16_t *)G(A1); double sum = 0; uint32_t n = port_len[i] * port_ch[i];
@@ -527,12 +553,37 @@ static void h_audio_output(Cpu *c) {   /* (port, buffer) */
 		if (nb++ % 200 == 0) fprintf(stderr, "    audio port %u: buffer %llu rms %.1f\n", i, (unsigned long long)nb, sqrt(sum / n));
 	}
 	uint64_t len = (uint64_t)port_len[i] * 1000000 / port_freq[i];
-	if (clock_fixed()) { audio_wait_guest(i, len); RET(0); return; }
+	if (clock_fixed()) { audio_wait_guest(i, len); RET(result); return; }
 	uint64_t t = now_us();
 	if (!port_next[i] || port_next[i] + len < t) port_next[i] = t;
 	if (port_next[i] > t) { int b = sched_block_begin(); usleep((useconds_t)(port_next[i] - t)); if (b) sched_block_end(); }
 	port_next[i] += len;
+	RET(result);
+}
+/* sceAudioOutReleasePort(port): the port is free for the next OpenPort, what it still held dropped. Persona 4 Golden,
+ * Resistance and WipEout release their movie ports when a movie ends; with the port kept, every replay of Persona's
+ * title movie took two or three of the eight, and once they were gone the movies after it played silent */
+static void h_audio_release(Cpu *c) {
+	uint32_t i = A0 - 1;
+	if (i >= 8 || !port_len[i]) { RET(0x80260003u); return; }
+	if (port_dev[i]) audio_close(port_dev[i]);
+	if (wav_dir && wav_f[i]) { fclose(wav_f[i]); wav_f[i] = 0; wav_bytes[i] = 0; wav_gen[i]++; }
+	port_dev[i] = 0; port_next[i] = port_vnext[i] = 0;
+	port_len[i] = 0;   /* (last: the slot is OpenPort's to take from here) */
 	RET(0);
+}
+/* sceAudioOutGetRestSample(port): the samples handed over and not played yet, at most the buffer playing and the one
+ * waiting; on the guest clock under RECOMP_CLOCK=fixed, else the port's own queue (less the A/V delay, which the
+ * game's timing never sees: window.c audio_output). Resistance asks */
+static void h_audio_rest(Cpu *c) {
+	uint32_t i = A0 - 1;
+	if (i >= 8 || !port_len[i]) { RET(0x80260003u); return; }
+	uint64_t rest;
+	if (clock_fixed()) { uint64_t now = guest_vblank_us(); rest = port_vnext[i] > now ? (port_vnext[i] - now) * port_freq[i] / 1000000 : 0; }
+	else if (port_dev[i]) rest = (uint64_t)audio_rest_bytes(port_dev[i]) / (port_ch[i] * 2);
+	else { uint64_t t = now_us(); rest = port_next[i] > t ? (port_next[i] - t) * port_freq[i] / 1000000 : 0; }
+	if (rest > 2ull * port_len[i]) rest = 2ull * port_len[i];
+	RET((uint32_t)rest);
 }
 
 /* ---- input: nothing pressed yet */
@@ -664,11 +715,12 @@ static int play_motion(float a[3], float g[3], float q[4]) {   /* the latest rec
 }
 /* pad2: a PS TV's paired pad (the "2" reads of port 1): a DualShock's buttons, L1/R1 and L2/R2 apart and the stick clicks
  * (window_input_pad2); every other read gets the handheld's (window_input) */
+#define SCE_CTRL_DATA_SIZE 32   /* SceCtrlData: timeStamp 8, buttons 4, lx ly rx ry 4, reserved 16 (the records of a read follow each other at this stride) */
 static void ctrl_peek(Cpu *c, int pad2) {   /* (port, SceCtrlData *, count): timestamp, buttons, sticks centred */
 	input_rec_init();
 	for (uint32_t i = 0; i < A2; i++) {
-		uint32_t p = A1 + 64 * i;
-		memset(G(p), 0, 64);
+		uint32_t p = A1 + SCE_CTRL_DATA_SIZE * i;
+		memset(G(p), 0, SCE_CTRL_DATA_SIZE);
 		WR64(p, guest_time_us());
 		extern void window_input(uint32_t *b, uint8_t s[4]); extern void window_input_pad2(uint32_t *b, uint8_t s[4]);
 		uint32_t b; uint8_t st[4];
@@ -859,9 +911,18 @@ static void h_touch_panel_info(Cpu *c) {   /* front panel 0..1919 x 0..1087; bac
 }
 /* sceDisplayGetRefreshRate(float *): the panel's nominal rate, 59.94 Hz, as the SDK reports it (a
  * theoretical value; the host's vblank grid above runs at 60) */
-/* sceDisplayGetVcount: the vblank counter (16 bits on the console). Silent Hill: Book of Memories paces with
- * `do WaitVblankStart while (GetVcount == last)`: a stub's constant 0 never lets it out */
-static void h_get_vcount(Cpu *c) { RET((uint32_t)(vb_now() & 0xffff)); }
+/* sceDisplayGetVcount: the vblanks since boot, 60 a second. WipEout 2048 waits for the next one by polling it (with the
+ * stub's constant 0 it made 3 billion calls and never passed its second frame): a thread that reads the same count over
+ * and over is in such a wait, so from its 17th identical read it sleeps to the next edge, the way a time poll moves the
+ * fixed clock (guest_time_us). A count read once or twice a frame never waits */
+static __thread uint64_t vc_last; static __thread uint32_t vc_same;
+static void h_get_vcount(Cpu *c) {
+	uint64_t e = vb_now();
+	if (e == vc_last && ++vc_same > 16) { vb_wait_until(e + 1, 1); e = vb_now(); vc_same = 0; }   /* (as sceDisplayWaitVblankStart: the fixed clock moves too) */
+	else if (e != vc_last) vc_same = 0;
+	vc_last = e; RET((uint32_t)e);
+}
+static void h_set_gpo(Cpu *c) { RET(0); }   /* sceKernelSetGPO: the devkit's debug LEDs (WipEout sets them a million times): none here */
 static void h_refresh_rate(Cpu *c) { if (!A0) { RET(0x80290002u); return; } float hz = 59.94f; memcpy(G(A0), &hz, 4); RET(0); }   /* no pointer: SCE_DISPLAY_ERROR_INVALID_ADDR */
 /* sceCtrlSetSamplingMode(mode): 0 digital, 1 analog, 2 analog wide; returns the PREVIOUS mode (the
  * console starts digital). The sticks are reported either way -- a game that left the pad digital
@@ -941,6 +1002,27 @@ static void h_motion_state(Cpu *c) {
 	memcpy(G(p), b, sizeof b);
 	RET(0);
 }
+/* sceMotionGetSensorState(SceMotionSensorState *, records): the raw accelerometer and gyroscope, records of 0x40 bytes --
+ * accelerometer +0, gyroscope +12, u32 timestamp +36, u32 counter +40, u64 host timestamp +48, u8 data info +56 -- each the
+ * state now (with a live pad's, or a console lying still: gravity along -z, no rotation). Unimplemented, it returned success
+ * and wrote nothing: Assassin's Creed III: Liberation read uninitialised floats there each frame, its camera matrix came
+ * out NaN, and every world draw was culled (the screen stayed white behind the HUD) */
+static void h_motion_sensor(Cpu *c) {
+	if (!motion_on) { RET(0x80360206u); return; }   /* SCE_MOTION_ERROR_NOT_SAMPLING */
+	if (!A0) { RET(0x80360200u); return; }           /* SCE_MOTION_ERROR_DATA_INVALID */
+	const uint32_t n = (int32_t)A1 < 1 ? 1 : A1 > 64 ? 64 : A1;
+	float a[3] = {0, 0, -1.0f}, g[3] = {0, 0, 0}, q[4];
+	motion_now(a, g, q);
+	static uint32_t counter;
+	const uint64_t t = guest_time_us();
+	for (uint32_t k = 0; k < n; k++) {
+		uint8_t b[0x40]; memset(b, 0, sizeof b);
+		for (int i = 0; i < 3; i++) { ms_put_f(b, 4 * i, a[i]); ms_put_f(b, 12 + 4 * i, g[i]); }
+		const uint32_t t32 = (uint32_t)t, cn = counter++; memcpy(b + 36, &t32, 4); memcpy(b + 40, &cn, 4); memcpy(b + 48, &t, 8);
+		memcpy(G(A0 + 0x40 * k), b, sizeof b);
+	}
+	RET(0);
+}
 static void h_motion_basic(Cpu *c) {   /* (SceFVector3 *) */
 	if (!motion_on) { RET(0x80360206u); return; }
 	float a[3], g[3], q[4];
@@ -963,6 +1045,7 @@ const HleEntry hle_display[] = {
 	{"sceDisplayWaitSetFrameBufCB", h_wait_setbuf_cb}, {"sceDisplayWaitSetFrameBufMultiCB", h_wait_setbuf_multi_cb},
 	{"sceDisplayRegisterVblankStartCallback", h_register_vblank_cb}, {"sceDisplayUnregisterVblankStartCallback", h_unregister_vblank_cb},
 	{"sceAudioOutOpenPort", h_audio_open}, {"sceAudioOutOutput", h_audio_output}, {"sceAudioOutSetVolume", h_audio_set_volume},
+	{"sceAudioOutReleasePort", h_audio_release}, {"sceAudioOutGetRestSample", h_audio_rest},
 	{"sceCtrlPeekBufferPositive", h_ctrl_peek}, {"sceTouchPeek", h_touch_peek},
 	{"sceCtrlReadBufferPositive", h_ctrl_read}, {"sceTouchRead", h_touch_read}, {"sceTouchGetPanelInfo", h_touch_panel_info},
 	/* the "2" reads (Killzone 1.12): the same SceCtrlData, on a handheld only from port 0 -- the PS TV's paired pads are ports 1-4,
@@ -970,9 +1053,9 @@ const HleEntry hle_display[] = {
 	 * PS TV, which has no touch screen, and it never created its touch recognizers (no menu answered a tap) */
 	{"sceCtrlReadBufferPositive2", h_ctrl_read2}, {"sceCtrlPeekBufferPositive2", h_ctrl_peek2},
 	{"sceAudioOutGetAdopt", h_audio_adopt},   /* (port type): 1, the type can be opened -- only voice chat or the system's music takes one */
-	{"sceDisplayGetRefreshRate", h_refresh_rate}, {"sceDisplayGetVcount", h_get_vcount},
+	{"sceDisplayGetRefreshRate", h_refresh_rate}, {"sceDisplayGetVcount", h_get_vcount}, {"sceKernelSetGPO", h_set_gpo},
 	{"sceCtrlSetSamplingMode", h_ctrl_mode}, {"sceCtrlSetSamplingModeExt", h_ctrl_mode}, {"sceTouchSetSamplingState", h_touch_sampling},
-	{"sceMotionStartSampling", h_motion_start}, {"sceMotionStopSampling", h_motion_stop}, {"sceMotionGetState", h_motion_state},
+	{"sceMotionStartSampling", h_motion_start}, {"sceMotionStopSampling", h_motion_stop}, {"sceMotionGetState", h_motion_state}, {"sceMotionGetSensorState", h_motion_sensor},
 	{"sceMotionGetBasicOrientation", h_motion_basic}, {"sceMotionReset", h_motion_reset}, {"sceMotionSetDeadband", h_input_ok}, {"sceMotionSetTiltCorrection", h_input_ok},
 	{0, 0},
 };

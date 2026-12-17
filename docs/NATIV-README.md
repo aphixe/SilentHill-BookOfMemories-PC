@@ -25,12 +25,21 @@ copy of each game and Sony's firmware update file, and the tools decrypt and rec
 
 ## Supported games
 
-| Game | Release | Title ID | Versions |
-|---|---|---|---|
-| Killzone: Mercenary | US | PCSA00107 | 1.00, 1.12 (recommended: Botzone and online play) |
-| Uncharted: Golden Abyss | US | PCSA00029 | 1.00 |
-| Unit 13 | US | PCSA00014 | 1.00 |
-| Shovel Knight | US | PCSE00640 | 1.00 |
+These are the **Enhanced with Nativ** games: each has a pack with fixes and extras made for it, and each is tested with
+every release.
+
+<!-- games table: made by pipeline/packconf.py --table --write README.md -->
+| Game | Release | Title ID | Versions | Widescreen | Field of view | 1:1 mouse aim | FSR 3.1 | Online play |
+|---|---|---|---|---|---|---|---|---|
+| Killzone: Mercenary | US | PCSA00107 | 1.00, 1.12 (recommended: adds Botzone and online play) | Yes | Yes | Yes | Experimental | Yes (1.12) |
+| Uncharted: Golden Abyss | US | PCSA00029 | 1.00 | Yes | Yes | Yes | Experimental |  |
+| Unit 13 | US | PCSA00014 | 1.00 | Yes | Yes | Yes |  | Yes |
+| Shovel Knight | US | PCSE00640 | 1.00 |  |  |  |  |  |
+<!-- end of games table -->
+
+Every game plays at up to six times the Vita's resolution, and at 30 or 60 fps; 60 is experimental everywhere. The
+columns are what each game's pack adds, from its pack.toml's FEATURES, which the tests check against what the pack
+actually switches on.
 
 Each game's pack supports exact releases, recognised by the SHA-256 of the game's main program. Game-specific fixes,
 such as Killzone's physics fix or the widescreen cameras, patch code at fixed addresses, so they only fit the build
@@ -40,6 +49,11 @@ Not supported yet: other regions (EU, JP, Asia) and the later updates of Unchart
 Knight (1.08, Treasure Trove). The launcher recognises them and tells you which release it supports. It keeps an
 unsupported update, and the game runs without it. Porting a new release starts with `dev/hookmap.py`, which carried
 43 of Killzone 1.12's 46 hooks over from 1.00 by matching code.
+
+**Any other game** can be tried as an experimental one, in the library's Other games section. Nativ makes a pack for it
+from your copy (its main program and the Sony libraries it uses), with none of the game-specific work. Whether it
+starts depends on the game, and there's no support. Another release or version of an Enhanced game can be tried the
+same way, without that game's fixes and extras.
 
 ## Getting started
 
@@ -111,7 +125,6 @@ reporting a bug.
 | `dev/` | Developer tools: replays, diffs and bisects, the remote gate, tests and firmware research. |
 | `third_party/` | Dear ImGui, stb, LibAtrac9, Monocypher and the HE-VAG tables, each with its licence. |
 | `docs/` | The documentation listed below. |
-| `notes/` | Project notes, such as the checklist before this repository goes public. |
 | `assets/brand/` | The logo, wordmark and app icons, all drawn from one geometry by `make.py`. |
 
 ## Documentation
@@ -125,6 +138,11 @@ reporting a bug.
 - [Online play](docs/online.md): matchmaking, finding other players, and the encrypted links between them.
 - [The shader compiler](docs/shader-compiler.md) and [the USSE instruction set](docs/usse-isa.md): the Vita's GPU
   shaders and how we translate them.
+
+## Contributing
+
+Pull requests are open only to the maintainer, so please send issues instead: bug reports with their logs, and ideas.
+[CONTRIBUTORS.md](CONTRIBUTORS.md) names everyone whose code, ideas or analysis went into Nativ.
 
 ## Licence
 

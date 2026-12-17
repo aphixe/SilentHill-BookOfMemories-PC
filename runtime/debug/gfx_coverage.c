@@ -104,7 +104,7 @@ static const char *tex_base_name(uint32_t b) {
 }
 /* gfx_soft.c's texel_raw decodes these (gfx_gpu.c uploads through the same decoder) */
 static int tex_base_supported(uint32_t b) {
-	static const uint8_t ok[] = {0x00, 0x02, 0x04, 0x05, 0x07, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x11, 0x12, 0x15, 0x1a, 0x1b, 0x9a, 0x90, 0x91, 0x92, 0x98, 0x99, 0x85, 0x86, 0x87, 0x88, 0x80, 0x81, 0x82, 0x83};
+	static const uint8_t ok[] = {0x00, 0x02, 0x04, 0x05, 0x07, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x11, 0x12, 0x15, 0x1a, 0x1b, 0x9a, 0x90, 0x91, 0x92, 0x98, 0x99, 0x85, 0x86, 0x87, 0x88, 0x80, 0x81, 0x82, 0x83, 0x94, 0x95};
 	for (size_t i = 0; i < sizeof ok; i++) if (ok[i] == b) return 1;
 	return 0;
 }
@@ -136,10 +136,10 @@ static void named(char *buf, size_t n, const char *name, uint32_t raw) {
 static void draw_features(const GfxDraw *d, uint32_t units) {
 	char v[40];
 	/* SceGxmPrimitiveType (raw, gfx.h's gfx_prim_kind): both backends expand triangles, strips,
-	 * fans and triangle edges (filled) into triangles; points are point sprites on the software
-	 * path (the GPU path hands them to it); lines are dropped */
+	 * fans and triangle edges (filled) into triangles, points into sprites and lines into quads
+	 * (gfx.h's gfx_line_offset) */
 	static const char *const prim[] = {"TRIANGLES", "LINES", "POINTS", "TRIANGLE_STRIP", "TRIANGLE_FAN", "TRIANGLE_EDGES"};
-	int pk = gfx_prim_kind(d->prim), pok = (d->prim & ~0x1c000000u) == 0 && pk < 6 && pk != GFX_PRIM_LINES;
+	int pk = gfx_prim_kind(d->prim), pok = (d->prim & ~0x1c000000u) == 0 && pk < 6;
 	named(v, sizeof v, (d->prim & ~0x1c000000u) == 0 && pk < 6 ? prim[pk] : 0, d->prim);
 	feat("prim", v, pok, pok, pok ? 0 : "draw skipped");
 	feat("index", d->index_format ? "U32" : "U16", YES, YES, 0);
@@ -345,6 +345,12 @@ void gfxcov_draw(const GfxDraw *d) {
 	pthread_mutex_unlock(&lock);
 }
 
+void gfxcov_state(const char *key, const char *value, const char *note) {   /* libgxm state draw() settles itself: both renderers see it done */
+	if (!gfxcov_on()) return;
+	pthread_mutex_lock(&lock);
+	feat(key, value, YES, YES, note);
+	pthread_mutex_unlock(&lock);
+}
 void gfxcov_gap(const char *key, const char *value, int partial, const char *note) {
 	if (!gfxcov_on()) return;
 	pthread_mutex_lock(&lock);

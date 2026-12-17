@@ -47,7 +47,7 @@ enum {
 	SpvOpFOrdEqual = 180, SpvOpFOrdNotEqual = 182, SpvOpFOrdLessThanEqual = 188, SpvOpFOrdGreaterThan = 186,
 	SpvOpLogicalOr = 166, SpvOpLogicalAnd = 167, SpvOpLogicalNot = 168, SpvOpBitwiseXor = 198, SpvOpINotEqualB = 171,
 	SpvOpSLessThan = 177, SpvOpSLessThanEqual = 179, SpvOpSGreaterThanEqual = 175,
-	SpvOpBranch = 249, SpvOpBranchConditional = 250, SpvOpSelectionMerge = 247,
+	SpvOpBranch = 249, SpvOpBranchConditional = 250, SpvOpSelectionMerge = 247, SpvOpLoopMerge = 246, SpvOpSwitch = 251,
 	SpvOpSNegate = 126, SpvOpShiftRightArithmetic = 195, SpvOpNot = 200, SpvOpBitFieldSExtract = 202,
 	SpvOpULessThan = 176, SpvOpUGreaterThan = 172, SpvOpUMod = 137,
 	SpvOpImage = 100, SpvOpImageFetch = 95, SpvOpImageGather = 96, SpvOpImageQuerySizeLod = 103, SpvOpDPdx = 207, SpvOpDPdy = 208,
@@ -176,6 +176,7 @@ typedef struct {
 	uint32_t var_r, var_pa, var_o, var_i;        /* Private arrays */
 	uint32_t var_sa;                               /* Uniform block instance (SA) */
 	uint32_t var_p;                                 /* Private bool[4] predicates (always false: VTST/VTSTMSK unsupported here) */
+	uint32_t var_pc, var_steps, var_link;           /* Private uints: a branching program's pc, step count and return address (the loop-and-switch form) */
 	uint32_t var_idx;                                /* Private uint[2] index registers idx1/idx2 (UsseInst.idx), zero-initialised */
 	uint32_t smp_sampler[16];                          /* UniformConstant sampled-image vars actually used, 0 if unused */
 	uint32_t t_simg, t_simg_cube;                        /* their OpTypeSampledImage (2D, and a 6-layer 2D array for cube units), to OpLoad through */
@@ -195,7 +196,8 @@ typedef struct {
 	uint32_t var_vprobe; /* RECOMP_PROBE=T|P|O... (vertex mode): the vertex's snapshot travels to the fragment as a flat varying at Location nvary */
 	uint32_t probe_id;   /* RECOMP_PROBE ...@k: the register word loaded after primary instruction k (emit_frag_epilogue shows it) */
 	int pcf_unit; uint32_t pcf_du, pcf_dv;
-	int points; uint32_t var_point;   /* usse_spirv_set_points: the point-sprite variant, and its sprite-coordinate varying (vertex Output, fragment Input) */   /* usse_spirv_set_pcf: the shadow map's unit (-1 none) and this tap's UV offset (float ids, 0 for no offset) */
+	int points; uint32_t var_point;   /* usse_spirv_set_points: the point-sprite variant, and its sprite-coordinate varying (vertex Output, fragment Input) */
+	int lines; uint32_t rec_npa, rec_stride;   /* usse_spirv_set_points(2): the lines variant; a record's program words and its width (two more: the offset) */   /* usse_spirv_set_pcf: the shadow map's unit (-1 none) and this tap's UV offset (float ids, 0 for no offset) */
 	/* FRAGCOLOR_USED: gl_FragCoord, the framebuffer copy's sampled image, the 2D image type */
 	uint32_t var_frag_depth;              /* fragment: Output float FragDepth, if used */
 	int uses_depth;
@@ -588,7 +590,7 @@ static int in_mult_set_g(int bank) { return bank == BK_TEMP || bank == BK_PA || 
 static int32_t slot_off(Gen *g, int mode, int bank, int r, const int mult[4], int slot, int *supported) {
 	int is_fpi = (bank == BK_FPI); (void)supported;
 	switch (mode) {
-	case RM_EXTERNAL: return is_fpi ? r : 4 * r;   /* internal registers step one a repeat here too: Silent Hill: Book of Memories' lighting (VMAD rpt 2 to i1, then i1 and i2 read) */
+	case RM_EXTERNAL: return is_fpi ? r : 4 * r;   /* Book of Memories lighting: repeated VMAD writes i1 then i2. */
 	case RM_INTERNAL: return is_fpi ? r : 0;
 	case RM_BOTH: return is_fpi ? r : 4 * r;
 	default: { int rr = r < 0 ? 0 : r > 16 ? 16 : r; int v = g->inc[slot & 3][rr]; return in_mult_set_g(bank) ? v * mult[slot & 3] : v; }
@@ -812,8 +814,9 @@ static void emit_vtstmsk(Gen *g, const UOp *op, int *ok) {
 /* VBW: bitwise op on one 32-bit (or, sub3, 16-bit) lane; the s2 rotate/invert is folded at
  * translate time when s2 is an immediate -- usse.c's exec_vbw */
 static void emit_vbw(Gen *g, const UOp *op, int *ok) {
-	Spv *s = &g->s; static const int unit[4] = {1, 1, 1, 1};
-	for (int rep = 0; rep < op->reps; rep++) {
+	Spv *s = &g->s;
+	static const int unit[4] = {1, 1, 1, 1};
+	for (int rep = 0; rep < op->reps; rep++) {   /* usse.c's exec_vbw: the repeat count, SLMSI, one word a step */
 	int off1 = slot_off(g, op->repmode, op->s1.bank, rep, unit, 1, ok), off2 = slot_off(g, op->repmode, op->s2.bank, rep, unit, 2, ok), offd = slot_off(g, op->repmode, op->dst.bank, rep, unit, 3, ok);
 	uint32_t a = read_raw_comp(g, &op->s1, off1, 0, ok), b;
 	int rot = op->args[0] & 31;
@@ -952,93 +955,97 @@ static void imad_offsets(Gen *g, const UOp *op, int r, int off[4], int *ok) {
 	off[2] = slot_off(g, op->repmode, op->s2.bank, r, unit, 2, ok); off[3] = slot_off(g, op->repmode, op->dst.bank, r, unit, 3, ok);
 }
 /* component 0 of the operand in its decoded type, as usse.c's read_i32(.., 0): the whole word for
- * I32MAD's S32 operands, lane 0 for I16MAD's U16 and I8MAD's U8 (the interpreter is the reference;
- * whether I8MAD should see the full packed word is a question for it, not this port) */
+ * I32MAD's S32 operands, lane 0 for I16MAD's U16 (I8MAD and the SOPs read whole packed words: packed_read) */
 static uint32_t read_word(Gen *g, const UOperand *o, int off, int *ok) { return read_raw_comp(g, o, off, 0, ok); }
 static void write_word(Gen *g, const UOperand *o, int off, uint32_t v, int *ok) { write_raw_comp(g, o, off, 0, v, ok); }
-/* ---- SOP2 / SOP2M / SOP3: usse.c's exec_sop2/exec_sop2m/exec_sop3, the U8 RGBA sum of products, on floats as it does */
-static uint32_t sop_lane(Spv *s, uint32_t w, int k) { return fop2(s, SpvOpFDiv, result1(s, &s->func, SpvOpConvertUToF, t_float(s), ubits(s, w, 8 * k, 8)), c_float(s, 255.0f)); }
-static uint32_t sop_cop(Spv *s, int op, uint32_t x, uint32_t y) {
-	switch (op) { case 0: return fop2(s, SpvOpFAdd, x, y); case 1: return fop2(s, SpvOpFSub, x, y); case 2: return glsl2(s, 37 /*FMin*/, x, y); default: return glsl2(s, 40 /*FMax*/, x, y); }
+/* SOP2 / SOP2M / SOP3: usse.c's exec_sop2 / exec_sop2m / exec_sop3, op for op. Each operand is a whole RGBA word
+ * (packed_word there, as I8MAD's): its bytes as floats 0..1, colour factors and alpha factors picked by the selectors, optionally
+ * complemented, times the operand, combined by add, subtract, min or max, and packed back rounded and clamped */
+static uint32_t packed_read(Gen *g, const UOperand *o, int off, int *ok) { UOperand w = *o; w.type = TY_U32; w.negabs = 0; return read_raw_comp(g, &w, off, 0, ok); }
+static void packed_write(Gen *g, const UOperand *o, int off, uint32_t v, int *ok) { UOperand w = *o; w.type = TY_U32; write_raw_comp(g, &w, off, 0, v, ok); }
+static void sop_unpack(Gen *g, uint32_t w, uint32_t v[4]) {
+	Spv *s = &g->s;
+	for (int k = 0; k < 4; k++) v[k] = fop2(s, SpvOpFDiv, result1(s, &s->func, SpvOpConvertUToF, t_float(s), ubits(s, w, 8 * k, 8)), c_float(s, 255.0f));
 }
-static uint32_t sop_pack(Spv *s, const uint32_t v[4]) {
-	uint32_t r = c_uint(s, 0);
+static uint32_t sop_pack(Gen *g, const uint32_t v[4]) {   /* (u8_pack4: clamp, * 255, + 0.5, truncate) */
+	Spv *s = &g->s; uint32_t r = c_uint(s, 0);
 	for (int k = 0; k < 4; k++) {
-		uint32_t cl = glsl2(s, 37, glsl2(s, 40, v[k], c_float(s, 0.0f)), c_float(s, 1.0f));
-		uint32_t u = result1(s, &s->func, SpvOpConvertFToU, t_uint(s), fop2(s, SpvOpFAdd, fop2(s, SpvOpFMul, cl, c_float(s, 255.0f)), c_float(s, 0.5f)));
-		r = uop2(s, SpvOpBitwiseOr, r, uop2(s, SpvOpShiftLeftLogical, u, c_uint(s, 8u * k)));
+		uint32_t q = result1(s, &s->func, SpvOpConvertFToU, t_uint(s), fop2(s, SpvOpFAdd, fop2(s, SpvOpFMul, fclamp(s, v[k], 0.0f, 1.0f), c_float(s, 255.0f)), c_float(s, 0.5f)));
+		r = uop2(s, SpvOpBitwiseOr, r, k ? uop2(s, SpvOpShiftLeftLogical, q, c_uint(s, 8u * k)) : q);
 	}
 	return r;
 }
-static uint32_t sop_comp(Spv *s, uint32_t v) { return fop2(s, SpvOpFSub, c_float(s, 1.0f), v); }
+static uint32_t sop_cop(Gen *g, int op, uint32_t x, uint32_t y) {   /* (cop_eval) */
+	Spv *s = &g->s;
+	switch (op) { case 0: return fop2(s, SpvOpFAdd, x, y); case 1: return fop2(s, SpvOpFSub, x, y); case 2: return glsl2(s, GLSLFMin, x, y); default: return glsl2(s, GLSLFMax, x, y); }
+}
+static uint32_t sop_cmp(Gen *g, uint32_t x) { return fop2(&g->s, SpvOpFSub, c_float(&g->s, 1.0f), x); }   /* the complement modifier */
 static void emit_sop2(Gen *g, const UOp *op, int *ok) {
-	Spv *s = &g->s; uint32_t zero = c_float(s, 0.0f);
+	static const int unit[4] = {1, 1, 1, 1};
+	uint32_t zero = c_float(&g->s, 0.0f);
 	for (int r = 0; r < op->reps; r++) {
-		int off[4]; imad_offsets(g, op, r, off, ok);
-		uint32_t w1 = read_word(g, &op->s1, off[1], ok), w2 = read_word(g, &op->s2, off[2], ok);
+		int off1 = slot_off(g, op->repmode, op->s1.bank, r, unit, 1, ok), off2 = slot_off(g, op->repmode, op->s2.bank, r, unit, 2, ok), offd = slot_off(g, op->repmode, op->dst.bank, r, unit, 3, ok);
+		uint32_t w1 = packed_read(g, &op->s1, off1, ok), w2 = packed_read(g, &op->s2, off2, ok);
 		if (!*ok) return;
-		uint32_t c1[4], c2[4]; for (int k = 0; k < 4; k++) { c1[k] = sop_lane(s, w1, k); c2[k] = sop_lane(s, w2, k); if (op->s1.negabs & 1) c1[k] = sop_comp(s, c1[k]); }
+		uint32_t v1[4], v2[4]; sop_unpack(g, w1, v1); sop_unpack(g, w2, v2);
+		if (op->s1.negabs & 1) for (int k = 0; k < 4; k++) v1[k] = sop_cmp(g, v1[k]);
 		int csel1 = op->args[0] & 0xFF, cmod1 = op->args[0] & 0x100, csel2 = op->args[1] & 0xFF, cmod2 = op->args[1] & 0x100;
 		int asel1 = op->args[2] & 0xFF, amod1 = op->args[2] & 0x100, asel2 = op->args[3] & 0xFF, amod2 = op->args[3] & 0x100;
 		uint32_t out[4];
 		for (int k = 0; k < 3; k++) {
-			uint32_t f1 = csel1 == 1 ? c1[k] : csel1 == 2 ? c2[k] : csel1 == 3 ? c1[3] : csel1 == 4 ? c2[3] : zero;
-			uint32_t f2 = csel2 == 1 ? c1[k] : csel2 == 2 ? c2[k] : csel2 == 3 ? c1[3] : csel2 == 4 ? c2[3] : zero;
-			if (cmod1) f1 = sop_comp(s, f1);
-			if (cmod2) f2 = sop_comp(s, f2);
-			out[k] = sop_cop(s, op->sub, fop2(s, SpvOpFMul, f1, c1[k]), fop2(s, SpvOpFMul, f2, c2[k]));
+			uint32_t f1 = csel1 == 1 ? v1[k] : csel1 == 2 ? v2[k] : csel1 == 3 ? v1[3] : csel1 == 4 ? v2[3] : zero;
+			uint32_t f2 = csel2 == 1 ? v1[k] : csel2 == 2 ? v2[k] : csel2 == 3 ? v1[3] : csel2 == 4 ? v2[3] : zero;
+			if (cmod1) f1 = sop_cmp(g, f1); if (cmod2) f2 = sop_cmp(g, f2);
+			out[k] = sop_cop(g, op->sub, fop2(&g->s, SpvOpFMul, f1, v1[k]), fop2(&g->s, SpvOpFMul, f2, v2[k]));
 		}
-		uint32_t a1 = asel1 == 1 ? c1[3] : asel1 == 2 ? c2[3] : zero, a2 = asel2 == 1 ? c1[3] : asel2 == 2 ? c2[3] : zero;
-		if (amod1) a1 = sop_comp(s, a1);
-		if (amod2) a2 = sop_comp(s, a2);
-		out[3] = sop_cop(s, op->sub2, fop2(s, SpvOpFMul, a1, c1[3]), fop2(s, SpvOpFMul, a2, c2[3]));
-		write_word(g, &op->dst, off[3], sop_pack(s, out), ok);
+		uint32_t af1 = asel1 == 1 ? v1[3] : asel1 == 2 ? v2[3] : zero, af2 = asel2 == 1 ? v1[3] : asel2 == 2 ? v2[3] : zero;
+		if (amod1) af1 = sop_cmp(g, af1); if (amod2) af2 = sop_cmp(g, af2);
+		out[3] = sop_cop(g, op->sub2, fop2(&g->s, SpvOpFMul, af1, v1[3]), fop2(&g->s, SpvOpFMul, af2, v2[3]));
+		packed_write(g, &op->dst, offd, sop_pack(g, out), ok);
 	}
 }
 static void emit_sop2m(Gen *g, const UOp *op, int *ok) {
-	Spv *s = &g->s; uint32_t zero = c_float(s, 0.0f);
-	uint32_t w1 = read_word(g, &op->s1, 0, ok), w2 = read_word(g, &op->s2, 0, ok), old = read_word(g, &op->dst, 0, ok);
+	uint32_t zero = c_float(&g->s, 0.0f);
+	uint32_t w1 = packed_read(g, &op->s1, 0, ok), w2 = packed_read(g, &op->s2, 0, ok), wd = packed_read(g, &op->dst, 0, ok);
 	if (!*ok) return;
+	uint32_t v1[4], v2[4], old[4]; sop_unpack(g, w1, v1); sop_unpack(g, w2, v2); sop_unpack(g, wd, old);
 	int sel1 = op->args[0] & 0xFF, mod1 = op->args[0] & 0x100, sel2 = op->args[1] & 0xFF, mod2 = op->args[1] & 0x100;
-	uint32_t a[4], b[4], t1[4], t2[4], res[4];
-	for (int k = 0; k < 4; k++) { a[k] = sop_lane(s, w1, k); b[k] = sop_lane(s, w2, k); }
+	uint32_t t1[4], t2[4], fin[4];
 	for (int k = 0; k < 4; k++) {
-		uint32_t f1 = sel1 == 2 ? a[k] : sel1 == 3 ? a[3] : sel1 == 6 ? b[k] : sel1 == 7 ? b[3] : zero;
-		uint32_t f2 = sel2 == 2 ? a[k] : sel2 == 3 ? a[3] : sel2 == 6 ? b[k] : sel2 == 7 ? b[3] : zero;
-		if (mod1) f1 = sop_comp(s, f1);
-		if (mod2) f2 = sop_comp(s, f2);
-		t1[k] = fop2(s, SpvOpFMul, f1, a[k]); t2[k] = fop2(s, SpvOpFMul, f2, b[k]);
+		uint32_t f1 = sel1 == 2 ? v1[k] : sel1 == 3 ? v1[3] : sel1 == 6 ? v2[k] : sel1 == 7 ? v2[3] : zero;
+		uint32_t f2 = sel2 == 2 ? v1[k] : sel2 == 3 ? v1[3] : sel2 == 6 ? v2[k] : sel2 == 7 ? v2[3] : zero;
+		if (mod1) f1 = sop_cmp(g, f1); if (mod2) f2 = sop_cmp(g, f2);
+		t1[k] = fop2(&g->s, SpvOpFMul, f1, v1[k]); t2[k] = fop2(&g->s, SpvOpFMul, f2, v2[k]);
 	}
-	for (int k = 0; k < 4; k++) res[k] = (op->mask & (1 << k)) ? sop_cop(s, k < 3 ? op->sub : op->sub2, t1[k], t2[k]) : sop_lane(s, old, k);
-	write_word(g, &op->dst, 0, sop_pack(s, res), ok);
+	for (int k = 0; k < 4; k++) fin[k] = (op->mask & (1 << k)) ? sop_cop(g, k < 3 ? op->sub : op->sub2, t1[k], t2[k]) : old[k];
+	packed_write(g, &op->dst, 0, sop_pack(g, fin), ok);
 }
 static void emit_sop3(Gen *g, const UOp *op, int *ok) {
-	Spv *s = &g->s; uint32_t zero = c_float(s, 0.0f);
-	uint32_t w0 = read_word(g, &op->s0, 0, ok), w1 = read_word(g, &op->s1, 0, ok), w2 = read_word(g, &op->s2, 0, ok);
+	uint32_t zero = c_float(&g->s, 0.0f);
+	uint32_t w0 = packed_read(g, &op->s0, 0, ok), w1 = packed_read(g, &op->s1, 0, ok), w2 = packed_read(g, &op->s2, 0, ok);
 	if (!*ok) return;
-	uint32_t c0[4], c1[4], c2[4]; for (int k = 0; k < 4; k++) { c0[k] = sop_lane(s, w0, k); c1[k] = sop_lane(s, w1, k); c2[k] = sop_lane(s, w2, k); }
-	int csel1 = op->args[0] & 0xFF, cmod1 = op->args[0] & 0x100, csel2 = op->args[1] & 0xFF, cmod2 = op->args[1] & 0x100, asel1 = op->args[2] & 0xFF, amod1 = op->args[2] & 0x100;
+	uint32_t v0[4], v1[4], v2[4]; sop_unpack(g, w0, v0); sop_unpack(g, w1, v1); sop_unpack(g, w2, v2);
+	int csel1 = op->args[0] & 0xFF, cmod1 = op->args[0] & 0x100, csel2 = op->args[1] & 0xFF, cmod2 = op->args[1] & 0x100;
+	int asel1 = op->args[2] & 0xFF, amod1 = op->args[2] & 0x100;
 	uint32_t out[4];
 	for (int k = 0; k < 3; k++) {
-		uint32_t f1 = csel1 == 2 ? c1[k] : csel1 == 3 ? c1[3] : csel1 == 4 ? c0[k] : csel1 == 5 ? c0[3] : csel1 == 6 ? c2[k] : csel1 == 7 ? c2[3] : zero;
-		uint32_t f2 = csel2 == 2 ? c1[k] : csel2 == 3 ? c1[3] : csel2 == 4 ? c0[k] : csel2 == 5 ? c0[3] : csel2 == 6 ? c2[k] : csel2 == 7 ? c2[3] : zero;
-		if (cmod1) f1 = sop_comp(s, f1);
-		if (cmod2) f2 = sop_comp(s, f2);
-		out[k] = sop_cop(s, op->sub, fop2(s, SpvOpFMul, f1, c1[k]), fop2(s, SpvOpFMul, f2, c2[k]));
+		uint32_t f1 = csel1 == 2 ? v1[k] : csel1 == 3 ? v1[3] : csel1 == 4 ? v0[k] : csel1 == 5 ? v0[3] : csel1 == 6 ? v2[k] : csel1 == 7 ? v2[3] : zero;
+		uint32_t f2 = csel2 == 2 ? v1[k] : csel2 == 3 ? v1[3] : csel2 == 4 ? v0[k] : csel2 == 5 ? v0[3] : csel2 == 6 ? v2[k] : csel2 == 7 ? v2[3] : zero;
+		if (cmod1) f1 = sop_cmp(g, f1); if (cmod2) f2 = sop_cmp(g, f2);
+		out[k] = sop_cop(g, op->sub, fop2(&g->s, SpvOpFMul, f1, v1[k]), fop2(&g->s, SpvOpFMul, f2, v2[k]));
 	}
-	uint32_t a1 = asel1 == 1 ? c0[3] : asel1 == 2 ? c1[3] : asel1 == 3 ? c2[3] : zero;
-	uint32_t a2 = csel2 == 2 || csel2 == 3 ? c1[3] : csel2 == 4 || csel2 == 5 ? c0[3] : csel2 == 6 || csel2 == 7 ? c2[3] : zero;
-	if (amod1) a1 = sop_comp(s, a1);
-	if (cmod2) a2 = sop_comp(s, a2);
-	out[3] = sop_cop(s, op->sub2, fop2(s, SpvOpFMul, a1, c1[3]), fop2(s, SpvOpFMul, a2, c2[3]));
-	write_word(g, &op->dst, 0, sop_pack(s, out), ok);
+	uint32_t af1 = asel1 == 1 ? v0[3] : asel1 == 2 ? v1[3] : asel1 == 3 ? v2[3] : zero;
+	uint32_t af2 = (csel2 == 2 || csel2 == 3) ? v1[3] : (csel2 == 4 || csel2 == 5) ? v0[3] : (csel2 == 6 || csel2 == 7) ? v2[3] : zero;
+	if (amod1) af1 = sop_cmp(g, af1); if (cmod2) af2 = sop_cmp(g, af2);   /* (cmod2 for the second alpha factor too, as Vita3K) */
+	out[3] = sop_cop(g, op->sub2, fop2(&g->s, SpvOpFMul, af1, v1[3]), fop2(&g->s, SpvOpFMul, af2, v2[3]));
+	packed_write(g, &op->dst, 0, sop_pack(g, out), ok);
 }
 static void emit_i8mad(Gen *g, const UOp *op, int *ok) {
 	Spv *s = &g->s;
 	for (int r = 0; r < op->reps; r++) {
 		int off[4]; imad_offsets(g, op, r, off, ok);
-		UOperand s0 = op->s0; s0.negabs = 0;   /* s0's negate selects subtract below, as usse.c */
-		uint32_t w0 = read_word(g, &s0, off[0], ok), w1 = read_word(g, &op->s1, off[1], ok), w2 = read_word(g, &op->s2, off[2], ok);
+		/* whole packed words in and out, s0's negate selecting subtract below (usse.c's packed_word) */
+		uint32_t w0 = packed_read(g, &op->s0, off[0], ok), w1 = packed_read(g, &op->s1, off[1], ok), w2 = packed_read(g, &op->s2, off[2], ok);
 		if (!*ok) return;
 		int csel0 = op->sub & 3, asel0 = op->sub2 & 1, csel1 = (op->sub2 >> 1) & 1, csel2 = (op->sub2 >> 2) & 1;
 		uint32_t rep = c_uint(s, 0x010101u), rep4 = c_uint(s, 0x01010101u);
@@ -1057,7 +1064,7 @@ static void emit_i8mad(Gen *g, const UOp *op, int *ok) {
 			uint32_t cl = result3(s, &s->func, SpvOpSelect, t_uint(s), result2(s, &s->func, SpvOpUGreaterThan, t_bool(s), lo, c_uint(s, 255)), c_uint(s, 255), lo);
 			result = uop2(s, SpvOpBitwiseOr, result, uop2(s, SpvOpShiftLeftLogical, cl, c_uint(s, 8u * lane)));
 		}
-		write_word(g, &op->dst, off[3], result, ok);
+		packed_write(g, &op->dst, off[3], result, ok);
 	}
 }
 static void emit_i16mad(Gen *g, const UOp *op, int *ok) {
@@ -1123,7 +1130,7 @@ void usse_spirv_key(const UsseProgram *prog, const UsseFragLayout *fl, const uin
 	if (fl) for (int i = 0; i < fl->niters; i++) if (fl->iters[i].is_tex && fl->iters[i].tex_unit >= 0 && fl->iters[i].tex_unit < 16) used |= 1u << fl->iters[i].tex_unit;
 	if (cube_mask) *cube_mask &= used;
 	if (snap_mask) *snap_mask &= used;
-	if (color_kind && *color_kind >= 0) *color_kind = fl && (fl->color_type == TY_U32 || fl->color_type == TY_S32) && (*color_kind == 1 || *color_kind == 2) ? *color_kind : 0;   /* (emit_frag_epilogue: raw words by kind 1, 2, else bytes) */
+	if (color_kind && *color_kind >= 0) *color_kind = *color_kind == 5 || *color_kind == 6 ? *color_kind : fl && (fl->color_type == TY_U32 || fl->color_type == TY_S32) && (*color_kind == 1 || *color_kind == 2) ? *color_kind : 0;   /* (emit_frag_epilogue: raw words by kind 1, 2, else bytes; kind 5 packs every colour; kind 6: half floats packed in an F32F32 surface's words) */
 }
 uint32_t usse_spirv_predict_cube(const UsseProgram *prog, const UsseFragLayout *fl, const uint32_t sa_tex_unit[256]) {
 	uint32_t m = 0; int n = 0; const UOp *code = usse_program_code(prog, 0, &n);
@@ -1206,34 +1213,10 @@ static uint32_t cube_coord(Gen *g, uint32_t u, uint32_t v, uint32_t w3, uint32_t
 	return result3(s, &s->func, SpvOpCompositeConstruct, t_vec(s, tf, 3), su, sv, face);
 }
 static uint32_t sample_lod(Gen *g, int slot, int unit, uint32_t coord, int lod_mode, uint32_t lodv, const uint32_t *grad);   /* (below, with srgb_fixup) */
-static void emit_smp_at(Gen *g, const UOp *op, int unit, int slot, int *ok);
 static void emit_smp(Gen *g, const UOp *op, const uint32_t sa_tex_unit[256], int *ok) {
 	Spv *s = &g->s;
-	if (op->s1.bank != BK_IMM && op->s1.bank != BK_SA) {
-		uint32_t idx = read_raw_comp(g, &op->s1, 0, 0, ok);
-		if (!*ok) return;
-		int any = 0, want_cube = op->sub == 2;
-		for (int k = 0; k < 16; k++) {
-			int unit = (int)(sa_tex_unit[128 + k] & 0xFF), slot = unit < 16 ? sampler_slot(g, unit) : -1;
-			if (slot < 0 || (slot_is_cube(g, slot) != 0) != want_cube) continue;
-			uint32_t then = nid(s), merge = nid(s);
-			uint32_t hit = result2(s, &s->func, SpvOpIEqual, t_bool(s), idx, c_uint(s, (uint32_t)k));
-			INS(&s->func, SpvOpSelectionMerge, merge, 0);
-			INS(&s->func, SpvOpBranchConditional, hit, then, merge);
-			INS(&s->func, SpvOpLabel, then);
-			emit_smp_at(g, op, unit, slot, ok);
-			INS(&s->func, SpvOpBranch, merge); INS(&s->func, SpvOpLabel, merge);
-			any = 1;
-		}
-		if (!any) { if (!g->why[0]) snprintf(g->why, sizeof g->why, "SMP: no sampler for the texture buffer index in bank %d num %d", op->s1.bank, op->s1.num); *ok = 0; }
-		return;
-	}
 	int unit = resolve_smp_unit(op, sa_tex_unit), slot = unit < 0 ? -1 : sampler_slot(g, unit);
-	emit_smp_at(g, op, unit, slot, ok);
-}
-static void emit_smp_at(Gen *g, const UOp *op, int unit, int slot, int *ok) {
-	Spv *s = &g->s;
-	if (slot < 0) { if (!g->why[0]) snprintf(g->why, sizeof g->why, "SMP: texture unit %d has no sampler slot (s1 bank %d num %d, %d samplers)", unit, op->s1.bank, op->s1.num, g->nsmp); *ok = 0; return; }   /* samplers are pre-declared from a prescan before the walk starts */
+	if (slot < 0) { if (!g->why[0]) snprintf(g->why, sizeof g->why, "SMP: texture unit %d (operand bank %d.%d) has no sampler slot", unit, op->s1.bank, op->s1.num); *ok = 0; return; }   /* samplers are pre-declared from a prescan before the walk starts */
 	uint32_t u = read_comp_f(g, &op->s0, 0, 0, ok), v = read_comp_f(g, &op->s0, 0, 1, ok);
 	if (!*ok) return;
 	uint32_t coord, grad[2] = {0, 0};
@@ -1305,9 +1288,27 @@ static void emit_depthf(Gen *g, const UOp *op, int *ok) {
  * VDP into pa10.y (pa11) -- taken as the pointer's writer, every skinned caster fell to the CPU */
 static int writes_word(const UOp *w, int bank, int word) {
 	if (w->dst.bank != bank) return 0;
+	if (w->op == OP_VBW) {   /* one 32-bit word a repeat, whatever its mask says (usse.c exec_vbw): Assassin's Creed III: Liberation's
+	                          * skinning builds the bone index with VBWs into pa0-pa2 between the I32MAD that forms the pointer in pa5
+	                          * and its LDST -- taken as writing pa2-pa5, every skinned mesh fell to the CPU and a level ran at a few fps.
+	                          * (SMLSI mode without the program at hand: a wider guess; ldst_pointer_sa has it: vbw_writes_word) */
+		const int n = w->reps > 0 ? w->reps : 1;
+		return word >= w->dst.num && word < w->dst.num + (w->repmode == RM_SLMSI ? 4 * n : n);
+	}
 	if (!w->mask || w->op == OP_LDST || w->op == OP_I32MAD || w->op == OP_I32MAD2 || w->op == OP_I16MAD || w->op == OP_I8MAD) return w->dst.num == word;
 	int lpw = lpw_of(w->dst.type);
 	for (int c = 0; c < 4; c++) if ((w->mask >> c) & 1 && w->dst.num + c / lpw == word) return 1;
+	return 0;
+}
+static void sm_state_apply(int8_t inc[4][17], const UOp *op);   /* (below) */
+/* the words code[j] (a VBW) writes: one a repeat, at dst + the repeat's destination offset -- in SMLSI mode the increments in
+ * force there, which are the program-order state (as the translation fixes them) */
+static int vbw_writes_word(const UOp *code, int j, int word) {
+	const UOp *w = &code[j]; const int n = w->reps > 0 ? w->reps : 1;
+	if (w->repmode != RM_SLMSI) return word >= w->dst.num && word < w->dst.num + n;
+	int8_t inc[4][17]; for (int sl = 0; sl < 4; sl++) for (int r = 0; r <= 16; r++) inc[sl][r] = (int8_t)r;
+	for (int k = 0; k < j; k++) if (code[k].op == OP_SMLSI || code[k].op == OP_SMBO) sm_state_apply(inc, &code[k]);
+	for (int r = 0; r < n && r <= 16; r++) if (w->dst.num + inc[3][r] == word) return 1;
 	return 0;
 }
 static int ldst_pointer_sa(const UOp *code, int i) {
@@ -1316,8 +1317,8 @@ static int ldst_pointer_sa(const UOp *code, int i) {
 	if (op->s0.bank != BK_PA && op->s0.bank != BK_TEMP && op->s0.bank != BK_O) return -1;   /* (an output register as scratch: Killzone's skinned meshes form the bone pointer in o0-o2) */
 	for (int j = i - 1; j >= 0; j--) {   /* the latest writer of the base register */
 		const UOp *w = &code[j];
-		if (w->op == OP_RET || w->op == OP_NOP || w->op == OP_SMLSI || w->op == OP_SMBO || w->op == OP_BR || w->op == OP_KILL) continue;
-		if (!writes_word(w, op->s0.bank, op->s0.num)) continue;
+		if (w->op == OP_NOP || w->op == OP_SMLSI || w->op == OP_SMBO || w->op == OP_BR || w->op == OP_KILL) continue;
+		if (w->op == OP_VBW ? w->dst.bank != op->s0.bank || !vbw_writes_word(code, j, op->s0.num) : !writes_word(w, op->s0.bank, op->s0.num)) continue;
 		if (w->op == OP_I32MAD && w->sub2 == 2 && w->s2.bank == BK_SA) return w->s2.num;   /* a full-width addend from SA: the pointer */
 		if (w->op == OP_I32MAD2 && !w->sub2 && w->s2.bank == BK_SA && !(w->s2.negabs & 1)) return w->s2.num;   /* I32MAD2's addend is always whole (Killzone's quarter-res pass: (960y + x) * 32 + SA11) */
 		return -1;
@@ -1664,7 +1665,6 @@ static void emit_sample_nondep(Gen *g, const UsseIter *it, const uint32_t sa_tex
  * barycentric blend). Packing follows usse_pack_iter: F16 or F32 per the iterator's format. */
 static void emit_frag_prologue(Gen *g, const uint32_t sa_tex_unit[256], int *ok) {
 	const UsseFragLayout *fl = g->fl; if (!fl || (!g->vl && !canon_vary)) { if (!g->why[0]) snprintf(g->why, sizeof g->why, "no %s layout", fl ? "vertex" : "fragment"); *ok = 0; return; }
-	if (getenv("RECOMP_ITER_LOG")) for (int i = 0; i < fl->niters; i++) { const UsseIter *it = &fl->iters[i]; fprintf(stderr, "iter %d: pa %d tex %d unit %d slot %d src %d proj %d sem %d comps %d stor %d fmt %d pc %d\n", i, it->pa, it->is_tex, it->tex_unit, it->tex_unit >= 0 && it->tex_unit < 16 ? sampler_slot(g, it->tex_unit) : -1, it->tex_coord_src, it->tex_proj, it->semantic, it->comps, it->storage, it->result_fmt, it->point_coord); }
 	for (int i = 0; i < fl->niters && *ok; i++) {
 		const UsseIter *it = &fl->iters[i];
 		if (it->is_tex) { emit_sample_nondep(g, it, sa_tex_unit, ok); continue; }
@@ -1724,11 +1724,11 @@ void usse_spirv_set_fetch_zero(int mode) { fetch_zero_next = mode; }
 void usse_spirv_set_pcf(int unit, int taps) { pcf_unit_next = unit; pcf_taps_next = taps; }
 static int motion_next;
 void usse_spirv_set_motion(int on) { motion_next = on; }
-static int points_next;   /* usse_spirv_set_points: the next translation's */
+static int points_next;   /* usse_spirv_set_points: the next translation's (1 point sprites, 2 lines) */
 static int probe_off_next;   /* usse_spirv_set_probe_off: the next translation leaves RECOMP_PROBE out (RECOMP_PROBE_FPROG names another program) */
 void usse_spirv_set_probe_off(int off) { probe_off_next = off != 0; }
 static const char *probe_env(void) { return probe_off_next ? 0 : getenv("RECOMP_PROBE"); }
-void usse_spirv_set_points(int on) { points_next = on != 0; }
+void usse_spirv_set_points(int on) { points_next = on == 2 ? 2 : on != 0; }
 /* a colour (vec4) into the colour register lanes in their declared type (integer types normalized): usse_preload_color */
 static void emit_frag_color_preload(Gen *g, uint32_t texel, int *ok) {
 	const UsseFragLayout *fl = g->fl; Spv *s = &g->s;
@@ -1736,6 +1736,14 @@ static void emit_frag_color_preload(Gen *g, uint32_t texel, int *ok) {
 	o.bank = (uint8_t)(fl->native_color ? BK_O : BK_PA); o.num = (uint16_t)fl->color_pa_start; o.type = (uint8_t)fl->color_type;
 	for (int k = 0; k < 4; k++) o.swiz[k] = (uint8_t)k;
 	int n = fl->color_comps > 0 ? fl->color_comps : 4;
+	if (g->color_kind == 6 && o.type == TY_F16) {   /* an F32F32 surface holding two halves a word (kind 6, as the epilogue
+		 * stores them): its words back as they are. Converted as floats, Assassin's Creed III: Liberation's puddles, which
+		 * blend into the scene buffer in the shader, covered the street under them with noise (2026-11-23) */
+		UOperand ow = o; ow.type = TY_U32;
+		for (int w = 0; w < (n + 1) / 2 && *ok; w++)
+			write_raw_comp(g, &ow, 0, w, result1(s, &s->func, SpvOpBitcast, t_uint(s), composite_extract1(s, t_float(s), texel, (uint32_t)w)), ok);
+		return;
+	}
 	int norm = o.type == TY_U8 || o.type == TY_S8 || o.type == TY_U16 || o.type == TY_S16;
 	for (int c = 0; c < n && c < 4 && *ok; c++) {
 		uint32_t v = composite_extract1(s, t_float(s), texel, (uint32_t)c);
@@ -1805,11 +1813,22 @@ static void emit_frag_epilogue(Gen *g, int *ok) {
 		}
 	}
 	uint32_t comp[4];
+	if (g->color_kind == 6 && o.type == TY_F16) {   /* more half floats than an F32F32 surface has channels (gfx_gpu.c picks kind 6):
+		 * the pixel back end stores the output words as they are, two halves a word, into the surface's R32G32 (gfx_soft.c's
+		 * shade_interp, Assassin's Creed III: Liberation's scene buffer) */
+		UOperand ow = o; ow.type = TY_U32;
+		const int nw = (n + 1) / 2;
+		for (int c = 0; c < 4; c++) comp[c] = c < nw ? result1(s, &s->func, SpvOpBitcast, t_float(s), read_raw_comp(g, &ow, 0, c, ok)) : c_float(s, c == 3 ? 1.0f : 0.0f);
+		if (!*ok) return;
+		uint32_t id = nid(s); INS(&s->func, SpvOpCompositeConstruct, t_vec(s, t_float(s), 4), id, comp[0], comp[1], comp[2], comp[3]);
+		store(s, g->var_frag_color, id);
+		return;
+	}
 	if (o.type == TY_U32 || o.type == TY_S32) {   /* raw words (Unit 13's packed G-buffer): placed so the target holds the bits */
 		uint32_t w[4];
 		for (int k = 0; k < 4; k++) w[k] = k < n ? read_raw_comp(g, &o, 0, k, ok) : c_uint(s, 0);
 		for (int c = 0; c < 4; c++) {
-			if (g->color_kind == 2) comp[c] = result1(s, &s->func, SpvOpBitcast, t_float(s), w[c]);                 /* RGBA32F: a word a channel */
+			if (g->color_kind == 2 || g->color_kind == 5) comp[c] = result1(s, &s->func, SpvOpBitcast, t_float(s), w[c]);   /* RGBA32F / R32G32, and a raw-word F16F16F16F16 target's R32G32: a word a channel */
 			else if (g->color_kind == 1) comp[c] = half_to_float_spv(s, extract_lane_spv(s, w[c / 2], TY_F16, c & 1));   /* RGBA16F: halves */
 			else comp[c] = fop2(s, SpvOpFDiv, result1(s, &s->func, SpvOpConvertUToF, t_float(s), extract_lane_spv(s, w[0], TY_U8, c)), c_float(s, 255.0f));   /* RGBA8: bytes */
 		}
@@ -1825,6 +1844,12 @@ static void emit_frag_epilogue(Gen *g, int *ok) {
 		comp[c] = norm ? lane_to_float_norm_spv(s, raw, o.type) : lane_to_float_spv(s, raw, o.type);
 	}
 	if (!*ok) return;
+	if (g->color_kind == 5) {   /* a raw-word target (gfx_gpu.c TK_RAW): the colour as its F16F16F16F16 surface holds it, two halves a word */
+		uint32_t tf = t_float(s), tu = t_uint(s), v2 = t_vec(s, tf, 2);
+		uint32_t h01 = result3(s, &s->func, SpvOpExtInst, tu, s->glsl_ext, 58 /*PackHalf2x16*/, result2(s, &s->func, SpvOpCompositeConstruct, v2, comp[0], comp[1]));
+		uint32_t h23 = result3(s, &s->func, SpvOpExtInst, tu, s->glsl_ext, 58 /*PackHalf2x16*/, result2(s, &s->func, SpvOpCompositeConstruct, v2, comp[2], comp[3]));
+		comp[0] = result1(s, &s->func, SpvOpBitcast, tf, h01); comp[1] = result1(s, &s->func, SpvOpBitcast, tf, h23); comp[2] = comp[3] = c_float(s, 0);
+	}
 	uint32_t id = nid(s); INS(&s->func, SpvOpCompositeConstruct, t_vec(s, t_float(s), 4), id, comp[0], comp[1], comp[2], comp[3]);
 	store(s, g->var_frag_color, id);
 }
@@ -1843,6 +1868,27 @@ static void emit_vert_epilogue(Gen *g, int *ok) {
 	uint32_t vz = load(s, t_vec(s, t_float(s), 4), pz);
 	uint32_t zoff = composite_extract1(s, t_float(s), vz, 0), zscale = composite_extract1(s, t_float(s), vz, 1);
 	pos[2] = fop2(s, SpvOpFAdd, fop2(s, SpvOpFMul, zoff, pos[3]), fop2(s, SpvOpFMul, zscale, pos[2]));
+	if (g->lines && !g->pos_only) {   /* lines (usse_spirv_set_points 2): this corner's offset across its line, in target pixels, from the two
+		 * words after its record's program words (gfx_gpu.c packs them), into x/w and y/w units by the draw's pixel scale
+		 * (SA slot 4's first two words), times w; before the disabled viewport's pixel mapping below, as gfx_soft.c's
+		 * render_lines_interp moves its vertices */
+		uint32_t tu = t_uint(s), tf = t_float(s);
+		uint32_t base = uop2(s, SpvOpIAdd, uop2(s, SpvOpIMul, g->vindex, c_uint(s, g->rec_stride)), c_uint(s, g->rec_npa));
+		for (int k = 0; k < 2; k++) {
+			uint32_t off = result1(s, &s->func, SpvOpBitcast, tf, load(s, tu, access2(s, g->ptr_vin_u, g->var_vin, c_uint(s, 0), uop2(s, SpvOpIAdd, base, c_uint(s, (uint32_t)k)))));
+			uint32_t pw = nid(s); INS(&s->func, SpvOpAccessChain, g->ptr_sa_u, pw, g->var_sa, c_uint(s, 4), c_uint(s, (uint32_t)k));
+			uint32_t scale = result1(s, &s->func, SpvOpBitcast, tf, load(s, tu, pw));
+			pos[k] = fop2(s, SpvOpFAdd, pos[k], fop2(s, SpvOpFMul, fop2(s, SpvOpFMul, off, scale), pos[3]));
+		}
+	}
+	if (!g->points) {   /* SCE_GXM_VIEWPORT_DISABLED (gfx_gpu.c gives the draw the whole target as its viewport and 2/W, 2/H in
+		 * viewport_z[2..3]): the position is in target pixels, y down, and becomes clip space here, x*2/W - w and w - y*2/H.
+		 * Taken 1:1 through a (-1,-1,2,2) viewport, the host clipped it to |x|,|y| <= w first: a 960x544 quad kept a pixel */
+		uint32_t tf = t_float(s), tb = t_bool(s), kx = composite_extract1(s, tf, vz, 2), ky = composite_extract1(s, tf, vz, 3);
+		uint32_t on = result2(s, &s->func, SpvOpFOrdNotEqual, tb, kx, c_float(s, 0.0f));
+		pos[0] = result3(s, &s->func, SpvOpSelect, tf, on, fop2(s, SpvOpFSub, fop2(s, SpvOpFMul, pos[0], kx), pos[3]), pos[0]);
+		pos[1] = result3(s, &s->func, SpvOpSelect, tf, on, fop2(s, SpvOpFSub, pos[3], fop2(s, SpvOpFMul, pos[1], ky)), pos[1]);
+	}
 	if (g->pos_only) {   /* the motion variant's second run: its position, nothing else */
 		uint32_t id = nid(s); INS(&s->func, SpvOpCompositeConstruct, t_vec(s, t_float(s), 4), id, pos[0], pos[1], pos[2], pos[3]);
 		store(s, g->var_mv_prev, id); return;
@@ -2080,6 +2126,38 @@ static void emit_vertex_fetch(Gen *g, const UsseVfLayout *vf, int npa, int *ok) 
 	if (vf->instance_reg >= 0 && vf->instance_reg < npa) store(s, access1(s, g->ptr_priv_u, g->var_pa, c_uint(s, (uint32_t)vf->instance_reg)), zero_w);
 }
 
+
+/* SMLSI/SMBO's register-increment state (Gen.inc): ports usse.c's run_program handling */
+static void sm_state_apply(int8_t inc[4][17], const UOp *op) {
+	if (op->op == OP_SMBO) { for (int sl = 0; sl < 4; sl++) for (int r = 0; r <= 16; r++) inc[sl][r] = (int8_t)(r + op->args[sl]); return; }
+	for (int sl = 0; sl < 4; sl++) {
+		int v = op->args[sl], k = (int8_t)(v & 0xFF), mode2 = (v >> 8) & 1;
+		if (!mode2) for (int r = 0; r <= 16; r++) inc[sl][r] = (int8_t)(r * k);
+		else for (int r = 0; r < 4; r++) inc[sl][r] = (int8_t)((k >> (2 * r)) & 3);
+	}
+}
+/* the loop-around-a-switch form with SMLSI/SMBO past the first block: their state is fixed at translate time, in program
+ * order, which is what every path sees when each taken branch arrives with the state its target has in program order
+ * (fall-throughs always do). Assassin's Creed III: Liberation's water shader sets an increment for one instruction inside
+ * an else-block and puts the default back: either way past it, the same state -- but every SMLSI past the first block used
+ * to send such a program to the CPU, and its two draws there slowed a whole level to a crawl. Not for subroutines (a
+ * return's target isn't known at translate time) */
+static int sm_state_consistent(const UOp *code, int n, int entry) {
+	if (entry >= 0) return 0;
+	int8_t (*st)[4][17] = malloc((size_t)(n + 1) * sizeof *st), cur[4][17];
+	if (!st) return 0;
+	for (int sl = 0; sl < 4; sl++) for (int r = 0; r <= 16; r++) cur[sl][r] = (int8_t)r;
+	for (int i = 0; i < n; i++) { memcpy(st[i], cur, sizeof cur); if (code[i].op == OP_SMLSI || code[i].op == OP_SMBO) sm_state_apply(cur, &code[i]); }
+	memcpy(st[n], cur, sizeof cur);
+	int ok = 1;
+	for (int i = 0; i < n && ok; i++) if (code[i].op == OP_BR) {
+		const int t = i + (int)code[i].imm;
+		if (t >= 0 && t <= n && memcmp(st[i + 1], st[t], sizeof cur)) ok = 0;
+	}
+	free(st);
+	return ok;
+}
+
 SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout *vl, const UsseFragLayout *fl,
                                   const uint32_t sa_tex_unit[256], int max_smp, int *smp_units_out, int *nsmp_out, int color_kind, uint32_t cube_mask, uint32_t snap_mask,
                                   const UsseVfLayout *vf) {
@@ -2114,11 +2192,6 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 		if (code[i].op == OP_SMP) {
 			int unit = resolve_smp_unit(&code[i], sa_tex_unit);
 			if (unit >= 0 && sampler_slot(&g, unit) < 0 && g.nsmp < 16) g.smp_units[g.nsmp++] = unit;
-			if (code[i].s1.bank != BK_IMM && code[i].s1.bank != BK_SA) for (int k = 0; k < 16; k++) {
-				int u = (int)(sa_tex_unit[128 + k] & 0xFF), j = 128 + k;
-				sa_read[j >> 5] |= 1u << (j & 31);
-				if (u < 16 && sampler_slot(&g, u) < 0 && g.nsmp < 16) g.smp_units[g.nsmp++] = u;
-			}
 		}
 		if (code[i].op == OP_LDST && !code[i].sub2) {   /* a load: which SA word its address comes from (a fragment program's: a render target, emit_ldst_target) */
 			int sa = ldst_pointer_sa(code, i), k;
@@ -2222,9 +2295,10 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 		 * real bug here, caught by SDL_GPU's Metal backend refusing the resulting pipeline */
 		uint32_t npa = (uint32_t)usse_program_pa_words(prog);   /* the record is only as wide as the program reads: 160 words a vertex was 640 bytes uploaded per vertex */
 		m.pa_words = (int)npa;
+		g.rec_npa = npa; g.rec_stride = npa + (points_next == 2 ? 2u : 0u);   /* (a line's record: its offset after the program's words) */
 		if (vf) emit_vertex_fetch(&g, vf, (int)npa, &ok);   /* the raw streams, converted here (the module is specialised on the layout) */
 		else for (uint32_t w = 0; w < npa; w++) {
-			uint32_t word = uop2(s, SpvOpIAdd, uop2(s, SpvOpIMul, g.vindex, c_uint(s, npa)), c_uint(s, w));
+			uint32_t word = uop2(s, SpvOpIAdd, uop2(s, SpvOpIMul, g.vindex, c_uint(s, g.rec_stride)), c_uint(s, w));
 			uint32_t v = load(s, t_u, access2(s, g.ptr_vin_u, g.var_vin, c_uint(s, 0), word));
 			store(s, access1(s, g.ptr_priv_u, g.var_pa, c_uint(s, w)), v);
 		}
@@ -2255,7 +2329,7 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 			INS(&s->decos, SpvOpDecorate, g.var_vprobe, SpvDecorationFlat);
 		}
 	}
-	g.points = points_next;
+	g.points = points_next == 1; g.lines = points_next == 2;
 	if (g.points) {   /* the sprite coordinate: the location after the varyings (and the probe's) */
 		uint32_t storage = g.is_fragment ? SpvStorageInput : SpvStorageOutput;
 		g.var_point = global_var(s, t_ptr(s, storage, t_v4), storage, 0);
@@ -2263,7 +2337,7 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 	}
 	if (!g.is_fragment) {
 		g.var_pos = global_var(s, t_ptr(s, SpvStorageOutput, t_v4), SpvStorageOutput, 0);
-		INS(&s->decos, SpvOpDecorate, g.var_pos, SpvDecorationBuiltIn, SpvBuiltInPosition); INS(&s->decos, SpvOpDecorate, g.var_pos, 18 /*Invariant*/);   /* a depth pre-pass and its colour pass are different programs over the same geometry: the same depth, as on the Vita */
+		INS(&s->decos, SpvOpDecorate, g.var_pos, SpvDecorationBuiltIn, SpvBuiltInPosition);
 		if (g.motion) {   /* the two clip positions (usse_spirv_set_motion) */
 			g.var_mv_cur = global_var(s, t_ptr(s, SpvStorageOutput, t_v4), SpvStorageOutput, 0);
 			INS(&s->decos, SpvOpDecorate, g.var_mv_cur, SpvDecorationLocation, 30);
@@ -2363,6 +2437,46 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 			pcf_step[k] = result1(s, &s->func, SpvOpBitcast, t_float(s), load(s, t_u, pw));
 		}
 	}
+	/* jumps the structured ifs below can't express (an else's jump over it, a loop's jump back): the program becomes a
+	 * loop around a switch on its pc, one case a basic block, as usse.c's run_program steps it -- a taken branch sets
+	 * pc to its target, anything else falls through to the next block, and the loop ends when pc passes the last
+	 * instruction (or after run_program's 100000 steps, so a runaway loop ends instead of hanging the GPU). Only
+	 * programs the structured form can't take go this way: the rest translate as before. Subroutines too
+	 * (usse_code_entry): pc starts at the program's entry, a call saves its return address in a link variable and a
+	 * return goes back to it (or ends the program). Not taken this way: a branch before the program's start, and
+	 * SMLSI/SMBO past the first block (their repeat steps are fixed at translate time, in program order) */
+	const int entry = usse_program_entry(prog, 0), last_ret = entry > 0 ? entry - 1 : -1;
+	int sm = entry >= 0; uint8_t *sm_lead = 0; uint32_t *sm_lbl = 0;
+	if (!sm) {
+		struct { int end; } st[8]; int nb = 0;
+		for (int i = 0; i < n; i++) {
+			while (nb && st[nb - 1].end <= i) nb--;
+			if (code[i].op != OP_BR) continue;
+			int target = i + (int)code[i].imm;
+			if (code[i].pred_kind == 0 || code[i].imm <= 0 || code[i].args[0] || target > n || (nb && target > st[nb - 1].end) || nb >= 8) { sm = 1; break; }
+			st[nb++].end = target;
+		}
+	}
+	{ static int off = -1; if (off < 0) off = getenv("RECOMP_GPU_NO_JUMPS") != 0; if (off) sm = 0; }   /* RECOMP_GPU_NO_JUMPS=1: not this way (those programs back on the CPU path, for an A/B) */
+	if (sm) {
+		sm_lead = calloc((size_t)n + 1, 1); sm_lbl = calloc((size_t)n + 1, sizeof *sm_lbl); sm_lead[0] = 1;
+		if (entry > 0 && entry < n) sm_lead[entry] = 1;
+		for (int i = 0; i < n && sm; i++) {
+			if (entry >= 0 && code[i].op == OP_NOP && code[i].sub == USSE_NOP_RET && i + 1 < n) sm_lead[i + 1] = 1;
+			if (code[i].op != OP_BR) continue;
+			int target = i + (int)code[i].imm;
+			if (target < 0) sm = 0;
+			if (i + 1 < n) sm_lead[i + 1] = 1;
+			if (target >= 0 && target < n) sm_lead[target] = 1;
+		}
+		int first = 1; while (first < n && !sm_lead[first]) first++;
+		int late = 0; for (int i = first; i < n; i++) late |= code[i].op == OP_SMLSI || code[i].op == OP_SMBO;
+		if (late && sm && !sm_state_consistent(code, n, entry)) sm = 0;
+		if (sm && !g.var_pc) {
+			g.var_pc = global_var(s, g.ptr_priv_u, SpvStoragePrivate, c_uint(s, 0)); g.var_steps = global_var(s, g.ptr_priv_u, SpvStoragePrivate, c_uint(s, 0));
+			g.var_link = global_var(s, g.ptr_priv_u, SpvStoragePrivate, c_uint(s, ~0u));
+		}
+	}
 	for (int tap = 0; tap < taps && ok; tap++) {
 		if (taps > 1) {
 			int side = taps == 16 ? 4 : taps == 9 ? 3 : 2;
@@ -2375,76 +2489,45 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 			}
 		}
 		struct { int end; uint32_t merge; } brstack[8]; int nbr = 0;
-		/* Branches the structured forms below can't express (unconditional, backward, overlapping): the whole program as a
-		 * dispatch loop, as usse.c's run_program walks it -- loop { switch (pc) { case <block>: ...; pc = next; continue; } }.
-		 * Registers live in Private variables, so nothing crosses a block but through them */
-		int dispatch = 0; static _Thread_local uint8_t dleader[4097]; static _Thread_local uint32_t dlabel[4097];
-		uint32_t dlink = 0, dpc = 0, dcont = 0, dloop = 0, dhead = 0, dbody = 0, dswm = 0, ddef = 0; int dopen = 0;
-		{	int ends[8], ne = 0;
-			for (int i = 0; i < n; i++) {
-				while (ne && ends[ne - 1] <= i) ne--;
-				if (code[i].op == OP_RET && i < n - 1) dispatch = 1;   /* (a return that isn't the program's last instruction) */
-				if (code[i].op != OP_BR) continue;
-				int t = i + (int)code[i].imm;
-				if (code[i].pred_kind == 0 || code[i].imm <= 0 || code[i].args[0] || t > n || (ne && t > ends[ne - 1]) || ne >= 8) dispatch = 1; else ends[ne++] = t;
-			}
-		}
-		if (dispatch && n >= 4096) { snprintf(m.err, sizeof m.err, "program of %d instructions too long to dispatch", n); ok = 0; dispatch = 0; }
-		if (dispatch) {
-			memset(dleader, 0, (size_t)n + 1); dleader[0] = 1;
-			{ int en = usse_entry(code, n); if (en < n) dleader[en] = 1; }
-			for (int i = 0; i < n; i++) if (code[i].op == OP_RET && i + 1 < n) dleader[i + 1] = 1;
-			for (int i = 0; i < n; i++) if (code[i].op == OP_BR) {
-				int t = i + (int)code[i].imm;
-				if (t < 0) { snprintf(m.err, sizeof m.err, "branch at instruction %d outside the program", i); ok = 0; break; }
-				if (t < n) dleader[t] = 1;   /* (past the end: the program ends, as run_program; the link flag it ignores too) */
-				dleader[i + 1] = 1;
-			}
-			if (ok) {
-				dpc = global_var(s, t_ptr(s, SpvStoragePrivate, t_uint(s)), SpvStoragePrivate, 0);
-				uint32_t dguard = global_var(s, t_ptr(s, SpvStoragePrivate, t_uint(s)), SpvStoragePrivate, 0);
-				store(s, dguard, c_uint(s, 0));
-				dcont = nid(s); dloop = nid(s); dhead = nid(s); dbody = nid(s); dswm = nid(s); ddef = nid(s);
-				store(s, dpc, c_uint(s, (uint32_t)usse_entry(code, n)));
-				dlink = global_var(s, t_ptr(s, SpvStoragePrivate, t_uint(s)), SpvStoragePrivate, 0);
-				store(s, dlink, c_uint(s, (uint32_t)n));   /* a return with no call under way: the program ends */
-				INS(&s->func, SpvOpBranch, dhead); INS(&s->func, SpvOpLabel, dhead);
-				INS(&s->func, 246 /*OpLoopMerge*/, dloop, dcont, 0);
-				INS(&s->func, SpvOpBranch, dbody); INS(&s->func, SpvOpLabel, dbody);
-				uint32_t sel = load(s, t_uint(s), dpc);
-				uint32_t dg = uop2(s, SpvOpIAdd, load(s, t_uint(s), dguard), c_uint(s, 1)); store(s, dguard, dg);
-				sel = result3(s, &s->func, SpvOpSelect, t_uint(s), result2(s, &s->func, SpvOpUGreaterThan, t_bool(s), dg, c_uint(s, 2048)), c_uint(s, (uint32_t)n), sel);
-				INS(&s->func, SpvOpSelectionMerge, dswm, 0);
-				static _Thread_local uint32_t sw[2 + 2 * 4097]; int nw = 0; sw[nw++] = sel; sw[nw++] = ddef;
-				for (int i = 0; i < n; i++) if (dleader[i]) { dlabel[i] = nid(s); sw[nw++] = (uint32_t)i; sw[nw++] = dlabel[i]; }
-				ins(&s->func, 251 /*OpSwitch*/, nw, sw);
-			}
+		uint32_t sm_hdr = 0, sm_swm = 0, sm_cont = 0, sm_end = 0, sm_dflt = 0; int sm_open = 0;
+		if (sm) {
+			sm_hdr = nid(s); sm_swm = nid(s); sm_cont = nid(s); sm_end = nid(s); sm_dflt = nid(s);
+			uint32_t body = nid(s), *sw = malloc(((size_t)n * 2 + 2) * sizeof *sw); int nsw = 0;
+			store(s, g.var_pc, c_uint(s, (uint32_t)(entry > 0 ? entry : 0))); store(s, g.var_steps, c_uint(s, 0)); store(s, g.var_link, c_uint(s, ~0u));
+			INS(&s->func, SpvOpBranch, sm_hdr); INS(&s->func, SpvOpLabel, sm_hdr);
+			INS(&s->func, SpvOpLoopMerge, sm_end, sm_cont, 0 /*None*/);
+			INS(&s->func, SpvOpBranch, body); INS(&s->func, SpvOpLabel, body);
+			sw[nsw++] = load(s, t_uint(s), g.var_pc); sw[nsw++] = sm_dflt;
+			for (int i = 0; i < n; i++) if (sm_lead[i]) { sm_lbl[i] = nid(s); sw[nsw++] = (uint32_t)i; sw[nsw++] = sm_lbl[i]; }
+			INS(&s->func, SpvOpSelectionMerge, sm_swm, 0 /*None*/);
+			ins(&s->func, SpvOpSwitch, nsw, sw); free(sw);
 		}
 		for (int i = 0; i < n && ok; i++) {
 			const UOp *op = &code[i];
-			if (dispatch && dleader[i]) {
-				if (dopen) { store(s, dpc, c_uint(s, (uint32_t)i)); INS(&s->func, SpvOpBranch, dcont); }
-				INS(&s->func, SpvOpLabel, dlabel[i]); dopen = 1;
-			}
-			if (dispatch && op->op == OP_RET) { store(s, dpc, load(s, t_uint(s), dlink)); store(s, dlink, c_uint(s, (uint32_t)n)); INS(&s->func, SpvOpBranch, dcont); dopen = 0; continue; }
-			if (dispatch && op->op == OP_BR) {
-				int t = i + (int)op->imm;
-				if (t > n) t = n;
-				if (op->args[0]) {   /* save_link: a call */
-					uint32_t lv = c_uint(s, (uint32_t)(i + 1));
-					if (op->pred_kind != 0) { uint32_t p = load(s, t_bool(s), pred_ptr(&g, op->pred_reg)); uint32_t tk = op->pred_kind == 1 ? p : result1(s, &s->func, SpvOpLogicalNot, t_bool(s), p); lv = result3(s, &s->func, SpvOpSelect, t_uint(s), tk, lv, load(s, t_uint(s), dlink)); }
-					store(s, dlink, lv);
-				}
-				if (op->pred_kind == 0) store(s, dpc, c_uint(s, (uint32_t)t));
-				else {
-					uint32_t p = load(s, t_bool(s), pred_ptr(&g, op->pred_reg));
-					uint32_t taken = op->pred_kind == 1 ? p : result1(s, &s->func, SpvOpLogicalNot, t_bool(s), p);
-					store(s, dpc, result3(s, &s->func, SpvOpSelect, t_uint(s), taken, c_uint(s, (uint32_t)t), c_uint(s, (uint32_t)(i + 1))));
-				}
-				INS(&s->func, SpvOpBranch, dcont); dopen = 0;
-				continue;
+			if (sm && sm_lead[i]) {   /* a block starts: the one before falls through into it */
+				if (sm_open) { store(s, g.var_pc, c_uint(s, (uint32_t)i)); INS(&s->func, SpvOpBranch, sm_swm); }
+				INS(&s->func, SpvOpLabel, sm_lbl[i]); sm_open = 1;
 			}
 			while (nbr && brstack[nbr - 1].end <= i) { INS(&s->func, SpvOpBranch, brstack[nbr - 1].merge); INS(&s->func, SpvOpLabel, brstack[nbr - 1].merge); nbr--; }
+			if (sm && entry >= 0 && op->op == OP_NOP && op->sub == USSE_NOP_RET) {   /* a return: to the saved address, or the end */
+				uint32_t lk = load(s, t_uint(s), g.var_link);
+				uint32_t none = result2(s, &s->func, SpvOpIEqual, t_bool(s), lk, c_uint(s, ~0u));
+				store(s, g.var_pc, result3(s, &s->func, SpvOpSelect, t_uint(s), none, c_uint(s, (uint32_t)n), lk)); store(s, g.var_link, c_uint(s, ~0u));
+				INS(&s->func, SpvOpBranch, sm_swm); sm_open = 0;
+				continue;
+			}
+			if (op->op == OP_BR && sm) {   /* the block's end: pc = the target if taken, else the next instruction (a call saves that) */
+				int target = i + (int)op->imm; uint32_t tv = c_uint(s, (uint32_t)(target > n ? n : target)), nv = tv, next = c_uint(s, (uint32_t)(i + 1));
+				int call = entry >= 0 && usse_is_call(op, i, last_ret);
+				if (op->pred_kind != 0) {
+					uint32_t p = load(s, t_bool(s), pred_ptr(&g, op->pred_reg));
+					uint32_t taken = op->pred_kind == 1 ? p : result1(s, &s->func, SpvOpLogicalNot, t_bool(s), p);
+					nv = result3(s, &s->func, SpvOpSelect, t_uint(s), taken, tv, next);
+					if (call) store(s, g.var_link, result3(s, &s->func, SpvOpSelect, t_uint(s), taken, next, load(s, t_uint(s), g.var_link)));
+				} else if (call) store(s, g.var_link, next);
+				store(s, g.var_pc, nv); INS(&s->func, SpvOpBranch, sm_swm); sm_open = 0;
+				continue;
+			}
 			if (op->op == OP_BR) {
 				int target = i + (int)op->imm;
 				if (op->pred_kind == 0 || op->imm <= 0 || op->args[0] || target > n || (nbr && target > brstack[nbr - 1].end) || nbr >= 8) {
@@ -2475,15 +2558,8 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 				INS(&s->func, SpvOpLabel, then);
 			} else if (op->pred_kind != 0 && op->op != OP_NOP) { snprintf(m.err, sizeof m.err, "predicated %s at instruction %d", op->op == OP_KILL ? "KILL" : "branch", i); ok = 0; break; }
 			switch (op->op) {
-			case OP_NOP: case OP_RET: break;   /* (a program-ending return, without a dispatch loop) */
-			case OP_SMLSI:   /* ports usse.c's run_program SMLSI handling, at translate time (see slot_off) */
-				for (int sl = 0; sl < 4; sl++) {
-					int v = op->args[sl], inc = (int8_t)(v & 0xFF), mode2 = (v >> 8) & 1;
-					if (!mode2) for (int r = 0; r <= 16; r++) g.inc[sl][r] = (int8_t)(r * inc);
-					else for (int r = 0; r < 4; r++) g.inc[sl][r] = (int8_t)((inc >> (2 * r)) & 3);
-				}
-				break;
-			case OP_SMBO: for (int sl = 0; sl < 4; sl++) for (int r = 0; r <= 16; r++) g.inc[sl][r] = (int8_t)(r + op->args[sl]); break;
+			case OP_NOP: break;
+			case OP_SMLSI: case OP_SMBO: sm_state_apply(g.inc, op); break;   /* (usse.c's run_program, at translate time: see slot_off) */
 			case OP_VMAD2: emit_vmad2(&g, op, &ok); break;
 			case OP_VNMAD: emit_vnmad(&g, op, &ok); break;
 			case OP_VMAD: emit_vmad(&g, op, &ok); break;
@@ -2495,10 +2571,10 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 			case OP_VTST: emit_vtst(&g, op, &ok); break;
 			case OP_VTSTMSK: emit_vtstmsk(&g, op, &ok); break;
 			case OP_VBW: emit_vbw(&g, op, &ok); break;
+			case OP_I8MAD: emit_i8mad(&g, op, &ok); break;
 			case OP_SOP2: emit_sop2(&g, op, &ok); break;
 			case OP_SOP2M: emit_sop2m(&g, op, &ok); break;
 			case OP_SOP3: emit_sop3(&g, op, &ok); break;
-			case OP_I8MAD: emit_i8mad(&g, op, &ok); break;
 			case OP_I16MAD: emit_i16mad(&g, op, &ok); break;
 			case OP_I32MAD: emit_i32mad(&g, op, &ok); break;
 			case OP_I32MAD2: emit_i32mad2(&g, op, &ok); break;
@@ -2517,14 +2593,19 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 				if (ok && at && atoi(at + 1) == i && vmode == !g.is_fragment) { RegPtr rp = bank_ptr(&g, bl == 't' ? BK_TEMP : bl == 'p' ? BK_PA : BK_O, atoi(pr + 2)); if (rp.ok) g.probe_id = load(&g.s, t_uint(&g.s), rp.ptr); }
 			}
 		}
-		if (dispatch && ok) {
-			if (dopen) { store(s, dpc, c_uint(s, (uint32_t)n)); INS(&s->func, SpvOpBranch, dcont); }
-			INS(&s->func, SpvOpLabel, ddef); INS(&s->func, SpvOpBranch, dloop);
-			INS(&s->func, SpvOpLabel, dswm); INS(&s->func, SpvOpBranch, dcont);
-			INS(&s->func, SpvOpLabel, dcont); INS(&s->func, SpvOpBranch, dhead);
-			INS(&s->func, SpvOpLabel, dloop);
-		}
 		while (ok && nbr) { INS(&s->func, SpvOpBranch, brstack[nbr - 1].merge); INS(&s->func, SpvOpLabel, brstack[nbr - 1].merge); nbr--; }   /* ranges ending at the program's end */
+		if (ok && sm) {   /* the last block falls off the end; then the loop's test: on while pc is inside the program */
+			if (sm_open) { store(s, g.var_pc, c_uint(s, (uint32_t)n)); INS(&s->func, SpvOpBranch, sm_swm); }
+			INS(&s->func, SpvOpLabel, sm_dflt); store(s, g.var_pc, c_uint(s, (uint32_t)n)); INS(&s->func, SpvOpBranch, sm_swm);
+			INS(&s->func, SpvOpLabel, sm_swm); INS(&s->func, SpvOpBranch, sm_cont);
+			INS(&s->func, SpvOpLabel, sm_cont);
+			uint32_t steps = uop2(s, SpvOpIAdd, load(s, t_uint(s), g.var_steps), c_uint(s, 1)); store(s, g.var_steps, steps);
+			uint32_t more = result2(s, &s->func, SpvOpLogicalAnd, t_bool(s),
+			                        result2(s, &s->func, SpvOpULessThan, t_bool(s), load(s, t_uint(s), g.var_pc), c_uint(s, (uint32_t)n)),
+			                        result2(s, &s->func, SpvOpULessThan, t_bool(s), steps, c_uint(s, 100000)));
+			INS(&s->func, SpvOpBranchConditional, more, sm_hdr, sm_end);
+			INS(&s->func, SpvOpLabel, sm_end);
+		}
 		if (ok) { if (g.is_fragment) emit_frag_epilogue(&g, &ok); else emit_vert_epilogue(&g, &ok); }
 		if (g.motion && ok && !tap) store(s, g.var_mv_cur, load(s, t_v4, g.var_pos));   /* (this frame's position, as gl_Position got it) */
 		if (taps > 1 && ok && g.is_fragment) { uint32_t col = load(s, t_v4, g.var_frag_color); if (lerp) lerp_col[tap] = col; else pcf_acc = pcf_acc ? result2(s, &s->func, SpvOpFAdd, t_v4, pcf_acc, col) : col; }
@@ -2540,6 +2621,7 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 		uint32_t id = nid(s); INS(&s->func, SpvOpCompositeConstruct, t_v4, id, x[0], x[1], x[2], a);
 		store(s, g.var_frag_color, id);
 	} else if (taps > 1 && ok && g.is_fragment) store(s, g.var_frag_color, result2(s, &s->func, 142 /*OpVectorTimesScalar*/, t_v4, pcf_acc, c_float(s, 1.0f / (float)taps)));
+	free(sm_lead); free(sm_lbl);
 	g.var_sa = var_sa_now; g.pos_only = 0;
 	if (!ok && !m.err[0]) snprintf(m.err, sizeof m.err, "I/O setup failed: %s", g.why[0] ? g.why : "layout/colour type outside this pass's coverage");
 

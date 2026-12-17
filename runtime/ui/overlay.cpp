@@ -47,9 +47,11 @@
 #include "backends/imgui_impl_sdlgpu3.h"
 #include "gpulock.h"   /* the SDL submit below is the locked one, and ImGui's own submits run under the same lock (render_frame): Homebrew SDL 3.4.16's Metal fence race, see that header */
 #include "overlay.h"
-#include "imedlg.h"
+#include "padbind.h"
+#include "commondlg.h"
 #include "savedlg.h"
 #include "ui_theme.h"
+#include "languages.h"
 #define STBI_NO_STDIO
 #include "third_party/stb/stb_image.h"   /* (its implementation: runtime/media/jpeg.c) */
 #include "prompts_png.h"                 /* third_party/kenney-prompts/prompts.png as bytes (runtime/build.py writes it) */
@@ -91,6 +93,7 @@ float window_aspect_widen(void);
 /* metrics.c: the F1 overlay's level, direct (not just cycling) and F1's cycle, and the live fps for the Performance page */
 int metrics_osd_level(void); void metrics_osd_set(int level); void metrics_osd_cycle(void);
 double metrics_fps(void);
+unsigned metrics_frame_gen_shown(void);
 int metrics_osd_lines(char (*out)[40], int max);   /* the F1 overlay's text, drawn here as the HUD (overlay_marks) */
 /* settings.c */
 int settings_has(const char *key);
@@ -104,7 +107,7 @@ void settings_save(void);
 }
 
 static ImGuiContext *g_ctx;
-static SDL_Window *g_window;
+static SDL_Window *g_window;   /* the window text input starts on (the text-input dialog) */
 static bool g_has_window;      /* overlay_init was given a real SDL_Window: the platform backend is live */
 /* written by the window thread, read by the game thread (display.c's pause, window.c's audio): atomic,
  * like every other flag that crosses those threads (rscale_req, osd_level_v). g_paused: Game > Pause
@@ -131,8 +134,7 @@ int overlay_init(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTextureFormat
 	ui::load_system_font(io);   /* an explicit face: without one, ImGui 1.92's own automatic choice (vector vs. bitmap)
 		depends on a DPI scale the headless path never sets, and picks a degenerate (zero-size) one */
 	ui::apply(15.0f, 1.0f);     /* the launcher's look (ui_theme.h), a point smaller: the menu sits over a 960x544 game */
-	g_has_window = window != nullptr;
-	g_window = window;
+	g_has_window = window != nullptr; g_window = window;
 	if (g_has_window && !ImGui_ImplSDL3_InitForSDLGPU(window)) { ImGui::DestroyContext(g_ctx); g_ctx = nullptr; return 0; }
 	ImGui_ImplSDLGPU3_InitInfo info = {};
 	info.Device = device; info.ColorTargetFormat = color_fmt; info.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
@@ -152,7 +154,15 @@ void overlay_shutdown(void) {
 	g_ctx = nullptr; g_has_window = false; g_open = false; g_want_quit = false; g_want_capture = false; g_paused = false;
 }
 
+static int g_rebind = -1;     /* the Controls page's Rebind: the next key pressed goes to this action */
+static int g_prebind = -1;    /* the same for the controller: the next button (or trigger) goes to this action (padbind.h's) */
+static int g_prebind_end;     /* frames until a controller rebind lets go: the press that set it is still down in ImGui's gamepad navigation */
+static char g_bind_note[96];  /* what the last controller rebind took from another action */
 int overlay_is_open(void) { return g_ctx && g_open; }
+int overlay_cancel_rebind(void) {   /* Escape: a rebind in progress stops, the menu stays (window.c) */
+	if (g_rebind < 0 && g_prebind < 0) return 0;
+	g_rebind = g_prebind = -1; g_prebind_end = 0; return 1;
+}
 /* every pause goes through here: display.c freezes the game's clock for exactly the time the menu is up
  * or Game > Pause is on, whichever lasts longer (overlay_game_paused is what display.c and window.c's
  * audio actually poll) */
@@ -167,7 +177,7 @@ void overlay_close(void) {   /* closing the menu resumes: a Game > Pause doesn't
 	if (g_layout_card) { g_layout_card = false; g_layout_ask = 0; g_layout_answer = 1; }   /* (Escape on the layout card: touch, the default) */
 	intro_end();
 	if (g_prep_card) { g_prep_card = false; gfx_gpu_shader_prep_skip(); }   /* (the card closed before the builds were done: Skip) */
-	g_quit_card = false;
+	g_quit_card = false; g_rebind = g_prebind = -1; g_prebind_end = 0;
 	g_open = false; g_paused = false; apply_pause();
 }
 void overlay_toggle(void) { if (g_open) overlay_close(); else overlay_open(); }
@@ -184,11 +194,32 @@ static const char *quit_label(void) { return std::getenv("ATIV_LAUNCHER") ? "Bac
 int overlay_wants_capture(void) { return g_want_capture.exchange(false); }
 
 extern "C" { int window_kb_count(void); const char *window_kb_label(int i); const char *window_kb_key_name(int i);
-             void window_kb_bind(int i, SDL_Keycode k); void window_kb_reset(void); int window_kbm_active(void); }
-static int g_rebind = -1;   /* the Controls page's Rebind: the next key pressed goes to this action */
+             void window_kb_bind(int i, SDL_Keycode k); void window_kb_reset(void); int window_kbm_active(void);
+             int window_pad_count(void); int window_pad_input(int a); int window_pad_bind(int a, int input); void window_pad_reset(void);
+             int window_binds_own(void); void window_binds_set_own(int on); void window_set_pad_labeller(const char *(*f)(int input)); }
+static const char *pad_input_label(int in);   /* (below, with pad_names) */
+/* the Controls page's name for a controller action: the keyboard table's own words, then the four a keyboard has no use for */
+static const char *pad_action_label(int a) {
+	static const char *const extra[4] = {"Front touch cursor (PS TV: L2)", "Rear touch cursor (PS TV: R2)", "PS TV: L3", "PS TV: R3 (also recentres the gyro)"};
+	return a >= PBA_L2 ? extra[a - PBA_L2] : window_kb_label(a + 4);
+}
 void overlay_process_event(const SDL_Event *event) {
 	if (!g_ctx || !g_has_window) return;
-	if (g_rebind >= 0 && event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) { window_kb_bind(g_rebind, event->key.key); g_rebind = -1; return; }   /* (Escape and F10 close the menu first: window.c) */
+	if (g_rebind >= 0 && event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) { window_kb_bind(g_rebind, event->key.key); g_rebind = -1; return; }   /* (Escape cancels, F10 closes the menu: window.c) */
+	if (g_prebind >= 0 && g_prebind_end == 0) {   /* (Guide opens and closes the menu before it gets here, and has no input in padbind.h) */
+		int in = -9;
+		if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) in = event->gbutton.button;
+		else if (event->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && event->gaxis.value > 20000) {
+			if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) in = PBI_LTRIG; else if (event->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) in = PBI_RTRIG;
+		}
+		if (in != -9 && pb_input_valid(in)) {
+			const int other = window_pad_bind(g_prebind, in); g_prebind_end = 2;
+			if (other >= 0) std::snprintf(g_bind_note, sizeof g_bind_note, "%s was on that button and is now unbound.", pad_action_label(other));
+			else g_bind_note[0] = 0;
+			return;
+		}
+		if (in != -9) return;   /* (a button that can't be bound: nothing) */
+	}
 	ImGui::SetCurrentContext(g_ctx);
 	ImGui_ImplSDL3_ProcessEvent(event);
 }
@@ -198,7 +229,7 @@ void overlay_process_event(const SDL_Event *event) {
  * next frame), then this copy is the live value and every edit saves at once. One setter per key, so
  * the page and the menu can't drift apart. The values with a live owner elsewhere (render scale,
  * aspect, fullscreen, the overlay level) are read from that owner every frame instead. */
-static struct { bool loaded; float fov, view, scen, chr, tcs, gyro_sens, vol; int fr, gyro, gyro_flat; } P;
+static struct { bool loaded; float fov, view, scen, chr, tcs, gyro_sens, vol, deadzone; int fr, gyro, gyro_flat; } P;
 static void prefs_load(void) {
 	if (P.loaded) return;
 	char b[16];
@@ -209,6 +240,7 @@ static void prefs_load(void) {
 	P.tcs = (float)settings_float("touch_cursor_speed", 1.0);
 	P.gyro = settings_int("gyro", 1); P.gyro_flat = !strcmp(settings_str("gyro_pose", "upright", b, sizeof b), "flat");
 	P.gyro_sens = (float)settings_float("gyro_sens", 1.0);
+	P.deadzone = (float)settings_float("stick_deadzone", 0.0) * 100.0f;
 	P.vol = (float)settings_float("volume", 1.0);
 	P.loaded = true;
 }
@@ -231,12 +263,14 @@ static void set_tcs(float v) { P.tcs = v; settings_set_float("touch_cursor_speed
 static void set_gyro(int on) { P.gyro = on != 0; settings_set_int("gyro", P.gyro); settings_save(); }
 static void set_gyro_pose(int flat) { P.gyro_flat = flat != 0; settings_set_str("gyro_pose", flat ? "flat" : "upright"); settings_save(); }
 static void set_gyro_sens(float v) { P.gyro_sens = v; settings_set_float("gyro_sens", v); settings_save(); }
+static void set_deadzone(float pct) { P.deadzone = pct; settings_set_float("stick_deadzone", pct / 100.0f); settings_save(); }
 static void set_volume(float v) { P.vol = v; settings_set_float("volume", v); settings_save(); }   /* window.c applies it to every output port */
 static void set_osd(int level) { metrics_osd_set(level); settings_set_int("osd", level); settings_save(); }
 
 /* ---- the host's own hotkeys, one table: the Help page's Shortcuts list and the Controls page's second
  * table both draw it (the game's controls are window.c's ctrl_rows; these are the keys window.c binds
  * beside them -- keep in sync with its event loop). The bar's own shortcut texts name the same keys. */
+static void shoulder_names(const char **bumpers, const char **triggers);   /* (below, with pad_names) */
 static const char *const g_shortcuts[][3] = {
 	{"Menu bar", "Move the mouse to the top edge (Esc hides it)", "Tap the tab at the top centre (touch screen)"},
 	{"This menu (pauses the game)", "F10 (Esc closes it)", "Guide, or Back + Start together"},
@@ -249,7 +283,7 @@ static const char *const g_shortcuts[][3] = {
 };
 static void volume_slider(void) {   /* (the bar's Game menu) */
 	prefs_load();
-	P.vol = (float)settings_float("volume", 1.0); float pct = P.vol * 100.0f;
+	float pct = P.vol * 100.0f;
 	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
 	if (ImGui::SliderFloat("##vol", &pct, 0.0f, 100.0f, "%.0f%%")) set_volume(pct / 100.0f);
 }
@@ -334,6 +368,8 @@ static void page_display(void) {
 		ImGui::SetNextItemWidth(-FLT_MIN);
 		if (ImGui::SliderFloat("##sharp", &sh, 0.0f, 100.0f, sh <= 0.0f ? "Off" : "%.0f%%")) { settings_set_float("sharpen", sh / 100.0f); settings_save(); }
 	}
+	ui::row("Frame generation", "Makes a frame between each two of the game's, for smoother motion where the display refreshes faster than the game draws (a 30 fps game on a 60 Hz display). Adds a little delay to the picture.");
+	{ bool fg = settings_int("frame_gen", 0) != 0; if (ui::toggle("fgen", &fg)) { settings_set_int("frame_gen", fg ? 1 : 0); settings_save(); } }
 	ui::row("Texture filtering", "Keeps textures crisp when seen at an angle.");
 	{	static const int an[5] = {1, 2, 4, 8, 16}; static const char *const names[5] = {"Off##af", "2×##af", "4×##af", "8×##af", "16×##af"};
 		int cur = settings_int("anisotropy", 16), v = 4; for (int i = 0; i < 5; i++) if (an[i] == cur) v = i;
@@ -350,14 +386,27 @@ static void page_performance(void) {
 	ui::row("On-screen stats", "Frame rate and timings drawn over the game. F1 cycles them.");
 	{ static const char *const names[3] = {"Off##osd", "FPS##osd", "Full##osd"}; int lvl = metrics_osd_level(); if (ui::segmented(names, 3, &lvl)) set_osd(lvl); }
 	ui::row("Frame rate now");
-	{ char b[32]; std::snprintf(b, sizeof b, "%.0f fps", metrics_fps()); ImGui::PushFont(nullptr, ImGui::GetFontSize() * 1.6f); ImGui::TextUnformatted(b); ImGui::PopFont(); }
+	{ char b[48]; unsigned shown = metrics_frame_gen_shown();   /* (frame generation: the frames shown too) */
+	  if (shown) std::snprintf(b, sizeof b, "%.0f fps, frame gen %u", metrics_fps(), shown); else std::snprintf(b, sizeof b, "%.0f fps", metrics_fps());
+	  ImGui::PushFont(nullptr, ImGui::GetFontSize() * 1.6f); ImGui::TextUnformatted(b); ImGui::PopFont(); }
 	ui::rows_end();
 }
 static void page_game(void) {
 	prefs_load();
 	if (!ui::rows_begin("game")) return;
-	ui::row("Frame rate", "60 is experimental: parts of a game timed in fixed 1/30 s steps can run fast.");
-	{ static const char *const names[2] = {"30##fr", "60##fr"}; int v = P.fr >= 60; if (ui::segmented(names, 2, &v)) set_frame_rate(v ? 60 : 30); }
+	if (game_option("frame_rate")) {   /* (a game whose pack has hooks for its 1/30 s steps: display.c honours the setting there only) */
+		ui::row("Frame rate", "60 is experimental: parts of a game timed in fixed 1/30 s steps can run fast.");
+		{ static const char *const names[2] = {"30##fr", "60##fr"}; int v = P.fr >= 60; if (ui::segmented(names, 2, &v)) set_frame_rate(v ? 60 : 30); }
+	}
+	{	static const char *labels[1 + game_language_count]; static int keys[1 + game_language_count], n = -1;   /* (the languages the game was checked in) */
+		if (n < 0) { n = 1; labels[0] = "Automatic (English)"; keys[0] = -1; for (int i = 0; i < game_language_count; i++) if (game_language_allowed(game_languages[i].key)) { labels[n] = game_languages[i].label; keys[n++] = i; } }
+		if (n > 1) {
+			ui::row("Language", "The languages this game has been checked in. Applies the next time the game starts.");
+			char cur[32]; settings_str("game_language", "auto", cur, sizeof cur);
+			int v = 0; for (int k = 1; k < n; k++) if (!strcmp(cur, game_languages[keys[k]].key)) v = k;
+			if (ui::choice("##lang", labels, n, &v)) { settings_set_str("game_language", v ? game_languages[keys[v]].key : "auto"); settings_save(); }
+		}
+	}
 	if (game_option("fov")) {
 		ui::row("Field of view", "A wider view. 1.00× is the game's own.");
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##fov", &P.fov, 0.75f, 1.5f, "%.2f×")) set_fov(P.fov);
@@ -381,7 +430,7 @@ static void page_game(void) {
 		if (ui::segmented(names, 3, &v)) { settings_set_int("controller_layout", v); settings_save(); }
 	}
 	if (game_option("online")) {
-		ui::row("Play online", "The game's online modes with other Project Nativ players, on your network and over the internet. They see your online name and your computer's IP address, as in any peer-to-peer game. Applies the next time the game starts.");
+		ui::row("Play online", "The game's online modes with other Project Nativ players, on your network and over the internet. They see your online name and your computer's IP address, as in any peer-to-peer game. While it's on, the game looks for other players from the moment it starts (on your network, and through the public BitTorrent DHT, which lists your IP address), not only in its multiplayer menus. Applies the next time the game starts.");
 		if (net_online_needs()) { char t[128]; snprintf(t, sizeof t, "Needs update %s: this copy is another version, and rooms only match their own. Add the update in the launcher.", net_online_needs()); ImGui::TextWrapped("%s", t); }
 		else { bool on = settings_int("online", 1) != 0; if (ui::toggle("online", &on)) { settings_set_int("online", on ? 1 : 0); settings_save(); } }
 		if (net_online()) {   /* how it stands (status.c), every half second */
@@ -415,7 +464,7 @@ static void page_game(void) {
 		}
 	}
 	ui::row("Volume");
-	{ P.vol = (float)settings_float("volume", 1.0); float pct = P.vol * 100.0f; ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##vol", &pct, 0.0f, 100.0f, "%.0f%%")) set_volume(pct / 100.0f); }
+	{ float pct = P.vol * 100.0f; ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##vol", &pct, 0.0f, 100.0f, "%.0f%%")) set_volume(pct / 100.0f); }
 	ui::rows_end();
 }
 extern "C" int camera_light(void); extern "C" void camera_light_set(int on);
@@ -456,10 +505,13 @@ static void page_controls(void) {
 		ui::row("Invert vertical look");
 		{ bool inv = settings_int("mouse_invert", 0) != 0; if (ui::toggle("mi", &inv)) { settings_set_int("mouse_invert", inv ? 1 : 0); settings_save(); } }
 		ui::row("L and R buttons", "The shoulder pair that is the game's L and R (aim and fire in a shooter). The other pair holds the touch cursor, or is L2 and R2 in a PS TV layout.");
-		{ static const char *const names[2] = {"Triggers (L2 / R2)##sb", "Bumpers (L1 / R1)##sb"}; char cur[16]; int v = !strcmp(settings_str("shoulder_buttons", "triggers", cur, sizeof cur), "bumpers");
+		{ const char *b, *tr; shoulder_names(&b, &tr); char n0[40], n1[40]; snprintf(n0, sizeof n0, "Triggers (%s)##sb", tr); snprintf(n1, sizeof n1, "Bumpers (%s)##sb", b);
+		  const char *const names[2] = {n0, n1}; char cur[16]; int v = !strcmp(settings_str("shoulder_buttons", "triggers", cur, sizeof cur), "bumpers");
 		  if (ui::segmented(names, 2, &v)) { settings_set_str("shoulder_buttons", v ? "bumpers" : "triggers"); settings_save(); } }
 		ui::row("Touch cursor speed", "Hold the shoulder pair that isn't L and R, and move a stick: the cursor is a finger on the touch screen (Cross, L or R presses). Move both sticks for two fingers.");
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##tcs", &P.tcs, 0.25f, 3.0f, "%.2f×")) set_tcs(P.tcs);
+		ui::row("Stick deadzone", "How far a controller's stick moves before the game sees it: raise it if the camera or your character drifts on its own.");
+		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##dz", &P.deadzone, 0.0f, 50.0f, "%.0f%%")) set_deadzone(P.deadzone);
 		ui::rows_end();
 	}
 	section_label("Motion");
@@ -481,21 +533,43 @@ static void page_controls(void) {
 		}
 		ui::rows_end();
 	}
-	section_label("Keys");
-	if (ImGui::BeginTable("kbbinds", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+	section_label("Buttons");
+	window_set_pad_labeller(pad_input_label);
+	if (g_prebind_end > 0 && --g_prebind_end == 0) g_prebind = -1;
+	if (ImGui::BeginTable("binds", 5, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
 		ImGui::TableSetupColumn("Action"); ImGui::TableSetupColumn("Key"); ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableSetupColumn("Controller"); ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::PushStyleColor(ImGuiCol_Text, ui::muted); ImGui::TableHeadersRow(); ImGui::PopStyleColor();
-		for (int i = 0, n = window_kb_count(); i < n; i++) {
-			ImGui::TableNextRow();
-			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(window_kb_label(i));
+		const int nk = window_kb_count(), na = window_pad_count();
+		for (int i = 0; i < nk + (na - (nk - 4)); i++) {   // (the keys' rows; the pad's, from Cross on, share them; then the pad-only ones)
+			const int kb = i < nk, a = i < 4 ? -1 : i - 4;
+			ImGui::TableNextRow(); ImGui::PushID(i);
+			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(kb ? window_kb_label(i) : pad_action_label(a));
 			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding();
-			const char *k = window_kb_key_name(i);
-			if (g_rebind == i) ImGui::TextColored(ui::accent, "Press a key…"); else ui::chip(k && *k ? k : "none", ui::text);
-			ImGui::TableNextColumn(); ImGui::PushID(i); if (ImGui::Button("Change")) g_rebind = i; ImGui::PopID();
+			if (kb) { const char *k = window_kb_key_name(i); if (g_rebind == i) ImGui::TextColored(ui::accent, "Press a key…"); else ui::chip(k && *k ? k : "none", ui::text); }
+			ImGui::TableNextColumn();
+			if (kb && ImGui::Button("Change")) { g_rebind = i; g_prebind = -1; g_prebind_end = 0; }
+			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding();
+			if (a >= 0) { const int in = window_pad_input(a); if (g_prebind == a) ImGui::TextColored(ui::accent, "Press a button…"); else ui::chip(pad_input_label(in), in < 0 ? ui::muted : ui::text); }
+			ImGui::TableNextColumn();
+			if (a >= 0) {
+				ImGui::BeginDisabled(g_prebind >= 0);   // (disabled while one waits: the press that ends it must not click this again)
+				if (ImGui::Button("Change##p")) { g_prebind = a; g_prebind_end = 0; g_rebind = -1; g_bind_note[0] = 0; }
+				ImGui::EndDisabled();
+			}
+			ImGui::PopID();
 		}
 		ImGui::EndTable();
 	}
+	if (g_rebind >= 0 || g_prebind >= 0) ImGui::TextDisabled("Esc cancels. The menu's own F10 and Guide can't be bound.");
+	else if (g_bind_note[0]) ImGui::TextDisabled("%s", g_bind_note);
 	if (ImGui::Button("Reset keys to the defaults")) { window_kb_reset(); g_rebind = -1; }
+	ImGui::SameLine(); if (ImGui::Button("Reset controller buttons")) { window_pad_reset(); g_prebind = -1; g_prebind_end = 0; g_bind_note[0] = 0; }
+	if (ui::rows_begin("bindscope")) {
+		ui::row("Different buttons for this game", "Off: every game uses the same keys and controller buttons. On: this game keeps its own, starting from the ones now.");
+		{ bool own = window_binds_own() != 0; if (ui::toggle("bo", &own)) window_binds_set_own(own ? 1 : 0); }
+		ui::rows_end();
+	}
 	section_label("The game's controls");
 	reference_table("controls", window_controls_count, window_controls_row);
 	section_label("Shortcuts");
@@ -587,7 +661,8 @@ static void build_ui(void) {
 	/* the foot */
 	ImGui::Dummy(ImVec2(0, em * 0.15f));
 	if (ImGui::Button("Capture frame (F12)")) g_want_capture = true;
-	ImGui::SameLine(); ImGui::TextDisabled(SDL_HasGamepad() ? "L1 / R1: sections   Esc, F10 or the PS button closes this menu" : "Esc, F10 or the PS button closes this menu");
+	if (SDL_HasGamepad()) { const char *b, *tr; shoulder_names(&b, &tr); ImGui::SameLine(); ImGui::TextDisabled("%s: sections   Esc, F10 or the PS button closes this menu", b); }
+	else { ImGui::SameLine(); ImGui::TextDisabled("Esc, F10 or the PS button closes this menu"); }
 	const char *quit = quit_label();
 	float qw = ImGui::CalcTextSize(quit).x + ImGui::GetStyle().FramePadding.x * 2;
 	ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - qw);
@@ -659,7 +734,7 @@ static void menu_view(void) {
 	if (game_option("view_distance")) { ImGui::TextDisabled("View distance"); ImGui::SetNextItemWidth(170); if (ImGui::SliderFloat("##view", &P.view, 1.0f, 3.0f, "%.2fx")) set_view(P.view); }
 	if (game_option("scenery_detail")) { ImGui::TextDisabled("Scenery detail"); ImGui::SetNextItemWidth(170); if (ImGui::SliderFloat("##scen", &P.scen, 1.0f, 8.0f, "%.1fx")) set_scen(P.scen); }
 	if (game_option("character_detail")) { ImGui::TextDisabled("Character detail"); ImGui::SetNextItemWidth(170); if (ImGui::SliderFloat("##chr", &P.chr, 1.0f, 8.0f, "%.1fx")) set_chr(P.chr); }
-	if (ImGui::BeginMenu("Frame rate")) {
+	if (game_option("frame_rate") && ImGui::BeginMenu("Frame rate")) {
 		if (ImGui::MenuItem("30", nullptr, P.fr < 60)) set_frame_rate(30);
 		if (ImGui::MenuItem("60 (experimental)", nullptr, P.fr >= 60)) set_frame_rate(60);
 		ImGui::EndMenu();
@@ -861,7 +936,7 @@ static void build_pause_banner(float w, float hgt) {
  * (metrics.c's F1 lines) -- no window, no input, the foreground draw list only */
 static const OverlayMark *g_marks; static int g_nmarks;
 static float g_rear[4];   /* the rear panel's rows on the picture, in window points (x, y, w, h); w 0: none */
-static char g_osd[6][40]; static int g_nosd;   /* the overlay's lines this frame (metrics_osd_lines) */
+static char g_osd[7][40]; static int g_nosd;   /* the overlay's lines this frame (metrics_osd_lines) */
 int overlay_draws_hud(void) { return g_ctx && g_has_window; }
 static void build_marks(void) {
 	ImDrawList *dl = g_intro ? ImGui::GetForegroundDrawList() : ImGui::GetBackgroundDrawList();   /* over the game's frame (LOAD), under the bar and its menus; over the touch card */
@@ -886,13 +961,14 @@ static void build_marks(void) {
  * or a card the game closes itself (Saving..., a progress bar) -- over the picture while the game waits on it,
  * the game running underneath (it polls the dialog every frame; nothing pauses). The pad: up/down (left/right
  * on a question), Cross to choose, Circle to go back; the keyboard: arrows, Enter or Space, Escape or
- * Backspace; the mouse: hover and click. window.c hands this the keys and the pad while overlay_dialog_active
+ * Backspace; the mouse: hover and click. window.c hands this the keys and the pad while overlay_dialog_active (the message
+ * and text-input dialogs below count too)
  * (ImGui's SDL backend polls the pad itself, so its buttons arrive whatever the routing). */
 static int g_sd_seq = -1, g_sd_sel; static bool g_sd_armed;
 int overlay_dialog_active(void) {
 	if (!g_ctx || !g_has_window) return 0;
 	SaveDlgView v; const int k = savedlg_view(&v); savedlg_release();
-	return k == SAVEDLG_LIST || k == SAVEDLG_YESNO || imedlg_active();
+	return k == SAVEDLG_LIST || k == SAVEDLG_YESNO || cdlg_active();
 }
 static const ImGuiKey K_UP[] = {ImGuiKey_UpArrow, ImGuiKey_W, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp};
 static const ImGuiKey K_DOWN[] = {ImGuiKey_DownArrow, ImGuiKey_S, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown};
@@ -977,17 +1053,81 @@ static void build_save_dialog(float w, float hgt) {
 	savedlg_release();   /* (before answering: savedlg_answer takes the same lock) */
 	if (answered) savedlg_answer(seq, answer);
 }
+/* the message dialog (sceMsgDialog, apputil.c through commondlg.h): the game's text over the picture with its
+ * buttons (a card with none, a wait or a progress bar, shows until the game closes it), drawn like the save-data
+ * dialog and answered the same way: left/right or up/down to move, the console's enter button (Cross, or Circle
+ * when the runtime reports that) or Enter or Space to press, the other one or Esc or Backspace for the "No" /
+ * "Cancel" button when there is one; the mouse: hover and click. */
+static int g_md_seq = -1, g_md_sel; static bool g_md_armed;
+static ImGuiKey pad_enter(bool circle) { return circle ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown; }
+static ImGuiKey pad_back(bool circle) { return circle ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight; }
+static int g_cdlg_demo;   /* RECOMP_OVERLAY_DUMP_UI=msgdlg / ime: a sample of each card, for checking their layout headless */
+static void build_msg_dialog(float w, float hgt) {
+	MsgDlgView v; int kind;
+	if (g_cdlg_demo == 1) {
+		memset(&v, 0, sizeof v); v.kind = kind = 1; v.seq = 1; v.percent = -1; v.nbuttons = 2; v.back = 1;
+		snprintf(v.label[0], sizeof v.label[0], "Yes"); snprintf(v.label[1], sizeof v.label[1], "No");
+		snprintf(v.msg, sizeof v.msg, "The save data is corrupted and can't be loaded.\nDelete it and start a new game?");
+	} else { kind = msgdlg_view(&v); msgdlg_release(); }
+	if (kind == 0) { g_md_seq = -1; return; }
+	if (v.seq != g_md_seq) { g_md_seq = v.seq; g_md_sel = 0; g_md_armed = false; }
+	const ImGuiKey kok = pad_enter(v.enter_circle), kback = pad_back(v.enter_circle);
+	/* a key already down as the dialog appeared (the press that raised it) answers nothing */
+	if (!g_md_armed && !keys_down(K_OK) && !keys_down(K_BACK) && !ImGui::IsKeyDown(kok) && !ImGui::IsKeyDown(kback)) g_md_armed = true;
+	const bool arm = g_md_armed && kind == 1;
+	bool ok = arm && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space) || ImGui::IsKeyPressed(kok));
+	const bool back = arm && v.back >= 0 && (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Backspace) || ImGui::IsKeyPressed(kback));
+	int answer = -1;
+	const float s = w >= 1400 ? 2.0f : 1.0f;
+	ImGui::SetNextWindowPos(ImVec2(w * 0.5f, hgt * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+	ImGui::SetNextWindowSize(ImVec2(fminf(w - 32, 460 * s), 0), ImGuiCond_Always);
+	ImGui::SetNextWindowBgAlpha(0.95f);
+	ImGui::Begin("##msgdlg", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
+	ImGui::SetWindowFontScale(s);
+	ImGui::PushTextWrapPos(0); ImGui::TextUnformatted(v.msg[0] ? v.msg : "Please wait."); ImGui::PopTextWrapPos();
+	if (v.percent >= 0) { ImGui::Spacing(); ImGui::ProgressBar(v.percent / 100.0f, ImVec2(-1, 0)); }
+	if (kind == 1) {
+		ImGui::Spacing();
+		if (g_md_armed && v.nbuttons > 1) {
+			if (keys_pressed(K_SIDE) || keys_pressed(K_UP) || keys_pressed(K_DOWN)) {
+				const bool prev = ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_A) || ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_W) ||
+				                  ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp);
+				g_md_sel = (g_md_sel + (prev ? v.nbuttons - 1 : 1)) % v.nbuttons;
+			}
+		}
+		const float bw = fminf(130 * s, (ImGui::GetContentRegionAvail().x - 8 * s * (float)(v.nbuttons - 1)) / (float)v.nbuttons);
+		for (int b = 0; b < v.nbuttons; b++) {
+			if (b) ImGui::SameLine();
+			const bool sel = g_md_sel == b;
+			if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+			ImGui::PushID(b);
+			if (ImGui::Button(v.label[b], ImVec2(bw, 0))) answer = b;
+			ImGui::PopID();
+			if (sel) ImGui::PopStyleColor();
+			if (ImGui::IsItemHovered() && (ImGui::GetIO().MouseDelta.x || ImGui::GetIO().MouseDelta.y)) g_md_sel = b;
+		}
+		if (ok) answer = g_md_sel;
+		if (back) answer = v.back;
+		ImGui::TextDisabled(v.back >= 0 ? (v.enter_circle ? "Circle / Enter: choose    Cross / Esc: back" : "Cross / Enter: choose    Circle / Esc: back")
+		                                : (v.enter_circle ? "Circle / Enter: choose" : "Cross / Enter: choose"));
+	}
+	ImGui::End();
+	if (answer >= 0) msgdlg_answer(v.seq, answer);
+}
+
 /* the text-input dialog (sceImeDialog): the game's title over a text field with OK (the game's enter label) and
  * Cancel. The keyboard types into the field (Enter presses OK on one line; Esc cancels); a controller presses
  * OK / Cancel with the enter / back button and gets SDL's text input started, which is what raises Steam's
  * on-screen keyboard in Game Mode. The game's length limit counts UTF-16 units as the console does; Basic Latin
  * takes ASCII only and Number the digits and . , + - */
 static int g_ime_seq = -1; static bool g_ime_armed, g_ime_typing; static char g_ime_buf[IME_MAX_TEXT * 4 + 8];
+struct ImeFilter { unsigned maxlen; int type; };
 static int ime_filter(ImGuiInputTextCallbackData *d) {
-	const int type = *(const int *)d->UserData;
+	const ImeFilter *f = (const ImeFilter *)d->UserData;
 	const unsigned c = (unsigned)d->EventChar;
-	if (type == 1 && c >= 0x80) return 1;
-	if (type == 2 && !((c >= '0' && c <= '9') || c == '.' || c == ',' || c == '+' || c == '-')) return 1;
+	if (cdlg_utf16_units(d->Buf) + (c >= 0x10000 ? 2 : 1) > f->maxlen) return 1;
+	if (f->type == 1 && c >= 0x80) return 1;
+	if (f->type == 2 && !((c >= '0' && c <= '9') || c == '.' || c == ',' || c == '+' || c == '-')) return 1;
 	return 0;
 }
 static void ime_text_input(bool on) {   /* (SDL's text input: the on-screen keyboards of Steam and the phones hang off it) */
@@ -996,17 +1136,20 @@ static void ime_text_input(bool on) {   /* (SDL's text input: the on-screen keyb
 	if (on) SDL_StartTextInput(g_window); else SDL_StopTextInput(g_window);
 }
 static void build_ime_dialog(float w, float hgt) {
-	ImeDlgView v;
-	const int kind = imedlg_view(&v);
+	ImeDlgView v; int kind;
+	if (g_cdlg_demo == 2) {
+		memset(&v, 0, sizeof v); v.kind = kind = 1; v.seq = 1; v.maxlen = 16;
+		snprintf(v.title, sizeof v.title, "Enter your name"); snprintf(v.enter_label, sizeof v.enter_label, "OK"); v.text = "Nathan";
+	} else kind = imedlg_view(&v);
 	if (!kind) { imedlg_release(); g_ime_seq = -1; ime_text_input(false); return; }
 	const bool fresh = v.seq != g_ime_seq;
 	if (fresh) { g_ime_seq = v.seq; g_ime_armed = false; snprintf(g_ime_buf, sizeof g_ime_buf, "%s", v.text); }
-	const ImGuiKey kok = ImGuiKey_GamepadFaceDown, kback = ImGuiKey_GamepadFaceRight;
+	const ImGuiKey kok = pad_enter(v.enter_circle), kback = pad_back(v.enter_circle);
 	if (!g_ime_armed && !ImGui::IsKeyDown(kok) && !ImGui::IsKeyDown(kback) && !ImGui::IsKeyDown(ImGuiKey_Enter) && !ImGui::IsKeyDown(ImGuiKey_Escape)) g_ime_armed = true;
 	const bool pad_ok = g_ime_armed && ImGui::IsKeyPressed(kok, false), cancel = g_ime_armed && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(kback, false));
-	const unsigned maxlen = v.maxlen; int type = v.type; const bool multi = v.multiline, pass = v.password;
+	const unsigned maxlen = v.maxlen; const int type = v.type; const bool multi = v.multiline, pass = v.password;
 	char title[520], label[16]; snprintf(title, sizeof title, "%s", v.title); snprintf(label, sizeof label, "%s", v.enter_label);
-	imedlg_release();
+	if (g_cdlg_demo != 2) imedlg_release();
 	ime_text_input(true);
 	const float s = w >= 1400 ? 2.0f : 1.0f;
 	ImGui::SetNextWindowPos(ImVec2(w * 0.5f, hgt * 0.4f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -1016,26 +1159,22 @@ static void build_ime_dialog(float w, float hgt) {
 	ImGui::Begin("##imedlg", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
 	ImGui::SetWindowFontScale(s);
 	if (title[0]) { ImGui::PushTextWrapPos(0); ImGui::TextUnformatted(title); ImGui::PopTextWrapPos(); ImGui::Separator(); }
+	ImeFilter f = {maxlen, type};
 	ImGuiInputTextFlags fl = ImGuiInputTextFlags_CallbackCharFilter | (pass ? ImGuiInputTextFlags_Password : 0);
 	ImGui::SetNextItemWidth(-1);
 	if (fresh) ImGui::SetKeyboardFocusHere();
 	bool enter;
-	if (multi) enter = ImGui::InputTextMultiline("##ime", g_ime_buf, sizeof g_ime_buf, ImVec2(-1, 4 * ImGui::GetTextLineHeight() + 8 * s), fl, ime_filter, &type);
-	else enter = ImGui::InputText("##ime", g_ime_buf, sizeof g_ime_buf, fl | ImGuiInputTextFlags_EnterReturnsTrue, ime_filter, &type);
-	const unsigned units = (unsigned)cdlg_utf16_units(g_ime_buf);
-	ImGui::TextDisabled("%u / %u", units, maxlen);
-	if (units > maxlen) ImGui::TextUnformatted("Shorten the text to continue.");
+	if (multi) enter = ImGui::InputTextMultiline("##ime", g_ime_buf, sizeof g_ime_buf, ImVec2(-1, 4 * ImGui::GetTextLineHeight() + 8 * s), fl, ime_filter, &f);
+	else enter = ImGui::InputText("##ime", g_ime_buf, sizeof g_ime_buf, fl | ImGuiInputTextFlags_EnterReturnsTrue, ime_filter, &f);
+	ImGui::TextDisabled("%u / %u", (unsigned)cdlg_utf16_units(g_ime_buf), maxlen);
 	bool ok = (enter && !multi) || pad_ok, cancelled = cancel;
-	ImGui::BeginDisabled(units > maxlen);
 	if (ImGui::Button(label, ImVec2(100 * s, 0))) ok = true;
-	ImGui::EndDisabled();
 	ImGui::SameLine(); if (ImGui::Button("Cancel", ImVec2(100 * s, 0))) cancelled = true;
-	ImGui::TextDisabled("Esc or Circle: cancel");
+	ImGui::TextDisabled(v.enter_circle ? "Enter or Circle: %s    Esc or Cross: cancel" : "Enter or Cross: %s    Esc or Circle: cancel", label);
 	ImGui::End();
-	if (ok && units <= maxlen) imedlg_answer(g_ime_seq, 1, g_ime_buf);
+	if (ok) imedlg_answer(g_ime_seq, 1, g_ime_buf);
 	else if (cancelled) imedlg_answer(g_ime_seq, 0, "");
 }
-
 /* everything the closed state shows, and the bar's state machine (see the file's header comment) */
 static void build_closed(void) {
 	ImGuiIO &io = ImGui::GetIO();
@@ -1094,7 +1233,7 @@ static void build_closed(void) {
 	if (g_tab_a > 0) build_tab(w, t);
 	if (g_intro) build_intro();   /* (the touch card in place of the pause banner; the markers drawn over it) */
 	build_marks();
-	if (g_has_window) { build_save_dialog(w, hgt); build_ime_dialog(w, hgt); }
+	if (g_has_window) { build_save_dialog(w, hgt); build_msg_dialog(w, hgt); build_ime_dialog(w, hgt); }
 	if (g_paused && !g_intro) build_pause_banner(w, hgt);
 	toasts_take(t);
 	if (g_ntoasts) build_toasts(w, hgt, t);
@@ -1114,6 +1253,7 @@ static void render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint
 	 * it's closed a game's keys and pad are the game's (window.c forwards only mouse events then) */
 	io.ConfigFlags &= ~(ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad);
 	if (g_open) io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+	else if (have_window && cdlg_active()) io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;   /* (the message and text-input dialogs read the pad's buttons through ImGui) */
 	ImGui_ImplSDLGPU3_NewFrame();
 	if (have_window) {
 		ImGui_ImplSDL3_NewFrame();
@@ -1205,16 +1345,57 @@ static void prompt(ImDrawList *dl, int k, ImVec2 c, float size, ImU32 col) {   /
 	const ImVec2 p(roundf((c.x - size * 0.5f) * fb) / fb, roundf((c.y - size * 0.5f) * fb) / fb);   /* (on whole pixels: sharp) */
 	dl->AddImage(atlas->TexRef, p, ImVec2(p.x + size, p.y + size), uv, ImVec2(uv.x + d.x, uv.y + d.y), col);
 }
+/* a Steam Deck (its firmware names the board: Jupiter, the LCD model; Galileo, the OLED one). Its controls reach a game as an
+ * Xbox pad through Steam, with A / B / X / Y, but its shoulder buttons are labelled L1 / R1 and L2 / R2 */
+static bool steam_deck(void) {
+	static int v = -1;
+	if (v < 0) {
+		v = 0;
+#ifdef __linux__
+		char vendor[64] = {0}, product[64] = {0};
+		if (FILE *f = fopen("/sys/class/dmi/id/board_vendor", "r")) { if (!fgets(vendor, sizeof vendor, f)) vendor[0] = 0; fclose(f); }
+		if (FILE *f = fopen("/sys/class/dmi/id/product_name", "r")) { if (!fgets(product, sizeof product, f)) product[0] = 0; fclose(f); }
+		v = !strncmp(vendor, "Valve", 5) && (!strncmp(product, "Jupiter", 7) || !strncmp(product, "Galileo", 7));
+#endif
+	}
+	return v != 0;
+}
 static void pad_names(const char **l, const char **r, const char **a, bool *touchpad, int *fam) {   /* the first pad's own button names and icons */
 	*l = "L1"; *r = "R1"; *a = "Cross"; *touchpad = true; *fam = FAM_PS;   /* (the Vita's own names, and a DualShock 4's or DualSense's: unless the pad says otherwise) */
 	int n = 0; SDL_JoystickID *ids = SDL_GetGamepads(&n);
 	if (ids && n > 0) {
 		const SDL_GamepadType t = SDL_GetGamepadTypeForID(ids[0]);
-		if (t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE) { *l = "LB"; *r = "RB"; *a = "A"; *touchpad = false; *fam = FAM_XBOX; }
+		if ((t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE) && steam_deck()) { *a = "A"; *touchpad = false; *fam = FAM_XBOX; }
+		else if (t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE) { *l = "LB"; *r = "RB"; *a = "A"; *touchpad = false; *fam = FAM_XBOX; }
 		else if (t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) { *l = "L"; *r = "R"; *a = "B"; *touchpad = false; *fam = FAM_SWITCH; }
 		else if (t == SDL_GAMEPAD_TYPE_PS3) *touchpad = false;
 	}
 	SDL_free(ids);
+}
+static void shoulder_names(const char **bumpers, const char **triggers) {   /* the shoulder pairs by the same names: "L1 / R1", "LB / RB", "L / R" */
+	const char *l, *r, *a; bool tp; int fam; pad_names(&l, &r, &a, &tp, &fam);
+	*bumpers = fam == FAM_SWITCH ? "L / R" : !strcmp(l, "LB") ? "LB / RB" : "L1 / R1";
+	*triggers = fam == FAM_SWITCH ? "ZL / ZR" : !strcmp(l, "LB") ? "LT / RT" : "L2 / R2";
+}
+/* a controller input (padbind.h's id) by this pad's own name: Xbox A / B / X / Y and LB / RB / LT / RT, a Switch's B / A / Y / X
+ * and L / R / ZL / ZR, a Steam Deck's Xbox faces with its L1 / R1 and L2 / R2; the PlayStation names otherwise */
+static const char *pad_input_label(int in) {
+	const char *l, *r, *a; bool tp; int fam; pad_names(&l, &r, &a, &tp, &fam);
+	const bool lb = !std::strcmp(l, "LB");
+	static const char *const ps[4] = {"Cross", "Circle", "Square", "Triangle"}, *const xb[4] = {"A", "B", "X", "Y"}, *const sw[4] = {"B", "A", "Y", "X"};
+	const char *const *face = fam == FAM_XBOX ? xb : fam == FAM_SWITCH ? sw : ps;
+	switch (in) {
+	case 0: case 1: case 2: case 3: return face[in];
+	case 4: return fam == FAM_XBOX ? "View" : fam == FAM_SWITCH ? "Minus" : "Share / Create";
+	case 6: return fam == FAM_XBOX ? "Menu" : fam == FAM_SWITCH ? "Plus" : "Options";
+	case 7: return "L3"; case 8: return "R3";
+	case 9: return l; case 10: return r;
+	case 11: return "D-pad up"; case 12: return "D-pad down"; case 13: return "D-pad left"; case 14: return "D-pad right";
+	case 15: return "Extra button"; case 20: return "Touchpad click";
+	case PBI_LTRIG: return fam == FAM_SWITCH ? "ZL" : lb ? "LT" : "L2";
+	case PBI_RTRIG: return fam == FAM_SWITCH ? "ZR" : lb ? "RT" : "R2";
+	default: return "none";
+	}
 }
 static float ease(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
 /* one device's demonstration at p (its top-left), w x h: its buttons doing the touch, beside a small Vita screen whose
@@ -1463,7 +1644,7 @@ void overlay_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w
 }
 void overlay_marks(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s, const OverlayMark *marks, int n, const float rear_rect[4]) {
 	if (overlay_is_open()) return;   /* the menu has its own fps line (page_performance) */
-	g_nosd = metrics_osd_lines(g_osd, 6);
+	g_nosd = metrics_osd_lines(g_osd, 7);
 	/* headless (the dump's HUD check): only with something to show. Windowed: every present -- the bar's
 	 * hover and timers, the cursor and the capture flag live in this frame (a frame that draws nothing is
 	 * a few microseconds of CPU and no render pass: render_frame) */
@@ -1504,6 +1685,11 @@ void overlay_render_forced(SDL_GPUDevice *device, SDL_GPUTexture *target, uint32
 		return;
 	}
 	if (!strcmp(ui, "quit")) { for (int i = 0; i < 3; i++) forced_frame(device, target, w, h, i == 2, build_quit); return; }   /* (the quit card) */
+	if (!strcmp(ui, "msgdlg") || !strcmp(ui, "ime")) {   /* (a sample message dialog / text-input dialog) */
+		g_cdlg_demo = ui[0] == 'm' ? 1 : 2;
+		for (int i = 0; i < 3; i++) forced_frame(device, target, w, h, i == 2, g_cdlg_demo == 1 ? +[] { ImVec2 d = ImGui::GetIO().DisplaySize; build_msg_dialog(d.x, d.y); } : +[] { ImVec2 d = ImGui::GetIO().DisplaySize; build_ime_dialog(d.x, d.y); });
+		g_cdlg_demo = 0; return;
+	}
 	if (!strcmp(ui, "layout")) { for (int i = 0; i < 3; i++) forced_frame(device, target, w, h, i == 2, build_layout); return; }   /* (the layout card: RECOMP_GAME_NAME names the game) */
 	if (!strcmp(ui, "prep")) { g_prep_demo[0] = 1240; g_prep_demo[1] = 5837; g_prep_demo[2] = 372; for (int i = 0; i < 3; i++) forced_frame(device, target, w, h, i == 2, build_prep); g_prep_demo[0] = -1; return; }   /* (the shader prep card, example numbers) */
 	if (!strncmp(ui, "intro", 5)) {   /* "intro", "intro:pad", "intro:touch": the touch card with that device highlighted; "@<seconds>" after it, that moment of its loop */
@@ -1515,7 +1701,7 @@ void overlay_render_forced(SDL_GPUDevice *device, SDL_GPUTexture *target, uint32
 	}
 	if (!strcmp(ui, "toast")) g_force_toast = true;
 	else { g_force_bar = true; if (strcmp(ui, "bar")) g_force_menu = ui; }
-	g_nosd = metrics_osd_lines(g_osd, 6);   /* the HUD too (RECOMP_OSD), in the same frame as the bar so it layers as it does live: under it */
+	g_nosd = metrics_osd_lines(g_osd, 7);   /* the HUD too (RECOMP_OSD), in the same frame as the bar so it layers as it does live: under it */
 	/* three frames: the bar's first, its menu popup's auto-fit on the second, and only the settled third
 	 * drawn (the texture is LOADed into, so drawing all three would stack the bar's translucency) */
 	for (int i = 0; i < 3; i++) forced_frame(device, target, w, h, i == 2, build_closed);
