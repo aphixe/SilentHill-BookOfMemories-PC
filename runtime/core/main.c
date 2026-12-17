@@ -337,6 +337,15 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 		 * Preserve that default only for this missing virtual method. */
 		if (!addr && !c->r[2] && c->r[1] == c->r[13] && c->r[14] &&
 		    c->r[14] == game_addr("optional_query_lr")) return;
+		/* PCSE00011 #10. The return value of this object callback is discarded.
+		 * Continue at the first of the remaining cleanup calls if it is absent. */
+		if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[4] &&
+		    c->r[14] == game_addr("object_cleanup_callback_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    object cleanup: missing callback (lr %#x); continuing cleanup\n", c->r[14]);
+			return;
+		}
 		/* PCSE00011 #8. The type query already treats a null descriptor as
 		 * a failed match. Take that path if its virtual getter is absent. */
 		if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[5] && !c->r[6] &&
