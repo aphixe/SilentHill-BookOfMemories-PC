@@ -1639,6 +1639,62 @@ uint32_t usse_content_hash(uint32_t prog_addr, uint32_t *size) { return prog_con
 int usse_buffer_words(const UsseProgram *p, int c) { int base = 0, size = 0; return p && find_container(p->addr, c, &base, &size) && size > 0 ? size : 0; }   /* the words usse_setup_registers copies from uniform buffer c (0: the program reaches it only through pointers, LDST) */
 int usse_program_pa_words(const UsseProgram *p) { return p->pa_words; }
 uint32_t usse_float_to_lane(float v, int type) { return float_to_lane(v, type); }   /* the interpreter's own conversion, for gfx_soft.c's direct vertex packer */
+/* Book of Memories' menu blur copies the four sampler words from SA to
+ * temporaries with a repeated OR #0 before each SMP. Recover the declared
+ * sampler so the interpreter, shader key and GPU translator agree. Leave the
+ * copy intact for any other users. Only handle straight-line programs and
+ * copies before the first change of repeat offsets. */
+static void forward_sampler_copies(UsseProgram *p, uint32_t addr) {
+	if (!p->is_fragment || p->nprim < 2 || p->prim_entry >= 0 || p->size < H_DEPSAMP_OFF + 4 || p->cont_base[19] < 0) return;
+	uint32_t count = RD32(addr + H_DEPSAMP_COUNT), off = RD32(addr + H_DEPSAMP_OFF);
+	if (count < 4 || count > 16 * 4 || !off || H_DEPSAMP_OFF + (uint64_t)off + 4ull * count > p->size) return;
+	for (int i = 0; i < p->nprim; ++i) if (p->prim[i].op == OP_BR) return;
+	for (int i = 0; i + 1 < p->nprim; ++i) {
+		UOp *w = &p->prim[i], *s = w + 1;
+		if (w->op == OP_SMLSI || w->op == OP_SMBO) break;
+		/* The final tap sets up repeat offsets for later arithmetic after
+		 * copying the descriptor. SMLSI itself writes no register. */
+		if ((s->op == OP_SMLSI || (s->op == OP_NOP && !s->sub)) && i + 2 < p->nprim) ++s;
+		if (s->op != OP_SMP || s->s1.bank != BK_TEMP || w->op != OP_VBW ||
+		    w->pred_kind || w->sub != 2 || !w->sub2 || w->sub3 || w->reps != 4 ||
+		    w->dst.bank != BK_TEMP || w->dst.num != s->s1.num || w->s1.bank != BK_SA ||
+		    w->s2.bank != BK_IMM || w->s2.num || w->imm || w->args[1] || w->args[2]) continue;
+		for (uint32_t j = 0; j + 3 < count; ++j) {
+			uint32_t e = addr + H_DEPSAMP_OFF + off + 4 * j;
+			int word = RD16(e), sa = RD16(e + 2);
+			if (word % 4 || word >= 64 || p->cont_base[19] + sa != w->s1.num) continue;
+			int k = 1;
+			while (k < 4 && RD16(e + 4*k) == word + k && RD16(e + 4*k + 2) == sa + k) ++k;
+			if (k == 4) { s->s1 = w->s1; break; }
+		}
+	}
+}
+/* PCSE00011's 15-tap blur reads 48 words of filter weights in the secondary
+ * program and another 12 from the same uniform pointer in the primary. The
+ * latter isn't a render target fetch. Load it once per draw alongside the
+ * other weights, then copy to the same temporaries. Only this exact program
+ * has been checked for unused SA120..131 and a draw-invariant pointer. */
+static void optimize_menu_blur(UsseProgram *p, uint32_t addr) {
+	if (p->hash != 0xd9d333aeu || p->size != 1023 || !p->is_fragment ||
+	    p->nprim != 81 || p->nsec != 7 || p->prim_entry >= 0 || p->sec_entry >= 0) return;
+	forward_sampler_copies(p, addr);
+	UOp *load = &p->prim[1], copy = p->prim[3];
+	if (load->op != OP_LDST || load->sub2 || load->pred_kind || load->reps != 12 ||
+	    load->s0.bank != BK_SA || load->s0.num != 66 || load->s1.bank != BK_IMM || load->s1.num != 48 ||
+	    load->dst.bank != BK_TEMP || load->dst.num != 24 || copy.op != OP_VBW ||
+	    p->prim[4].op != OP_SMP || p->prim[4].s1.bank != BK_SA) return;
+	UOp *sec = realloc(p->sec, (p->nsec + 1) * sizeof *sec);
+	if (!sec) return;
+	p->sec = sec;
+	UOp *extra = &sec[p->nsec++];
+	*extra = *load;
+	extra->dst.bank = BK_SA;
+	extra->dst.num = 120;
+	copy.s1.num = extra->dst.num;
+	copy.dst.num = load->dst.num;
+	copy.reps = load->reps;
+	*load = copy;
+}
 /* the decode itself, into p (usse_get's tables, or usse_decode_uncached's own) */
 static void decode_program(UsseProgram *p, uint32_t prog_addr, uint32_t hash, uint32_t size) {
 	p->hash = hash; p->size = size; p->supported = 1; p->additive = 0;   /* (new bytes at a known address: decided again) */
@@ -1659,6 +1715,7 @@ static void decode_program(UsseProgram *p, uint32_t prog_addr, uint32_t hash, ui
 	p->prim = decode_slice(pc, (int)pn, 0, &p->supported);
 	p->sec = decode_slice(sc, sn, 1, &p->supported);
 	p->prim_entry = usse_code_entry(p->prim, p->nprim); p->sec_entry = usse_code_entry(p->sec, p->nsec);
+	optimize_menu_blur(p, prog_addr);
 	if (p->is_fragment) parse_fragment_layout(prog_addr, &p->fl); else parse_vertex_layout(prog_addr, &p->vl);
 	{	int n = RD16(prog_addr + H_PRIM_REGS);
 		if (!p->is_fragment) {

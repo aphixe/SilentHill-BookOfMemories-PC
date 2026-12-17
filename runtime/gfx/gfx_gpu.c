@@ -2060,7 +2060,24 @@ static void target_upload_from_guest(TargetEntry *e) {
  * compares it against the software path without the two stepping on each other) */
 static void target_download_texels(TargetEntry *e, float *out, uint8_t *raw);
 static void target_download_floats(TargetEntry *e, float *out) { target_download_texels(e, out, 0); }
-static void target_download_texels(TargetEntry *e, float *out, uint8_t *raw) {   /* raw: the texture's bytes as they are (kind_bytes a texel) instead of floats */
+/* Linear F16x4 in guest order. Preserve the previous h2f -> float_to_half_soft
+ * round trip exactly: only NaNs change, to a signed canonical quiet NaN.
+ * The fixed-size copies permit unaligned guest addresses. */
+static void store_half_target(uint8_t *dst, const uint8_t *src, uint32_t npx, unsigned order) {
+	for (uint32_t i = 0; i < npx; ++i) {
+		uint16_t h[4];
+		memcpy(h, src + 8u * i, sizeof h);
+		for (int k = 0; k < 4; ++k)
+			if ((h[k] & 0x7fff) > 0x7c00) h[k] = (h[k] & 0x8000) | 0x7e00;
+		switch (order) {
+		case 1: { uint16_t t = h[0]; h[0] = h[2]; h[2] = t; break; }
+		case 2: { uint16_t t = h[0]; h[0] = h[3]; h[3] = t; t = h[1]; h[1] = h[2]; h[2] = t; break; }
+		case 3: { uint16_t t = h[3]; h[3] = h[2]; h[2] = h[1]; h[1] = h[0]; h[0] = t; break; }
+		}
+		memcpy(dst + 8u * i, h, sizeof h);
+	}
+}
+static void target_download_texels(TargetEntry *e, float *out, uint8_t *raw) {   /* raw: guest output for a compatible linear target, instead of floats */
 	if (e == scene_entry) batch_flush("target download");   /* the pending draws are what is being read */
 	uint32_t npx = e->width * e->height, n = kind_bytes(e->kind) * npx;
 	SDL_GPUTransferBufferCreateInfo xci = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = n };
@@ -2079,7 +2096,9 @@ static void target_download_texels(TargetEntry *e, float *out, uint8_t *raw) {  
 	SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
 	SDL_WaitForGPUFences(gpu(), true, &fence, 1); SDL_ReleaseGPUFence(gpu(), fence);
 	const uint8_t *map = SDL_MapGPUTransferBuffer(gpu(), xb, false);
-	if (raw) memcpy(raw, map, n); else texels_to_floats(e->kind, map, out, npx);
+	if (!raw) texels_to_floats(e->kind, map, out, npx);
+	else if (e->kind == TK_F16) store_half_target(raw, map, npx, (e->format >> 20) & 3);
+	else memcpy(raw, map, n);
 	SDL_UnmapGPUTransferBuffer(gpu(), xb);
 	SDL_ReleaseGPUTransferBuffer(gpu(), xb);
 }
@@ -2106,7 +2125,8 @@ static void target_download_to_guest(TargetEntry *e) {
 	GfxTarget t = target_entry_as_gfx(e);
 	uint32_t gbytes = (uint32_t)gfx_target_bpp(&t) * npx;
 	const uint16_t box[4] = { e->bx0, e->by0, e->bx1, e->by1 };
-	if (target_raw_ok(e, &t)) {
+	if (target_raw_ok(e, &t) ||
+	    (e->kind == TK_F16 && (t.format & 0xf1800000u) == 0x01000000u && t.type == 0 && t.stride == e->width)) {
 		gwatch_write_begin(e->addr, gbytes);
 		uint8_t *keep = box_keep(e->addr, e->width, e->height, e->type, (uint32_t)gfx_target_bpp(&t), box);
 		target_download_texels(e, 0, G(e->addr));

@@ -1013,6 +1013,12 @@ void gfx_decode_texture_rgba8(const GfxTexture *t, uint8_t *out) {
 			memcpy(out + 4 * (y * w + x), pal[idx], 4);
 		}
 		fast = 1;
+	} else if (base == 0x0c000000u && !sw && !(t->u_mode & 0x30) && tex_stride(t) == (int)w &&
+	           (uint64_t)t->data + 4ull * w * h <= (1ull << 32)) {
+		/* Linear identity RGBA8. Copy exactly the declared view, including a
+		 * possible four-byte offset from the render target's first pixel. */
+		memcpy(out, G(t->data), (size_t)4 * w * h);
+		fast = 1;
 	} else if (base == 0x0c000000u) {   /* U8U8U8U8: bytes c0 c1 c2 c3, R G B A by default; the SWIZZLE4 modes reorder them (-1: 1.0) */
 		static const int8_t m[8][4] = {{0, 1, 2, 3}, {2, 1, 0, 3}, {3, 2, 1, 0}, {1, 2, 3, 0}, {0, 1, 2, -1}, {2, 1, 0, -1}, {3, 2, 1, -1}, {1, 2, 3, -1}};
 		for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {

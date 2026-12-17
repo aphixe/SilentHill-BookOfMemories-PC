@@ -153,6 +153,8 @@ static void hitch_note(uint64_t frame_us, uint64_t edges) {
 	static uint32_t nhitch; int th = hitch_ms();
 	uint64_t rb, ru, ab, au; uint32_t rc, ac;
 	extern void io_read_stats_take(uint64_t *, uint32_t *, uint64_t *, uint64_t *, uint32_t *, uint64_t *);
+	extern uint64_t io_open_delay_take(void);
+	uint64_t delay_us = io_open_delay_take();
 	io_read_stats_take(&rb, &rc, &ru, &ab, &ac, &au);   /* this frame's, whether or not it's logged */
 	if (!th || frame_us < (uint64_t)th * 1000) return;
 	GfxGpuFrameCosts g; gfx_gpu_last_frame_costs(&g);
@@ -160,6 +162,7 @@ static void hitch_note(uint64_t frame_us, uint64_t edges) {
 	        ++nhitch, (unsigned long long)frames, frame_us / 1e3, (unsigned long long)edges, g.draws, g.t_total / 1e3, g.shaders, g.shaders_cached, g.t_shader / 1e3, g.t_xlate / 1e3, g.t_msl / 1e3, g.t_compile / 1e3, g.pipes, g.t_pipe / 1e3, g.skipped,
 	        g.tex_uploads, g.tex_new, g.t_texup / 1e3, g.tgt_downloads, g.t_tgt_download / 1e3, g.t_tsync / 1e3, g.t_scene_sync / 1e3, g.readback_waits, g.t_readback_wait / 1e3, g.ring_waits, g.t_ring_wait / 1e3, g.t_vfetch / 1e3, g.t_vfetch_max / 1e3, g.t_map / 1e3, g.flushes, g.fallback,
 	        rc, (unsigned long long)(rb >> 10), ru / 1e3, ac, (unsigned long long)(ab >> 10), au / 1e3);
+	if (delay_us) fprintf(stderr, "    hitch %u:   file open delay %.1f ms (completed sleeps across all threads)\n", nhitch, delay_us / 1e3);
 	if (g.fallback) {   /* why those draws went to the software path, and how full the tables are that send them there when full */
 		fprintf(stderr, "    hitch %u:   software path:", nhitch);
 		for (int i = 0; i < 4 && g.fb_why[i]; i++) fprintf(stderr, "%s %u %s", i ? "," : "", g.fb_n[i], g.fb_why[i]);
