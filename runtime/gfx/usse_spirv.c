@@ -1813,8 +1813,9 @@ static void emit_frag_epilogue(Gen *g, int *ok) {
 		}
 	}
 	uint32_t comp[4];
-	if (g->color_kind == 6 && o.type == TY_F16) {   /* more half floats than an F32F32 surface has channels (gfx_gpu.c picks kind 6):
-		 * the pixel back end stores the output words as they are, two halves a word, into the surface's R32G32 (gfx_soft.c's
+	/* A full TK_RAW pixel must also bypass half unpack/repack to preserve NaN payload bits. */
+	if ((g->color_kind == 6 || (g->color_kind == 5 && n == 4)) && o.type == TY_F16) {
+		/* The pixel back end stores the output words as they are, two halves a word, into the surface's R32G32 (gfx_soft.c's
 		 * shade_interp, Assassin's Creed III: Liberation's scene buffer) */
 		UOperand ow = o; ow.type = TY_U32;
 		const int nw = (n + 1) / 2;

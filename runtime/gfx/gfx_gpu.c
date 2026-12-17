@@ -1718,7 +1718,28 @@ static int raw_target_is(uint32_t addr, uint32_t fmt) {
 	return 0;
 }
 static int raw_target_slot(uint32_t addr, uint32_t fmt) { for (int i = 0; i < nraw_targets; i++) if (raw_targets[i].addr == addr && raw_targets[i].format == fmt) return i; return -1; }
-static int target_kind_of(const GfxTarget *t) { int k = target_kind(t->format); return k == TK_F16 && t->type == 0 && raw_target_is(t->data, t->format) ? TK_RAW : k; }
+/* Book of Memories writes packed bytes through an F16 output, then samples each
+ * word as U8U8U8U8. A half-float NaN conversion destroys the low byte (red).
+ * Match the guest layout before the first draw, independent of address and scale. */
+static int packed_half_target(const GfxTarget *t) {
+	static unsigned w, h;
+	static int init;
+	if (!init) {
+		const char *v = getenv("RECOMP_GPU_PACKED_F16");
+		char extra;
+		if (!v || sscanf(v, "%ux%u%c", &w, &h, &extra) != 2) w = h = 0;
+		init = 1;
+	}
+	return w && h && t->format == 0x01000000u && t->width == w && t->stride == w && t->height == h;
+}
+static int target_kind_of(const GfxTarget *t) {
+	const int k = target_kind(t->format);
+	if (k != TK_F16 || t->type != 0) return k;
+	if (raw_target_is(t->data, t->format)) return TK_RAW;
+	if (packed_half_target(t) && !raw_targets_off() && nraw_targets < MAXRAWT && raw_target_slot(t->data, t->format) < 0)
+		return TK_RAW;
+	return k;
+}
 static void raw_target_note(const TargetEntry *e, uint32_t fprog) {   /* a raw-word colour drawn into an RGBA16F target: TK_RAW from its next scene (linear F16F16F16F16 only) */
 	if (raw_targets_off() || e->type != 0 || (e->format & 0xF1800000u) != 0x01000000u || raw_target_is(e->addr, e->format)) return;
 	const int k = raw_target_slot(e->addr, e->format);
@@ -1732,8 +1753,15 @@ static void raw_target_note(const TargetEntry *e, uint32_t fprog) {   /* a raw-w
 	fprintf(stderr, "    gpu: target %#x %ux%u fmt %#x is written as raw words (fragment %#x): an exact R32G32 texture from its next scene\n", e->addr, e->width, e->height, e->format, fprog);
 }
 static void float_target_note(const TargetEntry *e, uint32_t fprog) {   /* a blend or FRAGCOLOR draw into a TK_RAW target: RGBA16F from its next scene */
-	const int k = raw_target_slot(e->addr, e->format);
-	if (k < 0 || raw_targets[k].off) return;   /* (RECOMP_GPU_RAW_TARGETS' entries, format 0, stay raw) */
+	int k = raw_target_slot(e->addr, e->format);
+	if (k < 0) {
+		/* A layout match has no address entry until a blend rules it out.
+		 * Explicit RECOMP_GPU_RAW_TARGETS entries (format 0) stay raw. */
+		if (raw_target_is(e->addr, e->format) || nraw_targets == MAXRAWT) return;
+		k = nraw_targets++;
+		raw_targets[k].addr = e->addr; raw_targets[k].format = e->format;
+	}
+	if (raw_targets[k].off) return;
 	raw_targets[k].off = 1; raw_targets[k].flips++;
 	fprintf(stderr, "    gpu: target %#x %ux%u is blended into (fragment %#x): RGBA16F again from its next scene\n", e->addr, e->width, e->height, fprog);
 }
