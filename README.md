@@ -30,7 +30,7 @@ Known problems:
 
 The port currently supports only the US base game (`PCSE00011` v1.00). Update 1.01 and the Expansion Pack DLC are not supported yet.
 
-I don't own the DLC and haven't been able to confirm where to buy it. I'll look into buying it or getting it through an official free offer, then see whether I can legally back it up and add support. If you know of an official source, please share a link in [issue #5](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/5).
+I don't own the DLC yet. If it's still available on the US PlayStation Store for PS Vita, I'll try to buy it soon. I'll also check whether there's an official free option. Once I have a copy, I'll look into whether I can legally back it up and add support. If you can confirm availability on a Vita or know of an official source, please let me know in [issue #5](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/5).
 
 If you'd like to add support for the update or DLC, please open a pull request with your code and testing notes. I'll review it. Please leave game files, DLC files and licenses out of issues and pull requests.
 
