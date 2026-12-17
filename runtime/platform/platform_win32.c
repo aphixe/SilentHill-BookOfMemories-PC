@@ -67,13 +67,24 @@ static void install(void) {
 	AddVectoredExceptionHandler(1, on_vectored);
 	SetUnhandledExceptionFilter(on_unhandled);
 	ULONG guarantee = 1 << 16; SetThreadStackGuarantee(&guarantee);   /* (room to report a stack overflow on the main thread) */
-	timeBeginPeriod(1);   /* the system timer at 1 ms, not 15.6: every timed wait (the guest's semaphore and event timeouts through winpthreads) wakes on time */
+	MMRESULT timer = timeBeginPeriod(1);   /* the system timer at 1 ms, not 15.6: every timed wait (the guest's semaphore and event timeouts through winpthreads) wakes on time */
 	/* no power throttling (EcoQoS): Windows 11 runs a process it decides is in the background on the efficient cores at low
 	 * clocks, and stops honouring its timer resolution -- on a Ryzen AI 9 HX 370 (4 Zen 5 + 8 Zen 5c cores) Killzone's render
 	 * thread took 11 ms a frame there against 6 on the fast cores, the level at 27-39 fps against 43-54 (2026-10-23) */
 	PROCESS_POWER_THROTTLING_STATE pt = {PROCESS_POWER_THROTTLING_CURRENT_VERSION,
 	                                     PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0};
-	SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pt, sizeof pt);
+	BOOL power = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pt, sizeof pt);
+	OSVERSIONINFOW os = {sizeof os};
+	typedef LONG (WINAPI *GetVersionFn)(OSVERSIONINFOW *);
+	GetVersionFn query = (GetVersionFn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+	if (query) query(&os);
+	MEMORYSTATUSEX mem = {sizeof mem};
+	GlobalMemoryStatusEx(&mem);
+	SYSTEM_INFO sys;
+	GetSystemInfo(&sys);
+	fprintf(stderr, "    Windows build %lu, %lu logical CPUs, RAM %llu MiB (%llu available), 1ms timer %s, power request %s\n",
+	        os.dwBuildNumber, sys.dwNumberOfProcessors, mem.ullTotalPhys >> 20, mem.ullAvailPhys >> 20,
+	        timer == TIMERR_NOERROR ? "accepted" : "failed", power ? "accepted" : "failed");
 }
 void plat_add_fault_hook(PlatFaultHook hook) { install(); if (nhooks < MAX_HOOKS) hooks[nhooks++] = hook; }
 void plat_set_crash_handler(PlatCrashFn fn) { crash_fn = fn; install(); }

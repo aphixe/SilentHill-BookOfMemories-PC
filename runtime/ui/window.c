@@ -29,6 +29,7 @@
  *                           one file each, f_<name>.ppm
  */
 #include <SDL3/SDL.h>
+#include "present_pacing.h"
 #include "gpulock.h"   /* every SDL submit/fence call below is the locked one: Homebrew SDL 3.4.16's Metal fence race, see that header */
 #include <pthread.h>
 #include <stdio.h>
@@ -78,7 +79,8 @@ static void pad_sticks(int only) {   /* (only: the stick whose axis moved, 0 lef
 	}
 }
 static int active;
-static int self_paced; static uint64_t last_paced_us;   /* a present mode that doesn't wait for vsync: the present loop paces itself */
+static PresentPacing pacing;
+static int self_paced;   /* a present mode that doesn't wait for vsync: the present loop paces itself */
 static SDL_GPUPresentMode base_pm = SDL_GPU_PRESENTMODE_VSYNC;   /* the present mode chosen at start (frame generation asks for vsync while it is on) */
 static volatile int touch_down, touch_x, touch_y;   /* the mouse as the front touch panel (1920x1088) */
 /* Gamepad touch -- the agreed scheme (memory: input-touch-mapping-design): the triggers are L and R;
@@ -1111,7 +1113,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 		/* the swapchain's present mode. On Vulkan, mailbox where the display has it: with vsync (fifo) this loop's submit
 		 * waits for the swapchain image on the GPU's one queue, and every scene the game submits after it waits out the
 		 * refresh too. Killzone's CPU reads of its exposure target waited ~6 ms each: 40 fps windowed against 66 headless
-		 * (RTX laptop, 2026-10-26), 47 with mailbox. Mailbox doesn't block, so this loop paces itself (self_paced, below).
+		 * (RTX laptop, 2026-10-26), 47 with mailbox. Mailbox normally returns immediately, so this loop paces itself (self_paced, below).
 		 * Metal blocks the CPU in nextDrawable instead, not the queue: vsync there. RECOMP_PRESENT_MODE=fifo|mailbox|immediate */
 		const char *pe = getenv("RECOMP_PRESENT_MODE"), *dv = SDL_GetGPUDeviceDriver(gpu);
 		/* (with mailbox, Killzone at 3x and 21:9 lost the device in about half its runs: the FRAGCOLOR copy, a blit since,
@@ -1567,8 +1569,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 		if (self_paced) {   /* no vsync wait paces this loop: a present once the game has a new frame, else once a refresh (menus, the overlay); spinning presented ~1200 times a second and slowed the game */
 			const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
 			const uint64_t period = (uint64_t)(1e6 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f));
-			while (!__atomic_load_n(&gnew, __ATOMIC_ACQUIRE) && !__atomic_load_n(&new_frame, __ATOMIC_ACQUIRE) && now_us() - last_paced_us < period) SDL_DelayPrecise(250000);
-			last_paced_us = now_us();
+			while (!__atomic_load_n(&gnew, __ATOMIC_ACQUIRE) && !__atomic_load_n(&new_frame, __ATOMIC_ACQUIRE) && present_waiting(&pacing, now_us(), period)) SDL_DelayPrecise(250000);
+			pacing.start = now_us();
 		}
 		{	/* frame generation shows a made frame on a refresh of its own: with mailbox (Vulkan's default, self-paced above) this
 			 * loop's timer drifts against the display's refresh and the made frames would land two in one refresh or none.
@@ -1600,19 +1602,24 @@ void window_run(void *(*fn)(void *), void *arg) {
 		/* this loop's SDL_GPU calls under the renderer's lock (gfx_dispatch.c), with Vulkan: SDL's Vulkan backend (3.4.16) isn't
 		 * safe against this thread recording and submitting while the renderer creates, records and submits on others. With
 		 * GPU transfers and snapshots on (gfx_gpu.c), which make and copy more each frame, Killzone crashed inside SDL in this
-		 * thread's submit, or jumped into garbage, in 3 of 4 windowed runs; under the lock, none in 7+ (2026-10-26). Mailbox
-		 * doesn't wait in the acquire, so it goes under the lock too; with vsync the acquire waits a refresh, outside it.
+		 * thread's submit, or jumped into garbage, in 3 of 4 windowed runs; under the lock, none in 7+ (2026-10-26). Even mailbox
+		 * can block acquiring a drawable. Use the same fence and unlocked wait as vsync.
 		 * RECOMP_WINDOW_LOCK=0|1 picks */
 		extern void gfx_lock_enter(void), gfx_lock_leave(void);
 		static int wlock = -1; if (wlock < 0) { const char *e = getenv("RECOMP_WINDOW_LOCK"), *dv = SDL_GetGPUDeviceDriver(gpu); wlock = e && *e ? *e != '0' : dv && !strcmp(dv, "vulkan"); }
+		uint64_t fence_end = now_us();
 		if (wlock) gfx_lock_enter();
+		uint64_t sweep_start = now_us();
 		gpu_sweep(gpu);
-		if (wlock && !self_paced) gfx_lock_leave();   /* (vsync: the acquire waits a refresh, outside the lock) */
+		uint64_t sweep_end = now_us();
+		if (wlock) gfx_lock_leave();
 		SDL_GPUTexture *swap = 0;
 		uint32_t ww = 0, wh = 0;
+		uint64_t acquire_start = now_us();
 		int got_swap = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, win, &swap, &ww, &wh);
 		uint64_t t_blit2 = now_us();
-		if (wlock && !self_paced) gfx_lock_enter();
+		if (wlock) gfx_lock_enter();
+		uint64_t locked_at = now_us();
 		if (got_swap && ww && wh) { win_pw = ww; win_ph = wh; }
 		if (got_swap && swap && overlay_fmt == SDL_GPU_TEXTUREFORMAT_INVALID) {
 			overlay_fmt = SDL_GetGPUSwapchainTextureFormat(gpu, win);
@@ -1698,9 +1705,47 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if (rear_in_play) { float x0, y0, x1, y1; touch_to_point(0, REAR_Y0, &x0, &y0); touch_to_point(1920, REAR_Y1 + 1, &x1, &y1); rear[0] = x0; rear[1] = y0; rear[2] = x1 - x0; rear[3] = y1 - y0; }
 			overlay_marks(cmd, swap, ww, wh, dt, mk, nm, rear);
 		}
+		int drawable = got_swap && swap;
+		uint64_t submit_start = now_us();
 		frame_fence[frame_fi] = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd); frame_fi = (frame_fi + 1) % 3;   /* vsync via the swapchain paces this loop; the fence is for the poll above, frames_in_flight on */
+		uint64_t submit_end = now_us();
 		if (wlock) gfx_lock_leave();
 		uint64_t t_blit3 = now_us();
+		/* Separate waits for both lock acquisitions from work under the lock.
+		 * An empty swapchain (hidden/minimized) is not a displayed frame. */
+		uint64_t sweep = sweep_end - sweep_start, acquire = t_blit2 - acquire_start;
+		uint64_t record = submit_start - locked_at, submit = submit_end - submit_start;
+		if (self_paced && wlock && !overlay_game_paused()) {
+			if (present_finished(&pacing, t_blit3, acquire, sweep + record + submit)) {
+				static int reports;
+				if (reports < 5) {
+					++reports;
+					fprintf(stderr, "    window: slow present, ms sweep %.2f acquire %.2f record %.2f submit %.2f; pacing duplicate frames\n",
+					        sweep / 1e3, acquire / 1e3, record / 1e3, submit / 1e3);
+				}
+			}
+		} else pacing = (PresentPacing){0};
+		{
+			static unsigned count, updates, drawables;
+			static uint64_t fence_us, sweep_us, acquire_us, lock_us, record_us, submit_us;
+			drawables += drawable;
+			updates += drawable && (fresh || have_frame);
+			fence_us += fence_end - t_blit1;
+			sweep_us += sweep;
+			acquire_us += acquire;
+			lock_us += (sweep_start - fence_end) + (locked_at - t_blit2);
+			record_us += record;
+			submit_us += submit;
+			if (++count == 120) {
+				const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+				extern int gfx_gpu_render_scale(void);
+				fprintf(stderr, "    display: %ux%u %.2f Hz, %dx, %d in flight, %u/120 drawables, %u new frames, mean ms fence %.2f sweep %.2f acquire %.2f lock wait %.2f record %.2f submit %.2f\n",
+				        ww, wh, mode ? mode->refresh_rate : 0.0, gfx_gpu_render_scale(), frames_in_flight, drawables, updates,
+				        fence_us / 120000., sweep_us / 120000., acquire_us / 120000., lock_us / 120000., record_us / 120000., submit_us / 120000.);
+				count = updates = drawables = 0;
+				fence_us = sweep_us = acquire_us = lock_us = record_us = submit_us = 0;
+			}
+		}
 		{	/* each newly shown GPU frame: the flip -> submit time, plus the compositor and scan-out estimate,
 			 * into the automatic A/V sync's picture term (av_video_ms); RECOMP_LATENCY_LOG=1 prints the
 			 * terms once a second */
