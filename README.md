@@ -26,6 +26,14 @@ Known problems:
 - Multiplayer is not implemented.
 - Long play sessions have had little testing.
 
+## Update 1.01 and DLC support
+
+The port currently supports only the US base game (`PCSE00011` v1.00). Update 1.01 and the Expansion Pack DLC are not supported yet.
+
+I don't own the DLC and haven't been able to confirm where to buy it. I'll look into buying it or getting it through an official free offer, then see whether I can legally back it up and add support. If you know of an official source, please share a link in [issue #5](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/5).
+
+If you'd like to add support for the update or DLC, please open a pull request with your code and testing notes. I'll review it. Please leave game files, DLC files and licenses out of issues and pull requests.
+
 ## What you need
 
 - 64-bit Windows 10 or 11, or 64-bit Linux such as SteamOS, and a GPU with Vulkan drivers
