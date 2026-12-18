@@ -438,6 +438,17 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 		GuestFn f = guest_lookup(addr & ~1u);
 		if (f) { f(c); return; }
 #ifdef RECOMP_GAME_ADDRS
+		/* PCSE00011 v1.01, Zone 5. This loop checks up to four entries.
+		 * The type lookup can return no object, but its caller still invokes
+		 * the predicate at vtable +0x398. A false result advances to the
+		 * next entry. Only take that branch for the null receiver and target. */
+		if (!addr && !c->r[0] && !c->r[2] && c->r[1] == c->r[4] && c->r[14] &&
+		    c->r[14] == game_addr("entry_predicate_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    entry predicate: no object after type lookup, continuing iteration\n");
+			return; /* r0 already holds zero */
+		}
 		/* PCSE00011 #6. The query wrapper initializes its stack result to zero,
 		 * passes &result in r1, then reloads it immediately after BLX r2.
 		 * Preserve that default only for this missing virtual method. */

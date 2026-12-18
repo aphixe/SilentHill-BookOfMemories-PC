@@ -13,6 +13,7 @@ When rebuilding in place, reselect the update and DLC you want to keep. Setup pr
 
 - Fixed a crash when skipping the intro after creating a character. The renderer now skips draws submitted after a scene has closed.
 - Added checks for two v1.01 crash paths in Zone 7 involving an uncached material and a render packet missing its type. The renderer can skip the affected work and resume on the next valid submission. Loading delays remain unchanged.
+- Fixed a separate v1.01 crash seen in Zone 5 when checking a list of objects. If a lookup returns no object, the check can now continue to the next entry.
 - On Windows, we tested all three installation options in Zone 1. With v1.01 and the Expansion Pack we also created and reloaded a Raver character, completed the Zone 5 Butcher mission, and fought the armored Double Head and Butcher in Zone 7. These were headless tests using recorded and manually directed controller inputs on copied saves. We haven't tested the full campaign or every DLC item.
 
 If you hit a problem, please save **Game/session.log** before launching again. Reply with the zone, what you were doing, and whether you installed the update and DLC. Please keep game files and licenses out of reports.
