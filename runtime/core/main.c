@@ -449,11 +449,20 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 				fprintf(stderr, "    entry predicate: no object after type lookup, continuing iteration\n");
 			return; /* r0 already holds zero */
 		}
-		/* PCSE00011 #6. The query wrapper initializes its stack result to zero,
+		/* PCSE00011 #6, #9. The query wrapper initializes its stack result to zero,
 		 * passes &result in r1, then reloads it immediately after BLX r2.
-		 * Preserve that default only for this missing virtual method. */
-		if (!addr && !c->r[2] && c->r[1] == c->r[13] && c->r[14] &&
-		    c->r[14] == game_addr("optional_query_lr")) return;
+		 * Preserve that default for a missing method or the exact unresolved
+		 * target seen on the v1.00 audio event thread in Zone 5. */
+		if (addr == c->r[2] && c->r[1] == c->r[13] && c->r[14] &&
+		    c->r[14] == game_addr("optional_query_lr")) {
+			if (!addr) return;
+			if (addr == game_addr("optional_query_bad_target")) {
+				static int logged;
+				if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+					fprintf(stderr, "    optional query: unresolved method %#x, keeping default result\n", addr);
+				return;
+			}
+		}
 		/* PCSE00011 #10. The return value of this object callback is discarded.
 		 * Continue at the first of the remaining cleanup calls if it is absent. */
 		if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[4] &&
