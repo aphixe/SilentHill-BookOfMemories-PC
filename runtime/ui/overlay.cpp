@@ -281,6 +281,18 @@ static const char *const g_shortcuts[][3] = {
 	{"Mark the log (for a bug report: \"that just happened\")", "F5", "\u2014"},
 	{"Recentre the gyro", "\u2014", "R3"},
 };
+static bool has_music_volume() {
+	const char *title = std::getenv("RECOMP_TITLE");
+	return title && !std::strcmp(title, "PCSE00011");
+}
+static void music_slider(float width) {
+	float pct = (float)settings_float("music_volume", 1.0) * 100.0f;
+	ImGui::SetNextItemWidth(width);
+	if (ImGui::SliderFloat("##music", &pct, 0.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) {
+		settings_set_float("music_volume", pct / 100.0f);
+		settings_save();
+	}
+}
 static void volume_slider(void) {   /* (the bar's Game menu) */
 	prefs_load();
 	float pct = P.vol * 100.0f;
@@ -463,8 +475,12 @@ static void page_game(void) {
 			ImGui::SetNextItemWidth(-FLT_MIN); ImGui::InputText("##srv", srv, sizeof srv); if (ImGui::IsItemDeactivatedAfterEdit()) { settings_set_str("private_server", srv); settings_save(); }
 		}
 	}
-	ui::row("Volume");
+	ui::row("Master volume");
 	{ float pct = P.vol * 100.0f; ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##vol", &pct, 0.0f, 100.0f, "%.0f%%")) set_volume(pct / 100.0f); }
+	if (has_music_volume()) {
+		ui::row("Music volume", "Adjust the music separately from voices and sound effects.");
+		music_slider(-FLT_MIN);
+	}
 	ui::rows_end();
 }
 extern "C" int camera_light(void); extern "C" void camera_light_set(int on);
@@ -706,6 +722,7 @@ int overlay_mouse_captured(void) { return g_ctx && g_has_window && g_mouse_captu
 static void menu_game(void) {
 	if (ImGui::MenuItem(g_paused ? "Resume" : "Pause")) overlay_set_paused(!g_paused);
 	ImGui::TextUnformatted("Volume"); ImGui::SameLine(); volume_slider();
+	if (has_music_volume()) { ImGui::TextUnformatted("Music"); ImGui::SameLine(); music_slider(ImGui::GetFontSize() * 10); }
 	if (ImGui::MenuItem("Capture frame", "F12")) g_want_capture = true;
 	if (ImGui::MenuItem("Full menu…", "F10")) overlay_open();
 	ImGui::Separator();

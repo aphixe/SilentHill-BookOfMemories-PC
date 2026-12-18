@@ -16,9 +16,103 @@
 static struct {
     uint32_t logo_active, render_depth, render_owner, loading_texture, loading_stop;
     uint32_t gfx_context, vertex_slot, fragment_slot;
+    uint32_t music_fn, music_name, audio_manager;
 } sh;
+static void sh_music_poll(Cpu *c);
+static uint32_t player_rules;
+static struct {
+	uint32_t player, hands, condition, karma, hud, display;
+	int durability, lock, custom;
+	float target;
+} cheats;
+
+/* After the weapon's wear calculation, before it checks for breakage.
+ * Keep the previous condition for either equipped hand. Ammo and repairs
+ * use separate paths. Do not change weapons held by other actors. */
+void recomp_ihook_sh_wear(Cpu *c, int reg) {
+	if (!cheats.durability) return;
+	uint32_t p = RD32(cheats.player), w = c->r[4];
+	if (!p || !w || (RD32(p + cheats.hands) != w && RD32(p + cheats.hands + 4) != w)) return;
+	uint32_t bits = RD32(w + cheats.condition);
+	float before;
+	memcpy(&before, &bits, sizeof before);
+	if (c->vfp.f[0] < before) {
+		static int logged;
+		if (!logged++) fprintf(stderr, "    Infinite durability: blocked wear at %.2f\n", before);
+		c->vfp.f[0] = before;
+	}
+}
+
+static void sh_lock_karma(Cpu *c) {
+	extern GuestFn guest_lookup(uint32_t);
+	static uint32_t owner;
+	uint32_t p = RD32(cheats.player);
+	if (!p || !RD32(p + cheats.hands)) { owner = 0; return; }
+	uint32_t bits = RD32(p + cheats.karma);
+	float value;
+	memcpy(&value, &bits, sizeof value);
+	if (!(value >= 0 && value <= 100)) return;
+	if (owner != p) {
+		owner = p;
+		if (!cheats.custom) cheats.target = value;
+		fprintf(stderr, "    Karma lock: holding %.2f\n", cheats.target);
+	}
+	if (value == cheats.target) return;
+	memcpy(&bits, &cheats.target, sizeof bits);
+	WR32(p + cheats.karma, bits);
+	/* Refresh the local HUD using the same normalized value as the game. */
+	uint32_t hud = RD32(cheats.hud);
+	GuestFn fn = guest_lookup(cheats.display);
+	if (hud && fn) {
+		Cpu saved = *c;
+		c->r[0] = hud;
+		c->vfp.f[0] = cheats.target * 0.01f;
+		fn(c);
+		saved.stop = c->stop;
+		*c = saved;
+	}
+}
+static void sh_player_poll(Cpu *c) {
+	if (player_rules) {
+		uint32_t rules = RD32(player_rules);
+		if (rules && !RD32(rules + 0x204)) {
+			WR32(rules + 0x204, 1);
+			fprintf(stderr, "    God mode enabled for this session\n");
+		}
+	}
+	if (cheats.lock) sh_lock_karma(c);
+	if (!c->stop) sh_music_poll(c);
+}
 #ifdef RECOMP_GAME_ADDRS
 __attribute__((constructor)) static void sh_init_addresses(void) {
+	extern void (*hook_pad_poll)(Cpu *);
+
+	sh.music_fn = game_addr("music_fn");
+	sh.music_name = game_addr("music_name");
+	sh.audio_manager = game_addr("audio_manager");
+	const char *god = getenv("SH_GOD_MODE");
+	if (god && !strcmp(god, "1")) player_rules = game_addr("player_rules");
+	const char *wear = getenv("SH_INFINITE_DURABILITY");
+	const char *karma = getenv("SH_LOCK_KARMA");
+	cheats.player = game_addr("local_player");
+	cheats.hands = game_addr("hands");
+	cheats.condition = game_addr("condition");
+	cheats.karma = game_addr("karma");
+	cheats.hud = game_addr("hud");
+	cheats.display = game_addr("karma_display");
+	cheats.durability = wear && !strcmp(wear, "1") && cheats.player && cheats.hands && cheats.condition;
+	if (karma && *karma && cheats.player && cheats.hands && cheats.karma && cheats.hud && cheats.display) {
+		if (!strcmp(karma, "current")) cheats.lock = 1;
+		else {
+			char *end;
+			long v = strtol(karma, &end, 10);
+			if (end != karma && !*end && v >= 0 && v <= 100) {
+				cheats.lock = cheats.custom = 1;
+				cheats.target = (float)v;
+			}
+		}
+	}
+	hook_pad_poll = sh_player_poll;
 	sh.logo_active = game_addr("logo_active");
 	sh.render_depth = game_addr("render_depth");
 	sh.render_owner = game_addr("render_owner");
@@ -179,4 +273,35 @@ void recomp_hook_sh_type_compare(Cpu *c) {
 	if (!object || !c->r[1]) return;
 	uint32_t vtable = RD32(object);
 	if (!vtable || !RD32(vtable)) c->r[1] = 0;
+}
+
+/* Use the game's own Master_Volume_Music parameter on the game thread.
+ * The game restores its mix on screen changes, so refresh an active override
+ * periodically. Never modify the player's saved in-game audio options. */
+static void sh_music_poll(Cpu *c) {
+	extern GuestFn guest_lookup(uint32_t);
+	extern uint64_t display_frames(void);
+	static uint64_t last;
+	static float applied = 1.0f;
+	uint64_t frame = display_frames();
+	if (!sh.music_fn || frame == last) return;
+	float gain = (float)settings_float("music_volume", 1.0);
+	if (!(gain >= 0 && gain <= 1)) gain = 1;
+	if (gain == applied && (gain == 1 || frame - last < 15)) return;
+
+	uint32_t mgr = RD32(sh.audio_manager);
+	if (!mgr || !RD8(mgr + 5)) return;
+	GuestFn fn = guest_lookup(sh.music_fn);
+	if (!fn) return;
+	last = frame;
+	applied = gain;
+	Cpu saved = *c;
+	c->r[0] = mgr;
+	c->r[1] = sh.music_name;
+	c->r[2] = 0;
+	c->r[3] = UINT32_MAX;
+	c->vfp.f[0] = gain;
+	fn(c);
+	saved.stop = c->stop;
+	*c = saved;
 }

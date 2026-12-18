@@ -101,6 +101,14 @@ A desktop shortcut is optional, and the launcher updates it after a move.
 To update, run a newer setup program and choose the same folder. You will need your firmware and game files again. Your saves
 and settings are kept.
 
+## Music and optional cheats
+
+Press **F10 → Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
+
+Open the installed launcher directly and expand **Cheats** before pressing **PLAY**. Select **God mode**, **Infinite weapon durability**, or **Lock karma** independently. Karma can stay at its starting value or at a level you set from 0 to 100 (50 is neutral). Durability prevents wear on equipped weapons without repairing damage or adding ammunition.
+
+The checkboxes reset after launching. Back up your saves first because the game can save changes such as a custom karma level. Shortcuts that skip the launcher also skip the cheat controls.
+
 ## Controls
 
 | Vita | Keyboard and mouse |

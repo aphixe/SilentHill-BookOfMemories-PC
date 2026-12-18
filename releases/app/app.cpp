@@ -471,6 +471,8 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 	}
 	return exe;
 }
+static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
+static int g_karma_level = 50;
 static bool play(const fs::path &root, std::string *err) {
 	std::vector<std::string> args;
 	plat::Env env;
@@ -481,7 +483,14 @@ static bool play(const fs::path &root, std::string *err) {
 	fs::path game = root / "Game";
 	std::error_code e2;
 	if (fs::exists(game / "session.log", e2)) fs::rename(game / "session.log", game / "session.prev.log", e2);
+	if (g_god_mode) env.push_back({"SH_GOD_MODE", "1"});
+	if (g_durability) env.push_back({"SH_INFINITE_DURABILITY", "1"});
+	if (g_lock_karma) env.push_back({"SH_LOCK_KARMA", g_custom_karma ? std::to_string(g_karma_level) : "current"});
 	g_game = plat::start_game(S(game / exe), args, S(game), env, S(game / "session.log"), err);
+	if (g_game) {
+		g_god_mode = g_durability = g_lock_karma = g_custom_karma = false;
+		g_karma_level = 50;
+	}
 	return g_game != 0;
 }
 
@@ -935,6 +944,26 @@ static void page_play() {
 		if (play(g_root, &err)) { set_status(""); g_finished_banner = false; plat::window_minimize(); }
 		else set_status(err, true);
 	}
+	ImGui::Spacing();
+	ImGui::BeginDisabled(running);
+	if (ImGui::CollapsingHeader("Cheats")) {
+		ImGui::Checkbox("God mode", &g_god_mode);
+		ImGui::Checkbox("Infinite weapon durability", &g_durability);
+		ImGui::Checkbox("Lock karma", &g_lock_karma);
+		if (g_lock_karma) {
+			ImGui::Indent();
+			if (ImGui::RadioButton("Keep starting karma", !g_custom_karma)) g_custom_karma = false;
+			if (ImGui::RadioButton("Set a level", g_custom_karma)) g_custom_karma = true;
+			if (g_custom_karma) {
+				ImGui::SetNextItemWidth(-1);
+				ImGui::SliderInt("##karma", &g_karma_level, 0, 100, "Karma  %d / 100", ImGuiSliderFlags_AlwaysClamp);
+				dim("50 is neutral. The game may save your chosen level.");
+			}
+			ImGui::Unindent();
+		}
+		dim("Applies to the next launch only. Back up your saves before playing.");
+	}
+	ImGui::EndDisabled();
 	ImGui::Spacing();
 	begin_card("saves");
 	heading("Saves");

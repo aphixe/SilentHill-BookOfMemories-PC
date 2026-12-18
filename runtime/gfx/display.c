@@ -771,7 +771,8 @@ static void ctrl_peek(Cpu *c, int pad2) {   /* (port, SceCtrlData *, count): tim
 	}
 	RET(A2);
 }
-static void h_ctrl_peek(Cpu *c) { ctrl_peek(c, 0); }
+void (*hook_pad_poll)(Cpu *);
+static void h_ctrl_peek(Cpu *c) { if (hook_pad_poll) hook_pad_poll(c); ctrl_peek(c, 0); }
 /* the Read forms block until a sample this thread hasn't seen exists -- the hardware samples the
  * controller and the panels once per vblank edge and Read waits for the next one -- while Peek
  * returns the latest sample at once. A thread that waits for vblank then reads once a frame never
