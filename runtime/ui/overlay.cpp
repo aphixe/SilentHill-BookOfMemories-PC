@@ -281,7 +281,7 @@ static const char *const g_shortcuts[][3] = {
 	{"Mark the log (for a bug report: \"that just happened\")", "F5", "\u2014"},
 	{"Recentre the gyro", "\u2014", "R3"},
 };
-static bool has_music_volume() {
+static bool is_book_of_memories() {
 	const char *title = std::getenv("RECOMP_TITLE");
 	return title && !std::strcmp(title, "PCSE00011");
 }
@@ -477,7 +477,7 @@ static void page_game(void) {
 	}
 	ui::row("Master volume");
 	{ float pct = P.vol * 100.0f; ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##vol", &pct, 0.0f, 100.0f, "%.0f%%")) set_volume(pct / 100.0f); }
-	if (has_music_volume()) {
+	if (is_book_of_memories()) {
 		ui::row("Music volume", "Adjust the music separately from voices and sound effects.");
 		music_slider(-FLT_MIN);
 	}
@@ -722,7 +722,7 @@ int overlay_mouse_captured(void) { return g_ctx && g_has_window && g_mouse_captu
 static void menu_game(void) {
 	if (ImGui::MenuItem(g_paused ? "Resume" : "Pause")) overlay_set_paused(!g_paused);
 	ImGui::TextUnformatted("Volume"); ImGui::SameLine(); volume_slider();
-	if (has_music_volume()) { ImGui::TextUnformatted("Music"); ImGui::SameLine(); music_slider(ImGui::GetFontSize() * 10); }
+	if (is_book_of_memories()) { ImGui::TextUnformatted("Music"); ImGui::SameLine(); music_slider(ImGui::GetFontSize() * 10); }
 	if (ImGui::MenuItem("Capture frame", "F12")) g_want_capture = true;
 	if (ImGui::MenuItem("Full menu…", "F10")) overlay_open();
 	ImGui::Separator();
@@ -1152,6 +1152,45 @@ static void ime_text_input(bool on) {   /* (SDL's text input: the on-screen keyb
 	g_ime_typing = on;
 	if (on) SDL_StartTextInput(g_window); else SDL_StopTextInput(g_window);
 }
+/* Single-line character names. Keep the native text field available with Tab. */
+static bool pad_name, lower_case;
+static int name_key;
+static bool name_grid(unsigned limit, bool circle, bool add, float scale) {
+	auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key); };
+	int x = name_key % 10, y = name_key / 10;
+	if (pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_GamepadLStickLeft)) x = (x + 9) % 10;
+	if (pressed(ImGuiKey_GamepadDpadRight) || pressed(ImGuiKey_GamepadLStickRight)) x = (x + 1) % 10;
+	if (pressed(ImGuiKey_GamepadDpadUp) || pressed(ImGuiKey_GamepadLStickUp)) y = (y + 3) % 4;
+	if (pressed(ImGuiKey_GamepadDpadDown) || pressed(ImGuiKey_GamepadLStickDown)) y = (y + 1) % 4;
+	name_key = y * 10 + x;
+	if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) lower_case = !lower_case;
+	const char *keys = lower_case ? "abcdefghijklmnopqrstuvwxyz0123456789 -_." : "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_.";
+	size_t n = strlen(g_ime_buf);
+	if (n && pressed(ImGuiKey_GamepadFaceLeft)) {
+		do { --n; } while (n && (g_ime_buf[n] & 0xc0) == 0x80);
+		g_ime_buf[n] = 0;
+	}
+	auto append = [&](char letter) {
+		if (n + 1 < sizeof g_ime_buf && cdlg_utf16_units(g_ime_buf) < limit) {
+			g_ime_buf[n++] = letter;
+			g_ime_buf[n] = 0;
+		}
+	};
+	if (add) append(keys[name_key]);
+	ImGui::TextWrapped("%s_", g_ime_buf);
+	ImGui::TextDisabled("%u / %u", (unsigned)cdlg_utf16_units(g_ime_buf), limit);
+	float width = (ImGui::GetContentRegionAvail().x - 9 * ImGui::GetStyle().ItemSpacing.x) / 10;
+	for (int i = 0; i < 40; ++i) {
+		if (i % 10) ImGui::SameLine();
+		char letter[] = {keys[i], 0};
+		if (i == name_key) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(135, 75, 210, 255));
+		if (ImGui::Button(keys[i] == ' ' ? "SP" : letter, ImVec2(width, 30 * scale))) append(keys[i]);
+		if (i == name_key) ImGui::PopStyleColor();
+	}
+	ImGui::TextWrapped("D-pad: move    %s: add    X/Square: delete    Y/Triangle: case", circle ? "B/Circle" : "A/Cross");
+	ImGui::TextWrapped("Start: done    %s: cancel    SP: space    Tab: keyboard", circle ? "A/Cross" : "B/Circle");
+	return g_ime_armed && g_ime_buf[0] && ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false);
+}
 static void build_ime_dialog(float w, float hgt) {
 	ImeDlgView v; int kind;
 	if (g_cdlg_demo == 2) {
@@ -1162,24 +1201,40 @@ static void build_ime_dialog(float w, float hgt) {
 	const bool fresh = v.seq != g_ime_seq;
 	if (fresh) { g_ime_seq = v.seq; g_ime_armed = false; snprintf(g_ime_buf, sizeof g_ime_buf, "%s", v.text); }
 	const ImGuiKey kok = pad_enter(v.enter_circle), kback = pad_back(v.enter_circle);
-	if (!g_ime_armed && !ImGui::IsKeyDown(kok) && !ImGui::IsKeyDown(kback) && !ImGui::IsKeyDown(ImGuiKey_Enter) && !ImGui::IsKeyDown(ImGuiKey_Escape)) g_ime_armed = true;
+	if (!g_ime_armed && !ImGui::IsKeyDown(ImGuiKey_GamepadStart) && !ImGui::IsKeyDown(kok) && !ImGui::IsKeyDown(kback) && !ImGui::IsKeyDown(ImGuiKey_Enter) && !ImGui::IsKeyDown(ImGuiKey_Escape)) g_ime_armed = true;
 	const bool pad_ok = g_ime_armed && ImGui::IsKeyPressed(kok, false), cancel = g_ime_armed && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(kback, false));
 	const unsigned maxlen = v.maxlen; const int type = v.type; const bool multi = v.multiline, pass = v.password;
 	char title[520], label[16]; snprintf(title, sizeof title, "%s", v.title); snprintf(label, sizeof label, "%s", v.enter_label);
 	if (g_cdlg_demo != 2) imedlg_release();
-	ime_text_input(true);
+	const bool names = is_book_of_memories() && !pass && !multi && type != 2;
+	if (fresh) {
+		pad_name = names && (g_cdlg_demo == 2 || SDL_HasGamepad());
+		name_key = 0;
+		lower_case = false;
+	}
+	const bool keyboard = pad_name && (ImGui::IsKeyPressed(ImGuiKey_Tab, false) || (g_cdlg_demo != 2 && !SDL_HasGamepad()));
+	if (keyboard) pad_name = false;
+	else if (names && ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, false)) pad_name = true;
+	ime_text_input(!pad_name);
 	const float s = w >= 1400 ? 2.0f : 1.0f;
 	ImGui::SetNextWindowPos(ImVec2(w * 0.5f, hgt * 0.4f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
 	ImGui::SetNextWindowSize(ImVec2(fminf(w - 32, 560 * s), 0), ImGuiCond_Always);
 	ImGui::SetNextWindowBgAlpha(0.95f);
 	if (fresh) ImGui::SetNextWindowFocus();
-	ImGui::Begin("##imedlg", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
+	ImGui::Begin("##imedlg", nullptr, (pad_name ? ImGuiWindowFlags_NoNavInputs : 0) | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
 	ImGui::SetWindowFontScale(s);
 	if (title[0]) { ImGui::PushTextWrapPos(0); ImGui::TextUnformatted(title); ImGui::PopTextWrapPos(); ImGui::Separator(); }
+	if (pad_name) {
+		bool done = name_grid(maxlen, v.enter_circle, pad_ok, s);
+		ImGui::End();
+		if (cancel || done) imedlg_answer(g_ime_seq, !cancel, cancel ? "" : g_ime_buf);
+		return;
+	}
+	if (names) ImGui::TextDisabled("D-pad down opens the controller keyboard");
 	ImeFilter f = {maxlen, type};
 	ImGuiInputTextFlags fl = ImGuiInputTextFlags_CallbackCharFilter | (pass ? ImGuiInputTextFlags_Password : 0);
 	ImGui::SetNextItemWidth(-1);
-	if (fresh) ImGui::SetKeyboardFocusHere();
+	if (fresh || keyboard) ImGui::SetKeyboardFocusHere();
 	bool enter;
 	if (multi) enter = ImGui::InputTextMultiline("##ime", g_ime_buf, sizeof g_ime_buf, ImVec2(-1, 4 * ImGui::GetTextLineHeight() + 8 * s), fl, ime_filter, &f);
 	else enter = ImGui::InputText("##ime", g_ime_buf, sizeof g_ime_buf, fl | ImGuiInputTextFlags_EnterReturnsTrue, ime_filter, &f);

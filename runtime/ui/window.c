@@ -108,6 +108,12 @@ static uint64_t now_us(void);
 static void hold_down(TouchHold *h) { h->read = 0; h->up = 0; h->t0 = now_us(); }
 static int hold_release(TouchHold *h) { if (h->read && now_us() - h->t0 >= TOUCH_MIN_US) { h->up = 0; return 1; } h->up = 1; return 0; }   /* 1: lift it now */
 static int hold_due(TouchHold *h) { h->read = 1; if (h->up && now_us() - h->t0 >= TOUCH_MIN_US) { h->up = 0; return 1; } return 0; }   /* a read reported it: 1 when its release is due */
+extern int display_pstv_active(void);
+static volatile int cursor_lock;
+static int book_controls(void) {
+	const char *title = getenv("RECOMP_TITLE");
+	return title && !strcmp(title, "PCSE00011");
+}
 static volatile int cur_mode;              /* 0 off, 1 front (LB held), 2 rear (RB held) */
 static volatile int cur_down, cur_x[2] = {960, 960}, cur_y[2] = {544, (REAR_Y0 + REAR_Y1) / 2};
 /* Two cursors (two-finger gestures -- Killzone's valves): while a bumper is held, once BOTH sticks have moved the cursor
@@ -428,7 +434,7 @@ void window_set_pad_labeller(const char *(*f)(int input)) { pad_labeller = f; }
 extern int display_pstv_looked(void);
 int window_controls_count(void) { return (int)(sizeof ctrl_rows / sizeof ctrl_rows[0]) - !display_pstv_looked(); }   /* (the last row: a PS TV layout's, only in a game that has one) */
 void window_controls_row(int i, const char **action, const char **key, const char **pad) {
-	static char buf[4][320];
+	static char buf[5][320];
 	if (i < 0 || i >= window_controls_count()) { *action = *key = *pad = ""; return; }
 	*action = ctrl_rows[i][0]; *key = ctrl_rows[i][1]; *pad = ctrl_rows[i][2];
 	if (!pb_loaded) kb_reload();
@@ -437,6 +443,9 @@ void window_controls_row(int i, const char **action, const char **key, const cha
 		const int rear = i == 2;
 		snprintf(buf[i], sizeof buf[i], "Touchpad; or hold %s: a stick + %s / %s / %s (both sticks: two fingers)%s", LAB(rear ? PBA_R2 : PBA_L2), LAB(PBA_CROSS), LAB(PBA_L), LAB(PBA_R),
 		         rear ? "" : "; a two-finger turn: both sticks out, rolled");
+		if (book_controls() && !display_pstv_active())
+			snprintf(buf[i], sizeof buf[i], "%s toggles right-stick cursor. Hold %s for two sticks. Press %s, %s or %s to touch.",
+			         LAB(rear ? PBA_R3 : PBA_L3), LAB(rear ? PBA_R2 : PBA_L2), LAB(PBA_CROSS), LAB(PBA_L), LAB(PBA_R));
 		*pad = buf[i];
 	} else if (i == 3) { snprintf(buf[i], sizeof buf[i], "Gyro (DS4/DualSense); %s recentres", LAB(PBA_R3)); *pad = buf[i]; }
 	else if (i == 4) { snprintf(buf[i], sizeof buf[i], "%s / %s / %s / %s", LAB(PBA_L2), LAB(PBA_R2), LAB(PBA_L3), LAB(PBA_R3)); *pad = buf[i]; }
@@ -450,7 +459,6 @@ int window_touch(int *x, int *y) { *x = touch_x; *y = touch_y; return touch_down
 static uint64_t gesture_hint_ns;
 void window_touch_gesture_hint(void) { __atomic_store_n(&gesture_hint_ns, SDL_GetTicksNS(), __ATOMIC_RELAXED); }
 /* (never in a PS TV layout: no touch screen there, and its prompts want the stick itself, which a swipe would have muted) */
-extern int display_pstv_active(void);
 static int gesture_wanted(void) { uint64_t t = __atomic_load_n(&gesture_hint_ns, __ATOMIC_RELAXED); return t && SDL_GetTicksNS() - t < 200000000ull && !display_pstv_active(); }
 static int gesture_drag;   /* the left button is dragging a touch (gesture_wanted when it went down) */
 /* ... and with a pad: while the window is open a flick of the right stick is a swipe that way -- a touch from the panel's centre
@@ -478,6 +486,12 @@ static void twist_place(float a) {  /* the left button's two fingers, 300 points
 /* every contact on a panel now (port 0 front, 1 rear), each with a key that stays the same while
  * it's held (display.c gives each new key a new report id): 1 the mouse, 2 / 3 the bumper cursors, 4 a flick,
  * 5 / 6 a twist, 10+n touchpad finger n, 20+n touchscreen finger n. Returns how many, at most `max`. */
+/* Book of Memories stretches the active rear strip over the full picture.
+ * Keep the controller cursors in screen space until reporting a contact. */
+static int cursor_panel_y(int port, int y) {
+	if (!port || !book_controls()) return y;
+	return REAR_Y0 + y * (REAR_Y1 - REAR_Y0 + 1) / 1088;
+}
 static int last_touch_key[2];   /* the input behind each panel's latest contact (window_last_touch_key) */
 int window_last_touch_key(int port) { return last_touch_key[port & 1]; }
 int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
@@ -485,8 +499,8 @@ int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
 	#define ADD(k, x, y) do { if (n < max) { keys[n] = (k); xs[n] = (x); ys[n] = (y); n++; } } while (0)
 	if (port == 0 && touch_down) { ADD(1, touch_x, touch_y); if (hold_due(&hold_mouse[0])) touch_down = 0; }
 	if (port == 1 && mouse_rear_down) { ADD(1, mouse_rear_x, mouse_rear_y); if (hold_due(&hold_mouse[1])) mouse_rear_down = 0; }
-	if (cur_down && cur_mode == port + 1) ADD(2, cur_x[port], cur_y[port]);
-	if (cur_down && cur2_on && cur_mode == port + 1) ADD(3, cur2_x[port], cur2_y[port]);   /* (the second cursor: key 3) */
+	if (cur_down && cur_mode == port + 1) ADD(2, cur_x[port], cursor_panel_y(port, cur_y[port]));
+	if (cur_down && cur2_on && cur_mode == port + 1) ADD(3, cur2_x[port], cursor_panel_y(port, cur2_y[port]));   /* (the second cursor: key 3) */
 	if (port == 0 && flick_down) ADD(4, flick_x, flick_y);   /* (a right-stick flick's swipe: key 4) */
 	if (port == 0 && twist_down) { ADD(5, twist_x[0], twist_y[0]); ADD(6, twist_x[1], twist_y[1]); }   /* (a twist's two fingers: keys 5, 6) */
 	for (int i = 0; i < TP_FINGERS; i++) if (tp_down[i] && tp_port[i] == port) { ADD(10 + i, tp_x[i], tp_y[i]); if (hold_due(&hold_tp[i])) tp_down[i] = 0; }
@@ -501,7 +515,7 @@ static int touchpad_active(void) { for (int i = 0; i < TP_FINGERS; i++) if (tp_d
 static void gamepad_touch_release(void) {
 	motion_pause();   /* (and the gyro: the next sample starts a fresh interval) */
 	for (int i = 0; i < TP_FINGERS; i++) tp_down[i] = 0;
-	cur_down = 0; cur_mode = 0; lb_held = rb_held = 0; ltrig_on = rtrig_on = 0; ptrig[0] = ptrig[1] = 0;
+	cursor_lock = cur_down = 0; cur_mode = 0; lb_held = rb_held = 0; ltrig_on = rtrig_on = 0; ptrig[0] = ptrig[1] = 0;
 	cur2_on = 0; cur_used_l = cur_used_r = 0; cur_cross = cur_trig[0] = cur_trig[1] = 0; trig_touch[0] = trig_touch[1] = 0;
 	twist_pad = 0; twist_down = twist_drag;
 	mouse_rear_down = 0;
@@ -971,7 +985,10 @@ void window_input(uint32_t *b, uint8_t s[4]) {
 	for (int i = 0; i < 4; i++) s[i] = sticks[i];
 	/* the sticks are the touch cursor while a bumper is held -- unless the touchpad is doing the touching
 	 * (RB held only to put its fingers on the rear panel: the sticks stay the game's) */
-	if (cur_mode && !touchpad_active()) s[0] = s[1] = s[2] = s[3] = 128;
+	if (cur_mode && !touchpad_active()) {
+		if (!cursor_lock) s[0] = s[1] = 128;
+		s[2] = s[3] = 128;
+	}
 	if (gesture_wanted()) s[2] = s[3] = 128;   /* a gesture window: the right stick flicks a swipe (window_touch_gesture_hint) */
 	if (twist_wanted() && !kbm_on) s[0] = s[1] = s[2] = s[3] = 128;   /* a twist: the sticks are its fingers (window_touch_twist_hint) */
 	if (tilt_section && (kbm_on || !pad_gyro)) s[0] = 128;   /* a tilt section: left/right is the tilt (A / D, a gyro-less pad's stick), not a step or a steer */
@@ -1016,7 +1033,15 @@ static void pad_main(SDL_Gamepad *pad, int k, int dn) {
 static void pad_second(SDL_Gamepad *pad, int k, int dn) {
 	if (display_pstv_active()) { const uint32_t bit = k ? PAD_R2 : PAD_L2; if (dn) buttons |= bit; else buttons &= ~bit; return; }
 	if (k) rb_held = dn; else lb_held = dn;
-	int m = rb_held ? 2 : lb_held ? 1 : 0;
+	/* While aiming Karma, hold the front bumper to select a power.
+	 * Releasing it returns to the same rear target without carrying a press across. */
+	if (dn && !k && cursor_lock == 2) {
+		cur_x[0] = 1500; cur_y[0] = 68;
+	} else if (dn && cursor_lock) {
+		cursor_lock = 0;
+		cur_used_l = cur_used_r = 0;
+	}
+	int m = rb_held ? 2 : lb_held ? 1 : cursor_lock;
 	if (m != cur_mode) { cur_cross = cur_trig[0] = cur_trig[1] = 0; cur2_on = 0; cur_used_l = cur_used_r = 0; }   /* a cursor touch (and the split) ends with its mode */
 	if (m && !cur_mode && pad && pad_input_down(pad, pbind.in[PBA_CROSS])) { cur_cross = 1; buttons &= ~CROSS; }   /* Cross already held: it's the touch now, not Cross */
 	if (m && !cur_mode) for (int j = 0; j < 2; j++) if (j ? rtrig_on : ltrig_on) { cur_trig[j] = trig_touch[j] = 1; buttons &= ~(j ? RTRIG : LTRIG); }   /* L or R already held: the touch too */
@@ -1040,7 +1065,15 @@ static void pad_input(SDL_Gamepad *pad, int in, int dn) {
 	if (a < 0) return;
 	if (a == PBA_L || a == PBA_R) pad_main(pad, a == PBA_R, dn);
 	else if (a == PBA_L2 || a == PBA_R2) pad_second(pad, a == PBA_R2, dn);
-	else if (a == PBA_CROSS && (cur_mode || cur_down || cur_cross)) {
+	else if ((a == PBA_L3 || a == PBA_R3) && book_controls() && !display_pstv_active()) {
+		if (dn && a == PBA_R3) motion_recenter();
+		if (dn && !lb_held && !rb_held) {
+			int mode = a == PBA_L3 ? 1 : 2;
+			cursor_lock = cursor_lock == mode ? 0 : mode;
+			/* Reuse the normal panel transition, with both bumpers up. */
+			pad_second(pad, 0, 0);
+		}
+	} else if (a == PBA_CROSS && (cur_mode || cur_down || cur_cross)) {
 		cur_cross = dn && cur_mode;            /* Cross is the touch while the cursor's pair is held */
 		cur_down = cur_mode && (cur_cross || cur_trig[0] || cur_trig[1]);
 		if (!dn) buttons &= ~CROSS;            /* (a Cross pressed before the pair, let go after) */
@@ -1082,6 +1115,7 @@ static int ensure_src_texture(uint32_t w, uint32_t h) {
 
 /* run fn(arg) as the game; with a window, on its own thread while this one shows frames */
 void window_run(void *(*fn)(void *), void *arg) {
+	if (book_controls()) cur_y[1] = 544;
 	const char *hl = getenv("RECOMP_HEADLESS");
 	if ((hl && *hl && *hl != '0') || !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
 		if (!(hl && *hl && *hl != '0')) fprintf(stderr, "no window (%s): running headless\n", SDL_GetError());
@@ -1498,8 +1532,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if (dt > 0.1) dt = 0.1;
 			if (cur_mode && pad && !overlay_is_open()) {
 				int port = cur_mode - 1;
+				const int free_drag = book_controls();
+				const int strip = port && !free_drag;
 				float vx = 0, vy = 0, sv[2][2] = {{0, 0}, {0, 0}};   /* sv: each stick's own vector, past its deadzone */
-				for (int st = 0; st < 2; st++) {   /* left stick, then right */
+				for (int st = cursor_lock ? 1 : 0; st < 2; st++) {   /* locked cursor leaves movement free */
 					float ax = SDL_GetGamepadAxis(pad, st ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX) / 32767.f;
 					float ay = SDL_GetGamepadAxis(pad, st ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_LEFTY) / 32767.f;
 					float mag = sqrtf(ax * ax + ay * ay);
@@ -1511,8 +1547,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 				if (cur2_on) {   /* two cursors: the left stick steers the first, the right the second, free steering (no straight-line drawing) */
 					if (!touchpad_active()) {
 						const double v = 1500.0 * settings_float("touch_cursor_speed", 1.0) * dt;
-						cur_x[port] = clampi(cur_x[port] + (int)lround(sv[0][0] * v), 0, 1919); cur_y[port] = clampi(cur_y[port] + (int)lround(sv[0][1] * v), port ? REAR_Y0 : 0, port ? REAR_Y1 : 1087);
-						cur2_x[port] = clampi(cur2_x[port] + (int)lround(sv[1][0] * v), 0, 1919); cur2_y[port] = clampi(cur2_y[port] + (int)lround(sv[1][1] * v), port ? REAR_Y0 : 0, port ? REAR_Y1 : 1087);
+						cur_x[port] = clampi(cur_x[port] + (int)lround(sv[0][0] * v), 0, 1919); cur_y[port] = clampi(cur_y[port] + (int)lround(sv[0][1] * v), strip ? REAR_Y0 : 0, strip ? REAR_Y1 : 1087);
+						cur2_x[port] = clampi(cur2_x[port] + (int)lround(sv[1][0] * v), 0, 1919); cur2_y[port] = clampi(cur2_y[port] + (int)lround(sv[1][1] * v), strip ? REAR_Y0 : 0, strip ? REAR_Y1 : 1087);
 					}
 					vx = vy = 0;   /* (the one-cursor path below moves nothing) */
 				}
@@ -1527,9 +1563,11 @@ void window_run(void *(*fn)(void *), void *arg) {
 				 * stays free either way. Fractions of a point carry over between frames, so a line at 22.5
 				 * degrees stays one at any speed. */
 				static int draw_dir = -1, pend_dir = -1; static double pend_t, carry_x, carry_y;
-				int ndir = settings_int("touch_cursor_draw_directions", 16);
+				/* Puzzle pieces and Karma targets follow the stick at any angle. */
+				int ndir = settings_int("touch_cursor_draw_directions", free_drag ? 0 : 16);
 				if (!cur_down || !(vx || vy)) { draw_dir = pend_dir = -1; }
-				if (!cur_down) carry_x = carry_y = 0;
+				/* Preserve fractional movement while aiming too, particularly at high refresh rates. */
+				if (free_drag ? !(vx || vy) : !cur_down) carry_x = carry_y = 0;
 				if ((vx || vy) && !touchpad_active()) {
 					double v = 1500.0 * settings_float("touch_cursor_speed", 1.0) * dt, mx = vx, my = vy;
 					if (cur_down && ndir >= 4) {
@@ -1542,9 +1580,9 @@ void window_run(void *(*fn)(void *), void *arg) {
 					}
 					double nx = mx * v + carry_x, ny = my * v + carry_y;
 					int ix = (int)lround(nx), iy = (int)lround(ny);
-					if (cur_down) { carry_x = nx - ix; carry_y = ny - iy; }
+					if (free_drag || cur_down) { carry_x = nx - ix; carry_y = ny - iy; }
 					cur_x[port] = clampi(cur_x[port] + ix, 0, 1919);
-					cur_y[port] = clampi(cur_y[port] + iy, port ? REAR_Y0 : 0, port ? REAR_Y1 : 1087);
+					cur_y[port] = clampi(cur_y[port] + iy, strip ? REAR_Y0 : 0, strip ? REAR_Y1 : 1087);
 				}
 			}
 		}
@@ -1702,7 +1740,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			int rear_in_play = cur_mode == 2 || rb_held || mouse_rear_down;
 			for (int i = 0; i < TP_FINGERS; i++) rear_in_play |= tp_down[i] && tp_port[i];
 			for (int i = 0; i < ST_FINGERS; i++) rear_in_play |= st_down[i] && st_port[i];
-			if (rear_in_play) { float x0, y0, x1, y1; touch_to_point(0, REAR_Y0, &x0, &y0); touch_to_point(1920, REAR_Y1 + 1, &x1, &y1); rear[0] = x0; rear[1] = y0; rear[2] = x1 - x0; rear[3] = y1 - y0; }
+			if (rear_in_play && !(cur_mode == 2 && book_controls())) { float x0, y0, x1, y1; touch_to_point(0, REAR_Y0, &x0, &y0); touch_to_point(1920, REAR_Y1 + 1, &x1, &y1); rear[0] = x0; rear[1] = y0; rear[2] = x1 - x0; rear[3] = y1 - y0; }
 			overlay_marks(cmd, swap, ww, wh, dt, mk, nm, rear);
 		}
 		int drawable = got_swap && swap;
