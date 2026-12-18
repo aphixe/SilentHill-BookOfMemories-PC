@@ -9,10 +9,21 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "pipeline"))
 os.environ.setdefault("PYTHONUTF8", "1")
 import vitarecomp  # noqa: E402
+sys.path.insert(0, HERE)
+from game_content import ADDON, DLC_HASH, sha256  # noqa: E402
 
 TITLE = "PCSE00011"
 target = os.path.abspath(sys.argv[1])
 g = vitarecomp.Game(TITLE, "run")
+patched = g.VERSION == "1.01"
+content = os.path.join(g.W, "app0_patched" if patched else "app0")
+addon = os.path.join(g.W, "expansion.dat")
+if not os.path.isfile(os.path.join(content, "eboot.bin.elf")):
+    sys.exit("The selected game files are missing. Please import the game again.")
+if os.path.isfile(addon):
+    with open(addon, "rb") as f:
+        if not patched or sha256(f.read()).hexdigest() != DLC_HASH:
+            sys.exit("The Expansion Pack requires v1.01 and a verified DLC backup.")
 game = os.path.join(target, "Game")
 saves = os.path.join(target, "Saves")
 os.makedirs(game, exist_ok=True)
@@ -28,7 +39,16 @@ fs_dir = os.path.join(game, "fs")
 os.makedirs(fs_dir, exist_ok=True)
 old = os.path.join(fs_dir, "app0")
 if os.path.isdir(old): vitarecomp.remove_tree(old)
-shutil.move(os.path.join(g.W, "app0"), old)
+shutil.move(content, old)
+
+# Update just this pack's file, including on a reinstall without the DLC.
+mount = os.path.join(fs_dir, "addcont0", ADDON)
+data = os.path.join(mount, "data.dat")
+if os.path.isfile(addon):
+    os.makedirs(mount, exist_ok=True)
+    shutil.copy2(addon, data)
+elif os.path.isfile(data):
+    os.remove(data)
 
 # controls and the like. Kept on update. Not in Saves: a PC and a Steam Deck want different settings.
 settings = os.path.join(game, "settings.ini")

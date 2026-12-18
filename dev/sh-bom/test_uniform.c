@@ -4,13 +4,25 @@
 #include "hooks.h"
 #include <assert.h>
 static uint32_t slots[2], context, precomputed;
+static uint8_t scene_active = 1;
+static uint32_t object[5], methods[5], packet;
+static uint8_t test_byte(uint32_t addr) {
+	if (addr == 0) return 0; /* no boot logos in this test */
+	assert(addr == context + 0x3d8);
+	return scene_active;
+}
 static uint32_t *test_slot(uint32_t addr) {
+	if (addr == 0x1000) return &packet;
+	if (addr >= 0x2000 && addr < 0x2014) return &object[(addr - 0x2000) / 4];
+	if (addr >= 0x3000 && addr < 0x3014) return &methods[(addr - 0x3000) / 4];
 	if (addr == 0x816aff44u) return &context;
 	if (addr == context + 0x1a0) return &precomputed;
 	assert(addr == 0x81d898c4u || addr == 0x81d898c8u);
 	return &slots[addr == 0x81d898c8u];
 }
 #undef RD32
+#undef RD8
+#define RD8(addr) test_byte(addr)
 #undef WR32
 #define RD32(addr) (*test_slot(addr))
 #define WR32(addr, value) (*test_slot(addr) = (value))
@@ -19,8 +31,32 @@ uint32_t recomp_cur_tid(void) { return 1; }
 uint8_t *recomp_mem;
 
 int main(void) {
+	sh.gfx_context = 0x816aff44u;
+	sh.vertex_slot = 0x81d898c4u;
+	sh.fragment_slot = 0x81d898c8u;
 	Cpu draw = {0};
 	context = 0x10514250;
+	draw.r[0] = 0x1000;
+	assert(recomp_hook_guard_sh_packet(&draw));
+	packet = 0x2000;
+	assert(recomp_hook_guard_sh_packet(&draw));
+	object[2] = 0x4000;
+	assert(!recomp_hook_guard_sh_packet(&draw));
+	draw.r[0] = packet;
+	object[0] = 0x3000;
+	assert(recomp_hook_guard_sh_material(&draw));
+	draw.r[5] = 12;
+	recomp_ihook_sh_batch_count(&draw, 5);
+	assert(!draw.r[5]);
+	methods[4] = 0x5001;
+	assert(!recomp_hook_guard_sh_material(&draw));
+	methods[4] = 0;
+	object[1] = 1;
+	assert(!recomp_hook_guard_sh_material(&draw));
+	draw.r[5] = 12;
+	recomp_ihook_sh_batch_count(&draw, 5);
+	assert(draw.r[5] == 12);
+	puts("Missing packet type, material and recovery passed");
 	draw.r[1] = 7;
 	recomp_ihook_sh_fragment_cache(&draw, 1);
 	assert(draw.r[1] == 6);
@@ -44,6 +80,15 @@ int main(void) {
 		assert(draw.r[0] == (pass ? 1 : 0));
 	}
 	puts("Fragment cache, draw gating and recovery passed");
+	for (scene_active = 0; scene_active < 2; ++scene_active) {
+		draw.r[0] = 0;
+		recomp_ihook_sh_draw_gate(&draw, 0);
+		assert(draw.r[0] == !scene_active);
+		draw.r[0] = 1;
+		recomp_ihook_sh_draw_enabled(&draw, 0);
+		assert(draw.r[0] == scene_active);
+	}
+	puts("Transition draw and next scene recovery passed");
 	for (int stage = 0; stage < 2; stage++) {
 		void (*reserve)(Cpu *, int) = stage ? recomp_ihook_sh_fragment_reserve : recomp_ihook_sh_vertex_reserve;
 		void (*param)(Cpu *, int) = stage ? recomp_ihook_sh_fragment_param : recomp_ihook_sh_vertex_param;

@@ -28,20 +28,27 @@ Known problems:
 
 ## Update 1.01 and DLC support
 
-The port currently supports only the US base game (`PCSE00011` v1.00). Update 1.01 and the Expansion Pack DLC are not supported yet.
+Setup always needs your US base game (`PCSE00011` v1.00). Starting with [v0.3.12](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.12), you can also select your v1.01 update and Expansion Pack in **Update and Expansion Pack**.
 
-**Expansion Pack support is planned.** I'll start working on it once I've backed up the DLC from my Vita. There's no release date yet. Follow [issue #5](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/5) for progress.
+| To play | US update v1.01 | Expansion Pack |
+|---|---|---|
+| Original v1.00 | Leave blank | Leave blank |
+| Updated v1.01 | Choose your `patch/PCSE00011` folder | Leave blank |
+| v1.01 with the Expansion Pack | Choose your `patch/PCSE00011` folder | Choose your `addcont/PCSE00011/SILENTHILLBOOKD1` folder |
 
-If you'd like to add support for the update or DLC, please open a pull request with your code and testing notes. I'll review it. Please leave game files, DLC files and licenses out of issues and pull requests.
+The Expansion Pack requires both v1.01 and your matching DLC license. Setup can find the license in a matching backup tree or you can choose the file under **DLC license**. Keep the update separate from the original game folder. When rebuilding, select the optional content you want to keep. Back up saves before changing versions. Use a separate install folder to keep your original game and saves intact.
+
+For command-line setup, add `--patch <folder>` and optionally `--dlc <folder>` and `--dlc-license <file>` to the regular install command. Setup rejects a DLC selection without the patch.
+
+Follow [issue #5](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/5) for testing updates. Contributions with testing notes are welcome. Please leave game files, DLC files and licenses out of issues and pull requests.
 
 ## What you need
 
 - 64-bit Windows 10 or 11, or 64-bit Linux such as SteamOS, and a GPU with Vulkan drivers
-- About 5 GB of free disk space during setup, and about 1.6 GB after
+- About 5 GB of free disk space during setup for the base game or 8 GB with the update
 - **Your copy of the game**: the US release, title ID `PCSE00011`, version 1.00, as a folder copied from `ux0:app/PCSE00011`
-  on your Vita. Its folder holds `eboot.bin`. Other regions and versions are refused, because the port's patches are made for
-  this exact build (SHA-256 of its main program:
-  `4693b338434d8f7fdd913002672f530a145eab1ecda6bd1eae68668465d3fc5c`).
+  on your Vita. Its folder holds `eboot.bin`. Setup checks the base executable and any selected update against the
+  [supported US versions](packs/PCSE00011/pack.toml).
 - **Sony's Vita firmware**, either of:
   - the firmware update file (`PSP2UPDAT.PUP` or `PSVUPDAT.PUP`) from Sony's PS Vita system software update page
   - a [Vita3K](https://github.com/Vita3K/Vita3K) folder with the firmware installed
@@ -51,7 +58,7 @@ If you'd like to add support for the update or DLC, please open a pull request w
 1. Download `SilentHillBoM-PC-Setup-<version>.exe` from the Releases page. It holds everything setup needs, so nothing else
    is downloaded.
 2. Run it. Windows may warn you, because the program isn't signed.
-3. Choose an install folder, your firmware and your game folder, then press **Install**. The build takes about 8 minutes on
+3. Choose an install folder, your firmware, your base game folder and any [optional content](#update-101-and-dlc-support), then press **Install**. The build takes about 8 minutes on
    a modern PC and uses all its CPU cores.
 4. Press **PLAY**.
 

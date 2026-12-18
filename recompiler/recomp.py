@@ -1690,7 +1690,12 @@ class Fn:
         lines.append(f"\tENTER(c, 0x{self.entry:x}u);")
         hook = HOOKS.get(self.entry)
         if hook:
-            lines.append(f"\trecomp_hook_{hook}(c);   /* --hooks: before the body, can change c->r / c->vfp */")
+            # A guard runs before the prologue and register caching. A nonzero
+            # result means the host handled this call, including any return value.
+            if hook.startswith("guard_"):
+                lines.append(f"\tif (recomp_hook_{hook}(c)) return;")
+            else:
+                lines.append(f"\trecomp_hook_{hook}(c);   /* --hooks: before the body, can change c->r / c->vfp */")
         if self.insns and self.insns[0].address != self.entry:
             lines.append(f"\tgoto L_{self.entry:08x};   /* an entry inside another function's code */")
         for i in self.prefix + ([None] if self.prefix else []) + self.insns:
@@ -2156,7 +2161,8 @@ def main():
     insn_addrs = {i.address for f in fns for i in f.insns} if IHOOKS else set()   # (every instruction's: built only to check hooks)
     for a in sorted(set(IHOOKS) - insn_addrs):
         print(f"warning: --insn-hooks {a:#x}:{IHOOKS[a]} is not an instruction of any function; that hook will never run")
-    decls = [f"extern void recomp_hook_{n}(Cpu *c);" for n in sorted(set(HOOKS.values()))]
+    decls = [f"extern {'int' if n.startswith('guard_') else 'void'} recomp_hook_{n}(Cpu *c);"
+             for n in sorted(set(HOOKS.values()))]
     decls += [f"extern void recomp_ihook_{n}(Cpu *c, int reg);" for n in sorted(set(IHOOKS.values()))]
     decls += [f"void fn_{f.entry:08x}(Cpu *c);" for f in fns]
     # --split N: a game is ~100x a firmware library; N part files (plus this one, with the tables)

@@ -281,13 +281,20 @@ def layer(app0: str, patch0: str, out: str) -> tuple[int, int]:
     tmp = out + ".new"
     remove_tree(tmp)
     linked = copied = 0
+    # Vita lookups ignore case. On Linux, merge e.g. LANGUAGE.POD over
+    # language.pod instead of leaving two competing versions in app0.
+    names = {}
     for src_root in (app0, patch0):
         for dirpath, _dirnames, filenames in os.walk(src_root):
             rel = os.path.relpath(dirpath, src_root)
-            dst_dir = os.path.join(tmp, rel) if rel != "." else tmp
+            dst_dir = tmp
+            if rel != ".":
+                for component in rel.split(os.sep):
+                    dst_dir = names.setdefault((dst_dir, component.casefold()), os.path.join(dst_dir, component))
             os.makedirs(dst_dir, exist_ok=True)
             for fn in filenames:
-                s, d = os.path.join(dirpath, fn), os.path.join(dst_dir, fn)
+                s = os.path.join(dirpath, fn)
+                d = names.setdefault((dst_dir, fn.casefold()), os.path.join(dst_dir, fn))
                 if os.path.lexists(d):
                     remove_file(d)   # the update's file replaces the game's (winfs: a read-only game file's link too, on Windows)
                 try:

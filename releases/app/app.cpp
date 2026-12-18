@@ -38,6 +38,7 @@ static const char *const LAUNCHER_NAME = "Silent Hill Book of Memories";
 static const char *const DEFAULT_FOLDER = "Silent Hill Book of Memories";
 static const char *const REPO_URL = "https://github.com/aphixe/SilentHill-BookOfMemories-PC";
 static const uint64_t NEEDED_BYTES = 5ull << 30;
+static const uint64_t PATCH_BYTES = 3ull << 30; // allow room for a merged copy on drives without hard links
 
 static fs::path P(const std::string &s) { return fs::u8path(s); }
 static std::string S(const fs::path &p) { return p.u8string(); }
@@ -284,6 +285,19 @@ static Check check_game(const std::string &s) {
 }
 static bool installed_at(const fs::path &root) { std::error_code ec; return fs::is_regular_file(root / "Game" / "launch.cfg", ec); }
 
+struct Extras {
+	std::string patch, dlc, license;
+	Check check() const {
+		std::error_code ec;
+		if (!dlc.empty() && patch.empty()) return {false, "The Expansion Pack requires the US v1.01 update. Choose a patch or clear the DLC field."};
+		if (!license.empty() && dlc.empty()) return {false, "Choose the Expansion Pack folder or clear the license field."};
+		if (!patch.empty() && game_root(patch).empty()) return {false, "Choose the v1.01 patch folder containing PCSE00011 or its eboot.bin."};
+		if (!dlc.empty() && !fs::is_directory(P(dlc), ec)) return {false, "Choose your Expansion Pack backup folder."};
+		if (!license.empty() && !fs::is_regular_file(P(license), ec)) return {false, "Choose a DLC license file or clear the field for automatic detection."};
+		return {true, patch.empty() ? "US v1.00 base game" : dlc.empty() ? "US v1.01 without DLC" : "US v1.01 with the Expansion Pack"};
+	}
+};
+
 // ---- setup, on its own thread
 enum Step { S_UNPACK, S_FIRMWARE, S_DECRYPT, S_RECOMPILE, S_COMPILE, S_FINISH, S_COUNT };
 static const char *const STEP_NAME[S_COUNT] = {"Unpacking the build tools", "Reading the firmware", "Decrypting your game", "Recompiling the game's code", "Compiling for this PC", "Making the portable folder"};
@@ -301,6 +315,7 @@ struct Job {
 	std::chrono::steady_clock::time_point started;
 	fs::path target;
 	std::string firmware, game;
+	Extras extras;
 	bool shortcut = true;
 	void say(const std::string &line) {
 		std::lock_guard<std::mutex> g(m);
@@ -385,7 +400,7 @@ static void install_thread(Job *jp, Footer f) {
 	// (nothing of this PC's own Python or compilers can get in the way)
 	plat::ToolPaths tools = plat::tool_paths(S(work));
 	plat::Env env = {{"PATH", tools.path}, {"PYTHONHOME", ""}, {"PYTHONPATH", ""}, {"PYTHONUNBUFFERED", "1"}, {"PYTHONUTF8", "1"}, {"PYTHONDONTWRITEBYTECODE", "1"},
-	                 {"RECOMP_CPU", tools.cpu}};   // (not this PC's own processor: the folder has to run on the next PC)
+	                 {"ATIV_DUMP", S(work / "dump")}, {"RECOMP_CPU", tools.cpu}};
 	std::string py = tools.python, driver = S(work / "pipeline" / "vitarecomp.py");
 	int compiled = 0;
 	auto tool = [&](std::vector<std::string> argv, const char *what) {
@@ -405,8 +420,11 @@ static void install_thread(Job *jp, Footer f) {
 	else if (!tool({py, S(work / "releases" / "vita3k_firmware.py"), j.firmware, S(work / "dump")}, "Reading the firmware")) return;
 
 	step(S_DECRYPT);
-	if (!tool({py, driver, "add", game_root(j.game), "--no-build"}, "Decrypting your game")) return;
-	if (!tool({py, driver, "import", TITLE_ID}, "Importing your game")) return;
+	std::vector<std::string> content{py, S(work / "releases" / "game_content.py"), game_root(j.game)};
+	if (!j.extras.patch.empty()) content.insert(content.end(), {"--patch", j.extras.patch});
+	if (!j.extras.dlc.empty()) content.insert(content.end(), {"--dlc", j.extras.dlc});
+	if (!j.extras.license.empty()) content.insert(content.end(), {"--dlc-license", j.extras.license});
+	if (!tool(content, "Importing your game and selected content")) return;
 	step(S_RECOMPILE);
 	if (!tool({py, driver, "analyze", TITLE_ID}, "Analyzing the game's code")) return;
 	if (!tool({py, driver, "recompile", TITLE_ID}, "Recompiling the game's code")) return;
@@ -427,10 +445,11 @@ static void install_thread(Job *jp, Footer f) {
 	j.say("Setup finished.");
 	j.done = true;
 }
-static void start_install(const fs::path &target, const std::string &firmware, const std::string &game, bool shortcut, const Footer &f) {
+static void start_install(const fs::path &target, const std::string &firmware, const std::string &game, const Extras &extras, bool shortcut, const Footer &f) {
 	std::error_code ec;
 	g_job = new Job;
 	g_job->target = target; g_job->firmware = firmware; g_job->game = game; g_job->shortcut = shortcut;
+	g_job->extras = extras;
 	g_job->started = std::chrono::steady_clock::now();
 	fs::create_directories(target, ec);
 	fs::remove(target / "setup.log", ec);
@@ -468,9 +487,11 @@ static bool play(const fs::path &root, std::string *err) {
 
 // ---- no window: for scripts
 static std::string g_pre_target, g_pre_firmware, g_pre_game;   // (without --install: the fields filled in)
+static Extras g_pre_extras;
 static bool g_auto_play;   // --play: straight into the game, for a shortcut or a Steam entry
 int app_command_line(int argc, char **argv) {
 	std::string root, target, firmware, game, export_to, import_from;
+	Extras extras;
 	g_auto_play = false;
 	bool install = false, shortcut = true;
 	for (int i = 1; i < argc; i++) {
@@ -482,6 +503,11 @@ int app_command_line(int argc, char **argv) {
 		else if (a == "--target") target = next();
 		else if (a == "--firmware") firmware = next();
 		else if (a == "--game") game = next();
+		else if (a == "--patch" || a == "--dlc" || a == "--dlc-license") {
+			std::string value = next();
+			if (value.empty() || value.rfind("--", 0) == 0) return 2;
+			(a == "--patch" ? extras.patch : a == "--dlc" ? extras.dlc : extras.license) = value;
+		}
 		else if (a == "--no-shortcut") shortcut = false;
 		else if (a == "--export") export_to = next();
 		else if (a == "--import") import_from = next();
@@ -504,11 +530,14 @@ int app_command_line(int argc, char **argv) {
 	if (install) {
 		Footer f;
 		if (!read_footer(exe, &f) || !check_firmware(firmware).ok || !check_game(game).ok || target.empty()) return 2;
-		start_install(P(target), firmware, game, shortcut, f);
+		Check c = extras.check();
+		if (!c.ok) { fprintf(stderr, "%s\n", c.text.c_str()); return 2; }
+		start_install(P(target), firmware, game, extras, shortcut, f);
 		g_job->thread.join();
 		return g_job->done ? 0 : 1;
 	}
 	g_pre_target = target; g_pre_firmware = firmware; g_pre_game = game;
+	g_pre_extras = extras;
 	return -1;
 }
 
@@ -523,6 +552,7 @@ static fs::path g_root;
 static Footer g_footer;
 static bool g_has_payload;
 static char g_target[1024], g_firmware[1024], g_game_path[1024];
+static char g_patch[1024], g_dlc[1024], g_license[1024];
 static bool g_shortcut = true;
 static std::string g_status;
 static bool g_status_bad;
@@ -598,6 +628,9 @@ void app_init() {
 	if (!g_pre_target.empty()) snprintf(g_target, sizeof g_target, "%s", g_pre_target.c_str());
 	snprintf(g_firmware, sizeof g_firmware, "%s", g_pre_firmware.c_str());
 	snprintf(g_game_path, sizeof g_game_path, "%s", g_pre_game.c_str());
+	snprintf(g_patch, sizeof g_patch, "%s", g_pre_extras.patch.c_str());
+	snprintf(g_dlc, sizeof g_dlc, "%s", g_pre_extras.dlc.c_str());
+	snprintf(g_license, sizeof g_license, "%s", g_pre_extras.license.c_str());
 	if (g_page == P_PLAY) plat::desktop_shortcut_refresh(S(g_root / P(LAUNCHER_NAME)));
 }
 bool app_animating() { return g_page == P_PROGRESS && g_job && !g_job->failed; }
@@ -685,6 +718,21 @@ static void path_row(const char *id, char *buf, size_t n, int buttons, float but
 }
 
 // ---- pages
+static void extra_row(const char *label, char (&path)[1024], const char *prompt, bool file = false) {
+	ImGui::PushID(label);
+	ImGui::TextUnformatted(label);
+	float width = px(105);
+	path_row("##path", path, sizeof path, 2, width);
+	ImGui::SameLine();
+	if (ImGui::Button("Browse...", ImVec2(width, 0))) {
+		std::string s = file ? plat::pick_file(prompt, "DLC license", "*.*") : plat::pick_folder(prompt);
+		if (!s.empty()) snprintf(path, sizeof path, "%s", s.c_str());
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Clear", ImVec2(width, 0))) path[0] = 0;
+	ImGui::PopID();
+}
+
 static void page_setup() {
 	if (g_has_payload && installed_at(P(g_target))) { /* an update: said below */ }
 	float bw = px(150);
@@ -738,26 +786,38 @@ static void page_setup() {
 		if (g_game_path[0]) dot_text(c.ok ? GOOD : BAD, c.text); else dim(c.text.c_str());
 		end_card();
 	}
+	begin_card("extras");
+	heading("4.  Update and Expansion Pack (optional)");
+	dim("Leave these blank for the base game. The Expansion Pack requires the v1.01 update.");
+	extra_row("US update v1.01", g_patch, "Choose the patch/PCSE00011 folder");
+	extra_row("Expansion Pack", g_dlc, "Choose your DLC backup or SILENTHILLBOOKD1 folder");
+	if (g_dlc[0] || g_license[0])
+		extra_row("DLC license (leave blank to detect automatically)", g_license, "Choose your Expansion Pack .rif or work.bin", true);
+	Extras extras{g_patch, g_dlc, g_license};
+	Check selected = extras.check();
+	dot_text(selected.ok ? GOOD : BAD, selected.text);
+	end_card();
 	ImGui::Spacing();
 	ImGui::Checkbox("Add a desktop shortcut", &g_shortcut);
 
 	fs::path target = P(g_target);
 	bool update = installed_at(target);
 	uint64_t have = plat::free_bytes(g_target);
-	bool space = have >= NEEDED_BYTES;
-	bool ready = g_target[0] && space && check_firmware(g_firmware).ok && check_game(g_game_path).ok;
+	uint64_t needed = NEEDED_BYTES + (g_patch[0] ? PATCH_BYTES : 0);
+	bool space = have >= needed;
+	bool ready = g_target[0] && space && selected.ok && check_firmware(g_firmware).ok && check_game(g_game_path).ok;
 	if (!space && g_target[0]) {
 		char b[160];
-		snprintf(b, sizeof b, "That drive has %.1f GB free. Setup needs about 5 GB while it runs.", have / 1073741824.0);
+		snprintf(b, sizeof b, "That drive has %.1f GB free. Setup needs about %.0f GB while it runs.", have / 1073741824.0, needed / 1073741824.0);
 		dot_text(BAD, b);
-	} else if (update) dot_text(GOOD, "This folder already has the game. Installing updates it and keeps your saves and settings.");
+	} else if (update) dot_text(GOOD, "Rebuilding replaces game content with the selections above. Select the patch and DLC again to keep them. Saves and settings stay.");
 	else if (!plat::has_file_dialogs()) dim("This system has no file dialog program (kdialog or zenity), so type the paths above.");
-	else dim("Needs about 5 GB while building, and about 1.6 GB after. It takes about 8 minutes on a desktop PC and longer on a Steam Deck, so keep a Deck plugged in.");
+	else dim("Allow 5 GB while building the base game or 8 GB with the patch. Keep a Steam Deck plugged in during setup.");
 	ImGui::Spacing();
 	if (accent_button(update ? "Update" : "Install", ImVec2(px(220), px(46)), ready)) {
 		g_root = target;
 		g_finished_banner = false;
-		start_install(target, g_firmware, g_game_path, g_shortcut, g_footer);
+		start_install(target, g_firmware, g_game_path, extras, g_shortcut, g_footer);
 		g_page = P_PROGRESS;
 	}
 	if (installed_at(target)) {

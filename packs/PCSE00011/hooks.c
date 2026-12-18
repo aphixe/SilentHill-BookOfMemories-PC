@@ -1,15 +1,34 @@
 /*
  * Silent Hill: Book of Memories (PCSE00011): its hooks, built into this game alone.
  *
- * The boot logos run on a thread of their own for a fixed time (fn_81196faa; 0x8178e214 set while they run), drawing
+ * The boot logos run on a thread of their own for a fixed time, drawing
  * through the one GXM context, while the main thread loads the title screen. On a Vita the load outlasts the logos. Here
  * it finishes in a moment, and the world's draws (main thread, job queue) land inside and between the logo thread's
  * scenes: sceGxmDraw -> NOT_WITHIN_SCENE, the game's fatal error. So: anyone else entering the renderer waits for the
- * logos to end, as they would have on the console. A thread holding the render lock (0x81d214e0: its owner, 0x816aaa34: the depth) never waits,
+ * logos to end, as they would have on the console. A thread holding the render lock never waits,
  * since the logo thread needs that lock.
  */
 #include "hooks.h"
 #include <unistd.h>
+
+/* Resolve the selected executable's globals once, before guest threads start.
+ * The loading flags are adjacent on both supported versions. */
+static struct {
+    uint32_t logo_active, render_depth, render_owner, loading_texture, loading_stop;
+    uint32_t gfx_context, vertex_slot, fragment_slot;
+} sh;
+#ifdef RECOMP_GAME_ADDRS
+__attribute__((constructor)) static void sh_init_addresses(void) {
+	sh.logo_active = game_addr("logo_active");
+	sh.render_depth = game_addr("render_depth");
+	sh.render_owner = game_addr("render_owner");
+	sh.loading_texture = game_addr("loading_texture");
+	sh.loading_stop = game_addr("loading_stop");
+	sh.gfx_context = game_addr("gfx_context");
+	sh.vertex_slot = game_addr("vertex_slot");
+	sh.fragment_slot = game_addr("fragment_slot");
+}
+#endif
 
 extern uint32_t recomp_cur_tid(void);
 static volatile uint32_t sh_logo_tid;
@@ -19,7 +38,7 @@ void recomp_hook_sh_logo_thread(Cpu *c) { sh_logo_tid = recomp_cur_tid(); }
 void recomp_hook_sh_render_gate(Cpu *c) {
 	uint32_t me = recomp_cur_tid();
 	if (me == sh_logo_tid) return;
-	while (RD8(0x8178e214u) && me != sh_logo_tid && !(RD32(0x816aaa34u) > 0 && RD32(0x81d214e0u) == me)) usleep(1000);
+	while (RD8(sh.logo_active) && me != sh_logo_tid && !(RD32(sh.render_depth) > 0 && RD32(sh.render_owner) == me)) usleep(1000);
 }
 
 void recomp_hook_sh_t_stop(Cpu *c);
@@ -31,19 +50,19 @@ void recomp_hook_sh_t_stop(Cpu *c);
  */
 static volatile int sh_logo_done;
 void recomp_ihook_sh_logo_done(Cpu *c, int reg) { sh_logo_done = 1; }
-void recomp_hook_sh_loading_end(Cpu *c) { while ((sh_logo_tid || RD8(0x8178e214u)) && !sh_logo_done) usleep(1000); }
+void recomp_hook_sh_loading_end(Cpu *c) { while ((sh_logo_tid || RD8(sh.logo_active)) && !sh_logo_done) usleep(1000); }
 
 /* tracing the loading screen's texture (a porting aid: SH_TRACE=1) */
 #include <stdio.h>
 #include <stdlib.h>
 static void sh_trace(const char *what, Cpu *c) {
 	static int on = -1; if (on < 0) on = getenv("SH_TRACE") != 0;
-	if (on) fprintf(stderr, "sh: %-12s t%x r0 %x lr %x | e210 %d e214 %d e21c %d 9d28 %d tex+4 %d\n", what, recomp_cur_tid(), c->r[0], c->r[14], RD8(0x8178e210u), RD8(0x8178e214u), RD8(0x8178e21cu), RD8(0x816a9d28u), (int)RD32(0x81bea77cu + 4));
+	if (on) fprintf(stderr, "sh: %-12s t%x r0 %x lr %x | loading %d logo %d done %d stop %d tex+4 %d\n", what, recomp_cur_tid(), c->r[0], c->r[14], RD8(sh.logo_active - 4), RD8(sh.logo_active), RD8(sh.logo_active + 8), RD8(sh.loading_stop), (int)RD32(sh.loading_texture + 4));
 }
-void recomp_hook_sh_t_cache(Cpu *c) { if (c->r[0] == 0x81bea77cu) sh_trace("cache", c); }
-void recomp_hook_sh_t_uncache(Cpu *c) { if (c->r[0] == 0x81bea77cu) sh_trace("uncache", c); }
+void recomp_hook_sh_t_cache(Cpu *c) { if (c->r[0] == sh.loading_texture) sh_trace("cache", c); }
+void recomp_hook_sh_t_uncache(Cpu *c) { if (c->r[0] == sh.loading_texture) sh_trace("uncache", c); }
 void recomp_hook_sh_t_prep(Cpu *c) { sh_trace("prep(c2c)", c); }
-/* fn_811971ba also ends the loading screen: with the logos still up it saw none, freed its texture and left it marked ready */
+/* The start routine also ends the loading screen: with the logos still up it saw none, freed its texture and left it marked ready */
 void recomp_hook_sh_t_start(Cpu *c) { sh_trace("start(1ba)", c); recomp_hook_sh_loading_end(c); }
 void recomp_hook_sh_t_stop(Cpu *c) { sh_trace("stop(14e)", c); }
 void recomp_hook_sh_t_thread(Cpu *c) { sh_trace("thread(550)", c); }
@@ -60,26 +79,68 @@ void recomp_ihook_sh_fragment_cache(Cpu *c, int reg) {
  * missing bind on this material path. A valid bind clears the marker,
  * including a cache hit. The other renderer paths are unaffected. */
 static uint32_t sh_missing_fragment_ctx;
+/* v1.01, material_gen3.cpp:792. During a room change the render worker
+ * can receive an uncached material whose name getter is gone too. The
+ * error reporter would call that empty slot. Return before storing it
+ * in the current-material global. Keep the draw disabled on this worker
+ * only until the next selection. Leave other cache failures visible. */
+static _Thread_local int sh_unavailable_material;
+int recomp_hook_guard_sh_material(Cpu *c) {
+	uint32_t material = c->r[0];
+	sh_unavailable_material = 0;
+	if (!material || RD32(material + 4)) return 0;
+	uint32_t table = RD32(material);
+	if (table && RD32(table + 0x10)) return 0;
+	sh_unavailable_material = 1;
+	static unsigned logged;
+	if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+		fprintf(stderr, "    sh: skipped uncached material without a name getter\n");
+	return 1;
+}
+/* v1.01, psp2rend.cpp:4823. The packet list renderer has no output
+ * value. A missing type cannot supply either a program or the vertex
+ * layout. Drop this list only, before touching the renderer state. */
+int recomp_hook_guard_sh_packet(Cpu *c) {
+	recomp_hook_sh_render_gate(c);
+	uint32_t packet = c->r[0] ? RD32(c->r[0]) : 0;
+	if (packet && RD32(packet + 8)) return 0;
+	static unsigned logged;
+	if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+		fprintf(stderr, "    sh: skipped render packet without a type (psp2rend.cpp:4823)\n");
+	return 1;
+}
 void recomp_ihook_sh_fragment_bind(Cpu *c, int reg) {
 	__atomic_store_n(&sh_missing_fragment_ctx, c->r[1] ? 0 : c->r[0], __ATOMIC_RELAXED);
 }
 static int sh_missing_fragment(void) {
+	if (sh_unavailable_material) return 1;
 	uint32_t cx = __atomic_load_n(&sh_missing_fragment_ctx, __ATOMIC_RELAXED);
-	return cx && cx == RD32(0x816aff44u) && !RD32(cx + 0x1a0); /* no precomputed fragment state */
+	return cx && cx == RD32(sh.gfx_context) && !RD32(cx + 0x1a0); /* no precomputed fragment state */
 }
-/* Use the existing empty batch and disabled draw paths, before issuing
- * sceGxmDraw. Preserve real draw errors when a program is available. */
+/* Starting a new character can leave a final transition draw after
+ * sceGxmEndScene. Both the uniform reservation and sceGxmDraw require
+ * the active-scene byte at +0x3d8. Recheck the live context each time
+ * so the next scene can draw immediately, even with the same material. */
+static int sh_outside_scene(void) {
+	uint32_t cx = RD32(sh.gfx_context);
+	return cx && !RD8(cx + 0x3d8);
+}
+/* Use the existing empty batch and disabled draw paths. Check the scene
+ * only at the final draw, after the renderer has set up the batch. */
 void recomp_ihook_sh_batch_count(Cpu *c, int reg) {
 	if (sh_missing_fragment()) c->r[5] = 0;
 }
 void recomp_ihook_sh_draw_gate(Cpu *c, int reg) {
-	if (sh_missing_fragment()) c->r[0] = 1;
+	if (sh_missing_fragment() || sh_outside_scene()) c->r[0] = 1;
 }
 void recomp_ihook_sh_draw_enabled(Cpu *c, int reg) {
-	if (!sh_missing_fragment()) return;
-	static int logged;
-	if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
-		fprintf(stderr, "    sh: skipping draw without a fragment program (psp2rend.cpp:4874)\n");
+	int outside = sh_outside_scene();
+	if (!outside && !sh_missing_fragment()) return;
+	static unsigned logged;
+	unsigned bit = outside ? 2u : 1u;
+	if (!(__atomic_fetch_or(&logged, bit, __ATOMIC_RELAXED) & bit))
+		fprintf(stderr, "    sh: skipping draw %s (psp2rend.cpp:4874)\n",
+		        outside ? "outside an active scene" : "without a fragment program");
 	c->r[0] = 0;
 }
 
@@ -87,22 +148,21 @@ void recomp_ihook_sh_draw_enabled(Cpu *c, int reg) {
  * An unsuccessful reservation can leave the previous draw's pointer in
  * the output slot. Invalidate it and use the game's missing-parameter
  * branch when there is no destination for this stage's uniforms. */
-enum { SH_VERTEX_BUF = 0x81d898c4u, SH_FRAGMENT_BUF = 0x81d898c8u };
 static void sh_check_reserve(uint32_t slot, uint32_t result) {
 	if (!result && RD32(slot)) return;
 	WR32(slot, 0);
 	static unsigned logged;
-	unsigned bit = slot == SH_VERTEX_BUF ? 1u : 2u;
+	unsigned bit = slot == sh.vertex_slot ? 1u : 2u;
 	if (!(__atomic_fetch_or(&logged, bit, __ATOMIC_RELAXED) & bit))
 		fprintf(stderr, "    sh: missing %s uniform buffer (reserve result %#x), skipping uploads for this draw\n",
-		        slot == SH_VERTEX_BUF ? "vertex" : "fragment", result);
+		        slot == sh.vertex_slot ? "vertex" : "fragment", result);
 }
-void recomp_ihook_sh_vertex_reserve(Cpu *c, int reg) { sh_check_reserve(SH_VERTEX_BUF, c->r[0]); }
-void recomp_ihook_sh_fragment_reserve(Cpu *c, int reg) { sh_check_reserve(SH_FRAGMENT_BUF, c->r[0]); }
-void recomp_ihook_sh_vertex_param(Cpu *c, int reg) { if (!RD32(SH_VERTEX_BUF)) c->r[9] = 0; }
-void recomp_ihook_sh_fragment_param(Cpu *c, int reg) { if (!RD32(SH_FRAGMENT_BUF)) c->r[10] = 0; }
+void recomp_ihook_sh_vertex_reserve(Cpu *c, int reg) { sh_check_reserve(sh.vertex_slot, c->r[0]); }
+void recomp_ihook_sh_fragment_reserve(Cpu *c, int reg) { sh_check_reserve(sh.fragment_slot, c->r[0]); }
+void recomp_ihook_sh_vertex_param(Cpu *c, int reg) { if (!RD32(sh.vertex_slot)) c->r[9] = 0; }
+void recomp_ihook_sh_fragment_param(Cpu *c, int reg) { if (!RD32(sh.fragment_slot)) c->r[10] = 0; }
 
-/* The type comparison calls the object's virtual getter at 0x8131fe4e.
+/* The type comparison calls the object's virtual getter.
  * When the getter is missing, use the comparison's existing false path
  * for a missing type argument. Leave the existing null checks in place. */
 void recomp_hook_sh_type_compare(Cpu *c) {
