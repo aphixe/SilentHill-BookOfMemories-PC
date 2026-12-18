@@ -121,9 +121,17 @@ static int sh_missing_fragment(void) {
  * sceGxmEndScene. Both the uniform reservation and sceGxmDraw require
  * the active-scene byte at +0x3d8. Recheck the live context each time
  * so the next scene can draw immediately, even with the same material. */
-static int sh_outside_scene(void) {
+enum sh_draw_state { SH_READY, SH_NO_SCENE, SH_NO_VERTEX, SH_NO_FRAGMENT, SH_NO_MATERIAL };
+static enum sh_draw_state sh_draw_state(void) {
 	uint32_t cx = RD32(sh.gfx_context);
-	return cx && !RD8(cx + 0x3d8);
+	if (cx && !RD8(cx + 0x3d8)) return SH_NO_SCENE;
+	/* A failed program switch can invalidate the live vertex binding
+	 * independently of the material cache. These are the two programs
+	 * checked by sceGxmDraw before drawing (0x805b0008). */
+	if (cx && !RD32(cx + 0x224)) return SH_NO_VERTEX;
+	if (cx && !RD32(cx + 0x44)) return SH_NO_FRAGMENT;
+	if (sh_unavailable_material) return SH_NO_MATERIAL;
+	return sh_missing_fragment() ? SH_NO_FRAGMENT : SH_READY;
 }
 /* Use the existing empty batch and disabled draw paths. Check the scene
  * only at the final draw, after the renderer has set up the batch. */
@@ -131,16 +139,17 @@ void recomp_ihook_sh_batch_count(Cpu *c, int reg) {
 	if (sh_missing_fragment()) c->r[5] = 0;
 }
 void recomp_ihook_sh_draw_gate(Cpu *c, int reg) {
-	if (sh_missing_fragment() || sh_outside_scene()) c->r[0] = 1;
+	if (sh_draw_state() != SH_READY) c->r[0] = 1;
 }
 void recomp_ihook_sh_draw_enabled(Cpu *c, int reg) {
-	int outside = sh_outside_scene();
-	if (!outside && !sh_missing_fragment()) return;
+	enum sh_draw_state state = sh_draw_state();
+	if (state == SH_READY) return;
 	static unsigned logged;
-	unsigned bit = outside ? 2u : 1u;
+	unsigned bit = 1u << state;
+	static const char *const reason[] = {"", "outside an active scene", "without a vertex program",
+	                                     "without a fragment program", "without a cached material"};
 	if (!(__atomic_fetch_or(&logged, bit, __ATOMIC_RELAXED) & bit))
-		fprintf(stderr, "    sh: skipping draw %s (psp2rend.cpp:4874)\n",
-		        outside ? "outside an active scene" : "without a fragment program");
+		fprintf(stderr, "    sh: skipping draw %s (psp2rend.cpp:4874)\n", reason[state]);
 	c->r[0] = 0;
 }
 

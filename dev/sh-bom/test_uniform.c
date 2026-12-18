@@ -5,6 +5,7 @@
 #include <assert.h>
 static uint32_t slots[2], context, precomputed;
 static uint8_t scene_active = 1;
+static uint32_t vertex = 1, fragment = 1;
 static uint32_t object[5], methods[5], packet;
 static uint8_t test_byte(uint32_t addr) {
 	if (addr == 0) return 0; /* no boot logos in this test */
@@ -17,6 +18,8 @@ static uint32_t *test_slot(uint32_t addr) {
 	if (addr >= 0x3000 && addr < 0x3014) return &methods[(addr - 0x3000) / 4];
 	if (addr == 0x816aff44u) return &context;
 	if (addr == context + 0x1a0) return &precomputed;
+	if (addr == context + 0x224) return &vertex;
+	if (addr == context + 0x44) return &fragment;
 	assert(addr == 0x81d898c4u || addr == 0x81d898c8u);
 	return &slots[addr == 0x81d898c8u];
 }
@@ -89,6 +92,18 @@ int main(void) {
 		assert(draw.r[0] == scene_active);
 	}
 	puts("Transition draw and next scene recovery passed");
+	scene_active = 1;
+	for (int i = 0; i < 3; ++i) {
+		vertex = i != 0;
+		fragment = i != 1;
+		draw.r[0] = 0;
+		recomp_ihook_sh_draw_gate(&draw, 0);
+		assert(draw.r[0] == (i < 2));
+		draw.r[0] = 1;
+		recomp_ihook_sh_draw_enabled(&draw, 0);
+		assert(draw.r[0] == (i == 2));
+	}
+	puts("Live program bindings and recovery passed");
 	for (int stage = 0; stage < 2; stage++) {
 		void (*reserve)(Cpu *, int) = stage ? recomp_ihook_sh_fragment_reserve : recomp_ihook_sh_vertex_reserve;
 		void (*param)(Cpu *, int) = stage ? recomp_ihook_sh_fragment_param : recomp_ihook_sh_vertex_param;
