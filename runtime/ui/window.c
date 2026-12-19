@@ -64,6 +64,7 @@ static volatile uint8_t sticks[4] = {128, 128, 128, 128};
  * sticks[]: radial, and rescaled so the zone's edge is the stick at rest and full tilt stays full tilt -- a worn pad's drift
  * kept from turning the camera or walking the player. 0 (the default): the pad's own values, as before */
 static int16_t pad_raw[4];
+static unsigned book_look_axes = 0x8080;
 static void pad_sticks(int only) {   /* (only: the stick whose axis moved, 0 left 1 right; -1 both) */
 	static float dz = -1; static uint64_t at; const uint64_t t = now_us();
 	if (dz < 0 || t - at > 500000) { at = t; dz = (float)settings_float("stick_deadzone", 0.0); if (!(dz > 0)) dz = 0; if (dz > 0.5f) dz = 0.5f; }
@@ -77,6 +78,8 @@ static void pad_sticks(int only) {   /* (only: the stick whose axis moved, 0 lef
 			sticks[s + i] = (uint8_t)((v + 32768) >> 8);
 		}
 	}
+    /* Preserve physical axes before keyboard/mouse emulation updates sticks[]. */
+    if (only != 0) __atomic_store_n(&book_look_axes, sticks[2] | (sticks[3] << 8), __ATOMIC_RELAXED);
 }
 static int active;
 static PresentPacing pacing;
@@ -980,6 +983,7 @@ void window_present(uint32_t base, uint32_t w, uint32_t h, uint32_t pitch) {
 	pthread_mutex_unlock(&lock);
 }
 
+static int book_camera_on(void);
 void window_input(uint32_t *b, uint8_t s[4]) {
 	*b = buttons & ~(L3 | R3 | PAD_L2 | PAD_R2);
 	for (int i = 0; i < 4; i++) s[i] = sticks[i];
@@ -989,6 +993,7 @@ void window_input(uint32_t *b, uint8_t s[4]) {
 		if (!cursor_lock) s[0] = s[1] = 128;
 		s[2] = s[3] = 128;
 	}
+	if (book_controls() && book_camera_on()) s[2] = s[3] = 128; /* reserve look for the camera, not character facing */
 	if (gesture_wanted()) s[2] = s[3] = 128;   /* a gesture window: the right stick flicks a swipe (window_touch_gesture_hint) */
 	if (twist_wanted() && !kbm_on) s[0] = s[1] = s[2] = s[3] = 128;   /* a twist: the sticks are its fingers (window_touch_twist_hint) */
 	if (tilt_section && (kbm_on || !pad_gyro)) s[0] = 128;   /* a tilt section: left/right is the tilt (A / D, a gyro-less pad's stick), not a step or a steer */
@@ -1000,6 +1005,15 @@ static int book_camera_on(void) {
 	const char *option = getenv("SH_THIRD_PERSON");
 	return (option && !strcmp(option, "1")) ^ __atomic_load_n(&book_camera_toggle, __ATOMIC_RELAXED);
 }
+static void book_look_key(SDL_Keycode k, SDL_Scancode scan, int down, int repeat) {
+    int bit = k == SDLK_J ? 1 : k == SDLK_L ? 2 : k == SDLK_I ? 4 : k == SDLK_K ? 8 : k == SDLK_HOME ? 16 : 0;
+    if (!bit) bit = scan == SDL_SCANCODE_J ? 1 : scan == SDL_SCANCODE_L ? 2 :
+                    scan == SDL_SCANCODE_I ? 4 : scan == SDL_SCANCODE_K ? 8 : 0;
+    if (!bit) return;
+    if (!down) __atomic_fetch_and(&book_camera_keys, ~bit, __ATOMIC_RELAXED);
+    else if (!repeat && kb_find(k) < 0 && !overlay_is_open() && !overlay_dialog_active())
+        __atomic_fetch_or(&book_camera_keys, bit, __ATOMIC_RELAXED);
+}
 int window_book_camera(float *dx, float *dy, float *ax, float *ay, int *reset) {
 	if (!book_camera_on()) return 0;
 	int keys = __atomic_load_n(&book_camera_keys, __ATOMIC_RELAXED);
@@ -1010,8 +1024,9 @@ int window_book_camera(float *dx, float *dy, float *ax, float *ay, int *reset) {
 	    overlay_is_open() || overlay_dialog_active()) { *dx = *dy = 0; return 1; }
 	*dx *= window_mouse_sens();
 	*dy *= window_mouse_sens() * (window_mouse_invert() ? -1 : 1);
-	if (!kbm_on) {
-		float x = (sticks[2] - 128) / 127.f, y = (sticks[3] - 128) / 127.f;
+	{
+        int axes = __atomic_load_n(&book_look_axes, __ATOMIC_RELAXED);
+        float x = ((axes & 255) - 128) / 127.f, y = ((axes >> 8) - 128) / 127.f;
 		float mag = sqrtf(x*x + y*y);
 		if (mag > 0.18f) {
 			float gain = fminf(1, (mag - 0.18f) / 0.82f) / mag;
@@ -1301,10 +1316,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 					__atomic_fetch_xor(&book_camera_toggle, 1, __ATOMIC_RELAXED);
 					overlay_toast_titled("Camera", book_camera_on() ? "Third person (experimental)" : "Original", 2.0);
 				}
-				int bit = k == SDLK_J ? 1 : k == SDLK_L ? 2 : k == SDLK_I ? 4 : k == SDLK_K ? 8 : k == SDLK_HOME ? 16 : 0;
-				if (bit && !down) __atomic_fetch_and(&book_camera_keys, ~bit, __ATOMIC_RELAXED);
-				if (bit && down && !e.key.repeat && kb_find(k) < 0 && !overlay_is_open() && !overlay_dialog_active())
-					__atomic_fetch_or(&book_camera_keys, bit, __ATOMIC_RELAXED);
+                book_look_key(k, e.key.scancode, down, e.key.repeat);
 			}
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F2) { extern void gfx_gpu_render_scale_cycle(void); gfx_gpu_render_scale_cycle(); }   /* the GPU backend's internal resolution, 1x -> 2x -> ... -> 6x, from the next frame */
 			if ((e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) || e.type == SDL_EVENT_KEY_UP) {   /* the bound keys (kb_binds) */
@@ -1332,7 +1344,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 				pad_gyro = g && a;
 				fprintf(stderr, "gamepad: %s%s%s\n", SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "?", SDL_GetNumGamepadTouchpads(pad) > 0 ? ", touchpad" : "", pad_gyro ? ", gyro" : "");
 			}
-			if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) { SDL_CloseGamepad(pad); pad = 0; __atomic_store_n(&pad_connected, 0, __ATOMIC_RELAXED); pad_gyro = 0; motion_lost(); gamepad_touch_release(); buttons = 0; for (int i = 0; i < 4; i++) { sticks[i] = 128; pad_raw[i] = 0; } }
+			if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) { SDL_CloseGamepad(pad); pad = 0; __atomic_store_n(&pad_connected, 0, __ATOMIC_RELAXED); pad_gyro = 0; __atomic_store_n(&book_look_axes, 0x8080, __ATOMIC_RELAXED); motion_lost(); gamepad_touch_release(); buttons = 0; for (int i = 0; i < 4; i++) { sticks[i] = 128; pad_raw[i] = 0; } }
 			if (e.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE) {
 				if (e.gsensor.sensor == SDL_SENSOR_ACCEL) motion_feed_accel(e.gsensor.data, e.gsensor.sensor_timestamp);
 				else if (e.gsensor.sensor == SDL_SENSOR_GYRO) motion_feed_gyro(e.gsensor.data, e.gsensor.sensor_timestamp);
@@ -1633,7 +1645,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 		{	/* the menu just closed (any way: F10, Escape, a pad combo, its Resume button): the sticks moved
 			 * while it had the events -- a stick let go with the menu up would otherwise stay deflected */
 			static int was_open; int open = overlay_is_open() || overlay_dialog_active();   /* (the save dialog too) */
-			if (open && !was_open) { buttons = 0; touch_down = 0; gamepad_touch_release(); for (int i = 0; i < KB_N; i++) kb_binds[i].held = 0; }   /* let go of what was held as it opened */
+			if (open && !was_open) { __atomic_store_n(&book_camera_keys, 0, __ATOMIC_RELAXED); buttons = 0; touch_down = 0; gamepad_touch_release(); for (int i = 0; i < KB_N; i++) kb_binds[i].held = 0; }   /* let go of what was held as it opened */
 			if (was_open && !open) {
 				kb_reload();   /* (the Controls page may have rebound keys) */
 				for (int i = 0; i < 4; i++) pad_raw[i] = pad ? SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i) : 0;

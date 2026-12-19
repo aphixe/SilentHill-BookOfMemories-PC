@@ -7,7 +7,7 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.18** — [Experimental multiplayer with Tailscale](#experimental-multiplayer-with-tailscale) for 2–4 players. Share a private room code without typing IP addresses.
+**New in v0.3.19** — [LAN multiplayer without Tailscale](#experimental-multiplayer) and third-person camera fixes for right stick and keyboard.
 
 Try the [experimental third-person camera](#experimental-third-person-camera). Press **F3** to switch views. The original overhead camera remains the default.
 
@@ -109,40 +109,46 @@ A desktop shortcut is optional, and the launcher updates it after a move.
 To update, run a newer setup program and choose the same folder. You will need your firmware and game files again. Your saves
 and settings are kept.
 
-## Experimental multiplayer with Tailscale
+## Experimental multiplayer
 
 Two to four people can play through the game’s **Ad Hoc Game** menu. One player hosts. You don’t need to rent a server or forward router ports. Each player needs a separate copy of the port built from their own game files. For solo play, use **PLAY** as usual.
 
-### Set up Tailscale once
+### Choose a network
 
-1. Everyone should back up their **Saves** folder and rebuild with the [v0.3.18 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.18). The launcher and runtime both changed. Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
-2. Each player should [install Tailscale](https://tailscale.com/download) and sign in with their own account. Tailscale offers a [free Personal plan](https://tailscale.com/pricing).
-3. Use a private Tailscale network (tailnet) for trusted players. If friends aren’t members yet, the network admin can [invite each player](https://tailscale.com/docs/features/sharing/how-to/invite-any-user) from the **Users** page. Only invite people you trust with the access your network grants. Each player must accept their own Tailscale invitation and connect their gaming PC to that network.
-4. Check that everyone can reach everyone else. The guests exchange game traffic directly with each other as well as the host. A game code alone doesn’t grant network access.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.19 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.19). The launcher and runtime both changed. Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+
+- **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
+- **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
+- **Join game** detects the network from the invite code, regardless of the host selection on the guest’s launcher.
+
+### Optional Tailscale setup
+1. Each player should [install Tailscale](https://tailscale.com/download) and sign in with their own account. Tailscale offers a [free Personal plan](https://tailscale.com/pricing).
+2. Use a private Tailscale network (tailnet) for trusted players. If friends aren’t members yet, the network admin can [invite each player](https://tailscale.com/docs/features/sharing/how-to/invite-any-user) from the **Users** page. Only invite people you trust with the access your network grants. Each player must accept their own Tailscale invitation and connect their gaming PC to that network.
+3. Check that everyone can reach everyone else. The guests exchange game traffic directly with each other as well as the host. A game code alone doesn’t grant network access.
 
 ### Host a game
 
-1. Open the launcher and expand **Multiplayer / Tailscale (experimental)**. On Linux, open the launcher without `--play`.
-2. Set **Players including you** to the exact group size (2–4). Click **Host game**, then **Copy invite**. Send the same 27-character code privately to each guest. Keep the launcher open.
+1. Open the launcher and expand **Multiplayer / LAN or Tailscale (experimental)**. On Linux, open the launcher without `--play`.
+2. Choose **Host on LAN** or **Host on Tailscale**. Set **Players including you** to the exact group size (2–4). Click **Host game**, then **Copy invite**. Send the same 27-character code privately to each guest. Keep the launcher open.
 3. When all seats fill, the game launches automatically. Choose **Multiplayer → Ad Hoc Game → Host Ad Hoc Game** and select a zone. Start with Zone 1 for testing.
 4. Wait until everyone sees the full roster, then press the on-screen **Start** button.
 
 ### Join a game
 
-1. Expand **Multiplayer / Tailscale (experimental)**, paste the host’s code into **Paste invite code**, and click **Join game**. You don’t need anyone’s IP address.
+1. Expand **Multiplayer / LAN or Tailscale (experimental)**, paste the host’s code into **Paste invite code**, and click **Join game**. You don’t need anyone’s IP address.
 2. Once everyone connects and the game opens, choose **Multiplayer → Ad Hoc Game → Join Ad Hoc Game**. Select the host’s room and confirm. The host must select a zone before the room appears.
 
 ### If a connection fails
 
 - If the player count is wrong or someone drops out, use **Cancel room** and create a fresh invite. The launcher waits up to three minutes. Late joins, reconnects and host migration are unsupported.
-- If the room is unreachable, check that Tailscale is connected. Restricted networks need TCP 43759 on the host and UDP 43760–43763 between players over Tailscale. Keep the code private. It contains the host’s Tailscale address and room token, and the launcher shares the group’s Tailscale addresses with participants.
+- Check that everyone is on the same private subnet for LAN or connected to the same tailnet for Tailscale. Allow TCP 43759 on the host and UDP 43760–43763 between players on the chosen network. Keep codes private. They contain the host address and room token. Players exchange network addresses.
 - Four muted, headless Windows sessions on one PC reached Zone 1 and synchronized movement. Separate PCs and longer sessions still need testing. If something fails, save **Game/session.log** before restarting. Please report the player count, operating systems, game versions, zone and where the connection stopped. Review logs for private details before posting. Never post your invite code.
 
 ## Experimental third-person camera
 
 Select **Third-person camera** before pressing **PLAY**, or press **F3** during gameplay to switch between the original view and a closer view that follows your character. The original view is the default.
 
-- Look around with the mouse, right stick or **I/J/K/L**. Press **Home** to face the direction your character is facing.
+- Look around with the mouse, right stick or **I/J/K/L**. Press **Home** to face the direction your character is facing. In third person the right stick rotates the camera independently of character facing. Keyboard controls also check physical key positions.
 - Hold **Alt** to use the mouse pointer. While the front or rear touch cursor is active, the right stick moves the cursor.
 - The rooms were designed for an overhead camera. Walls can block the view and scenery may end abruptly. Switch back with **F3** for puzzles or tight spaces.
 

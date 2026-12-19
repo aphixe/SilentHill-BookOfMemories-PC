@@ -27,10 +27,11 @@
 namespace fs = std::filesystem;
 #include "rooms.h"
 static std::unique_ptr<rooms::Room> room;
+static bool host_lan=true;
 static bool begin_room(int count,const std::string &code,std::string &error){
     try{
         auto next=std::make_unique<rooms::Room>();
-        next->start(count,code);
+        next->start(count,code,host_lan);
         room=std::move(next);
         return true;
     }catch(const std::exception &e){error=e.what();return false;}
@@ -990,22 +991,26 @@ static void multiplayer_panel(){
             return;
         }
         if(room->total){
-            ImGui::Text("Tailscale   %d / %d players",room->players.load(),room->total);
+            ImGui::Text("%s   %d / %d players",room->network.mask?"LAN":"Tailscale",room->players.load(),room->total);
             ImGui::TextUnformatted(room->invite.c_str());
             if(ImGui::Button(copied?"Copied":"Copy invite")){
                 ImGui::SetClipboardText(room->invite.c_str());copied=true;
             }
             dim("Share privately. In game, choose Multiplayer > Ad Hoc Game > Host.");
         }else{
-            ImGui::TextUnformatted("Joining room via Tailscale...");
+            ImGui::TextUnformatted(room->network.mask?"Joining LAN room...":"Joining room via Tailscale...");
             dim("In game, choose Multiplayer > Ad Hoc Game > Join.");
         }
         dim("The game starts automatically when everyone connects.");
         if(ImGui::Button("Cancel room")) room.reset();
         return;
     }
-    if(!ImGui::CollapsingHeader("Multiplayer  /  Tailscale (experimental)")) return;
-    dim("Use a trusted Tailscale network. Everyone needs the same game build.");
+    if(!ImGui::CollapsingHeader("Multiplayer  /  LAN or Tailscale (experimental)")) return;
+    if(ImGui::RadioButton("Host on LAN",host_lan)) host_lan=true;
+    ImGui::SameLine();
+    if(ImGui::RadioButton("Host on Tailscale",!host_lan)) host_lan=false;
+    dim(host_lan?"Use trusted local Wi-Fi or Ethernet. LAN traffic is unencrypted.":"All players need access to each other over Tailscale.");
+    dim("Joining? Paste the invite below. The network is detected automatically.");
     dim("After launch, select Multiplayer > Ad Hoc Game and host or join.");
     std::string error;
     ImGui::SetNextItemWidth(px(150));

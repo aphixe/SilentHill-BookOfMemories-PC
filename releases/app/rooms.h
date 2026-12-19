@@ -13,6 +13,7 @@
 #else
 #include <arpa/inet.h>
 #include <ifaddrs.h>
+#include <net/if.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -47,7 +48,31 @@ struct Stream {
     }
 };
 static bool tail(uint32_t ip){return ntohl(ip)>>22==0x191;}
-static uint32_t local_ip(){
+static bool private_ip(uint32_t ip){
+    auto v=ntohl(ip);
+    return (v>>24)==10 || (v>>20)==0xac1 || (v>>16)==0xc0a8;
+}
+struct Network {
+    uint32_t local=0, mask=0;
+    bool accepts(uint32_t ip) const {
+        if(!mask) return tail(ip);
+        return private_ip(ip) && ((local^ip)&mask)==0 &&
+               (ip==local || ((ip&~mask)!=0 && (ip&~mask)!=~mask));
+    }
+};
+static Network local_ip(bool lan,uint32_t host){
+    Network best{};
+    int rank=-1;
+    auto consider=[&](uint32_t ip,uint32_t mask,bool vpn,int priority){
+        if(!lan){
+            if(vpn && tail(ip)) best={ip,0};
+            return;
+        }
+        Network net{ip,mask};
+        if(vpn || !mask || !private_ip(ip) || (host && !net.accepts(host)))return;
+        if(ip==host) priority+=10;
+        if(priority>rank){ best=net; rank=priority; }
+    };
 #ifdef _WIN32
     static const bool ready=[](){ WSADATA data; return WSAStartup(MAKEWORD(2,2),&data)==0; }();
     if(!ready) throw std::runtime_error("Windows networking unavailable.");
@@ -56,14 +81,17 @@ static uint32_t local_ip(){
     for(int attempt=0;attempt<3;attempt++){
         buf.resize(size);
         auto first=reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
-        auto r=GetAdaptersAddresses(AF_INET,0,nullptr,first,&size);
+        auto r=GetAdaptersAddresses(AF_INET,GAA_FLAG_INCLUDE_GATEWAYS,nullptr,first,&size);
         if(r==ERROR_BUFFER_OVERFLOW) continue;
         if(r!=NO_ERROR) break;
         for(auto p=first;p;p=p->Next){
-            if(p->OperStatus!=IfOperStatusUp || !p->FriendlyName || !wcsstr(p->FriendlyName,L"Tailscale")) continue;
+            if(p->OperStatus!=IfOperStatusUp) continue;
             for(auto u=p->FirstUnicastAddress;u;u=u->Next){
                 auto a=reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr);
-                if(a && a->sin_family==AF_INET && tail(a->sin_addr.s_addr)) return a->sin_addr.s_addr;
+                unsigned bits=u->OnLinkPrefixLength;
+                if(a && a->sin_family==AF_INET && bits<=32)
+                    consider(a->sin_addr.s_addr,bits?htonl(0xffffffffu<<(32-bits)):0,
+                             p->FriendlyName && wcsstr(p->FriendlyName,L"Tailscale"),p->FirstGatewayAddress?2:1);
             }
         }
         break;
@@ -71,14 +99,17 @@ static uint32_t local_ip(){
 #else
     ifaddrs *list=nullptr;
     if(!getifaddrs(&list)){
-        uint32_t ip=0;
-        for(auto p=list;p;p=p->ifa_next)
-            if(p->ifa_addr && p->ifa_addr->sa_family==AF_INET && !strcmp(p->ifa_name,"tailscale0"))
-                ip=reinterpret_cast<sockaddr_in*>(p->ifa_addr)->sin_addr.s_addr;
+        for(auto p=list;p;p=p->ifa_next){
+            if(!p->ifa_addr || !p->ifa_netmask || p->ifa_addr->sa_family!=AF_INET || !(p->ifa_flags&IFF_UP))continue;
+            consider(reinterpret_cast<sockaddr_in*>(p->ifa_addr)->sin_addr.s_addr,
+                     reinterpret_cast<sockaddr_in*>(p->ifa_netmask)->sin_addr.s_addr,
+                     !strcmp(p->ifa_name,"tailscale0"),p->ifa_name[0]=='e'||p->ifa_name[0]=='w'?2:1);
+        }
         freeifaddrs(list);
-        if(tail(ip)) return ip;
     }
 #endif
+    if(best.local)return best;
+    if(lan)throw std::runtime_error("No matching private LAN. Connect to the same Wi-Fi or Ethernet network.");
     throw std::runtime_error("Connect Tailscale first, then try again.");
 }
 using Ticket=std::array<unsigned char,20>;
@@ -113,6 +144,7 @@ struct Room {
     std::string invite, error;
     plat::Env env;
     int total=0;
+    Network network;
     std::thread worker;
     ~Room(){ cancel=true; if(worker.joinable())worker.join(); }
     bool wait(Socket s, bool writing, Clock::time_point until){
@@ -146,7 +178,7 @@ struct Room {
         sockaddr_in addr{}; addr.sin_family=AF_INET; addr.sin_addr.s_addr=local;
         addr.sin_port=htons(total?43759:0);
         if(bind(link.fd,reinterpret_cast<sockaddr*>(&addr),sizeof addr))
-            throw std::runtime_error("Cannot open the Tailscale room. Check for another host.");
+            throw std::runtime_error("Cannot open the room. Check for another host.");
         unsigned char roster[18]={};
         if(total){
             if(listen(link.fd,4))throw std::runtime_error("Cannot accept players.");
@@ -164,7 +196,7 @@ struct Room {
                 Stream incoming;
                 incoming.setup(accept(link.fd,reinterpret_cast<sockaddr*>(&from),&len));
                 unsigned char key[16];
-                if(!tail(from.sin_addr.s_addr)||!transfer(incoming.fd,false,key,16,4)||memcmp(key,t.data()+4,16))continue;
+                if(!network.accepts(from.sin_addr.s_addr)||!transfer(incoming.fd,false,key,16,4)||memcmp(key,t.data()+4,16))continue;
                 memcpy(roster+2+4*i,&from.sin_addr.s_addr,4);
                 std::swap(guests[i-1].fd,incoming.fd);
                 players=++i;
@@ -176,11 +208,11 @@ struct Room {
             roster[0]=0;
         }else{
             memcpy(&addr.sin_addr.s_addr,t.data(),4);
-            if(!tail(addr.sin_addr.s_addr))throw std::runtime_error("Invalid Tailscale invite.");
+            if(!network.accepts(addr.sin_addr.s_addr))throw std::runtime_error("Invalid network invite.");
             addr.sin_port=htons(43759);
             connect(link.fd,reinterpret_cast<sockaddr*>(&addr),sizeof addr);
             if(!transfer(link.fd,true,t.data()+4,16,10)||!transfer(link.fd,false,roster,2,190))
-                throw std::runtime_error("Room unavailable. Check Tailscale access and the invite.");
+                throw std::runtime_error("Room unavailable. Check network access and the invite.");
             if(roster[1]<2||roster[1]>4||!roster[0]||roster[0]>=roster[1]||
                !transfer(link.fd,false,roster+2,4*roster[1],5)||memcmp(roster+2,t.data(),4)||
                memcmp(roster+2+4*roster[0],&local,4))throw std::runtime_error("Invalid room roster.");
@@ -189,19 +221,26 @@ struct Room {
         for(int i=0;i<roster[1];i++){
             uint32_t ip; memcpy(&ip,roster+2+4*i,4);
             char text[INET_ADDRSTRLEN];
-            if(!tail(ip)||!inet_ntop(AF_INET,&ip,text,sizeof text))throw std::runtime_error("Invalid room endpoint.");
+            if(!network.accepts(ip)||!inet_ntop(AF_INET,&ip,text,sizeof text))throw std::runtime_error("Invalid room endpoint.");
             if(i) peers+=',';
             peers+=text;
         }
         for(int i=4;i<20;i++){char hex[3];snprintf(hex,3,"%02x",t[i]);key+=hex;}
-        env={{"BOM_PEERS",peers},{"BOM_ROOM",key},{"SH_SLOT",std::to_string(roster[0])},{"RECOMP_ONLINE","0"}};
+        env={{"BOM_PEERS",peers},{"BOM_ROOM",key},{"SH_SLOT",std::to_string(roster[0])},{"RECOMP_ONLINE","0"},{"BOM_LAN_MASK",std::to_string(ntohl(network.mask))}};
     }
-    void start(int count,const std::string &code){
+    void start(int count,const std::string &code,bool lan){
         total=count;
         if(count && (count<2||count>4))throw std::runtime_error("Choose 2 to 4 players.");
         Ticket t{};
         if(!count)t=decode(code);
-        uint32_t ip=local_ip();
+        uint32_t host=0;
+        if(!count){
+            memcpy(&host,t.data(),4);
+            lan=private_ip(host);
+            if(!lan && !tail(host))throw std::runtime_error("Invalid room address.");
+        }
+        network=local_ip(lan,host);
+        uint32_t ip=network.local;
         if(count){
             memcpy(t.data(),&ip,4);
 #ifdef _WIN32

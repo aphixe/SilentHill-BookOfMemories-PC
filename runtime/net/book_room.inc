@@ -10,6 +10,8 @@ static int room_setup(void) {
     if (slot>=0) return 1;
     const char *id=getenv("SH_SLOT"), *key=getenv("BOM_ROOM"), *hosts=getenv("BOM_PEERS");
     if (!id || strlen(id)!=1 || *id<'0'||*id>'3'||!key||strlen(key)!=32||!hosts) return 0;
+    const char *mode=getenv("BOM_LAN_MASK");
+    uint32_t mask=mode?(uint32_t)strtoul(mode,NULL,10):0;
     char list[80];
     if(strlen(hosts)>=sizeof list) return 0;
     strcpy(list,hosts);
@@ -22,7 +24,10 @@ static int room_setup(void) {
         a->sin_family=AF_INET; a->sin_port=htons(43760+i);
         if(inet_pton(AF_INET,ip,&a->sin_addr)!=1) return 0;
         uint32_t v=ntohl(a->sin_addr.s_addr);
-        if(v!=0x7f000001 && (v>>22)!=0x191) return 0;
+        if(mask){
+            if((v>>24)!=10 && (v>>20)!=0xac1 && (v>>16)!=0xc0a8) return 0;
+            if((v ^ ntohl(room_peer[0].sin_addr.s_addr)) & mask) return 0;
+        }else if(v!=0x7f000001 && (v>>22)!=0x191) return 0;
         if(!next) break;
         if(i==3) return 0;
         ip=next;
