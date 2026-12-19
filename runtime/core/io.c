@@ -64,6 +64,45 @@ static void app0_find(void) {
 	fclose(f);
 }
 const char *host_app0(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, app0_find); return app0_dir; }
+/* Snapshot the text selection at startup so all levels use the same table.
+ * Japanese also needs a font with Japanese glyphs, supplied by the player or OS. */
+static const char *book_text;
+static char book_font[PATH_MAX];
+
+static const char *book_code(const char *key) {
+	if (!strcmp(key, "german")) return "de";
+	if (!strcmp(key, "italian")) return "it";
+	if (!strcmp(key, "japanese")) return "ja";
+	return NULL;
+}
+
+int book_text_available(const char *key) {
+	const char *code = book_code(key);
+	if (!code) return 1;
+	if (!strcmp(code, "ja") && !*book_font) return 0;
+	char path[PATH_MAX];
+	const char *root = getenv("RECOMP_FS");
+	int len = snprintf(path, sizeof path, "%s/language_%s.pod", root ? root : "fs", code);
+	return len > 0 && (size_t)len < sizeof path && access(path, R_OK) == 0;
+}
+
+void book_text_init(void) {
+	const char *title = getenv("RECOMP_TITLE");
+	if (!title || strcmp(title, "PCSE00011")) return;
+	const char *font = "NotoSansJP-Regular.ttf";
+	if (access(font, R_OK) == 0) snprintf(book_font, sizeof book_font, "%s", font);
+#ifdef _WIN32
+	else if (getenv("WINDIR")) {
+		int len = snprintf(book_font, sizeof book_font, "%s/Fonts/NotoSansJP-VF.ttf", getenv("WINDIR"));
+		if (len <= 0 || (size_t)len >= sizeof book_font || access(book_font, R_OK)) *book_font = 0;
+	}
+#endif
+	extern uint32_t game_system_language(void);
+	uint32_t lang = game_system_language();
+	const char *key = lang == 4 ? "german" : lang == 5 ? "italian" : lang == 0 ? "japanese" : NULL;
+	if (key && book_text_available(key)) book_text = book_code(key);
+}
+
 /* a Vita path as the host's (fios.c's too) */
 const char *host_path_str(const char *p, char *buf, size_t n) {
 	const char *root = getenv("RECOMP_FS") ? getenv("RECOMP_FS") : "fs";
@@ -83,6 +122,14 @@ const char *host_path_str(const char *p, char *buf, size_t n) {
 	}
 	for (char *q = buf + keep; *q; q++) if (*q == '\\') *q = '/';   /* a separator on the console (exFAT forbids it in names): Uncharted saves "slot_000/saves\checkpoint.bin" */
 	host_path_fold(buf, keep);
+	if (book_text && !strncasecmp(p, "app0:", 5)) {
+		const char *path = buf + keep;
+		if (!strcasecmp(path, "/language.pod"))
+			snprintf(buf, n, "%s/language_%s.pod", root, book_text);
+		else if (book_text[0] == 'j' && (!strcasecmp(path, "/flash/ErikaOrmig.ttf") ||
+		         !strcasecmp(path, "/flash/OldNewspaperTypesSH.ttf") || !strcasecmp(path, "/flash/ASTONISH.TTF")))
+			snprintf(buf, n, "%s", book_font);
+	}
     /* Ad Hoc loading occasionally requests these POD entries as loose app0 files. */
     if (!strncmp(p,"app0:",5) && (!strcasecmp(buf+keep,"/art/fx/dfx_spark.tex") || !strcasecmp(buf+keep,"/sets/world_Fire.bst"))) {
         const char *dir=getenv("BOM_ROOM_FILES");

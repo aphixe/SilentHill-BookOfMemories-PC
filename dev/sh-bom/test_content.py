@@ -1,5 +1,6 @@
 """Setup selection and overlay tests. No game files or firmware required."""
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -67,6 +68,68 @@ class ContentTest(unittest.TestCase):
         self.assertEqual(list(out.rglob("*.pod")), [out / "Data/language.pod"])
         self.assertEqual((out / "Data/language.pod").read_bytes(), b"patch")
         self.assertEqual((self.base / "Data/language.pod").read_bytes(), b"base")
+
+
+
+class TextTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fs = Path(tmp.name)
+        self.app = self.fs / "app0"
+        self.app.mkdir()
+
+    @staticmethod
+    def archive(table, codes, stride):
+        data, directory, names = bytearray(384), bytearray(), bytearray()
+        data[:4] = b"POD5"
+        for code in codes:
+            entry = struct.pack("<III", len(names), len(code), len(data))
+            directory.extend(entry.ljust(stride, b"\0"))
+            names.extend(f"world\\{code}\\{table}\0".encode())
+            data.extend(code.encode())
+        struct.pack_into("<I", data, 88, len(codes))
+        struct.pack_into("<III", data, 264, len(data), 0, len(names))
+        return bytes(data + directory + names)
+
+    def test_both_us_tables(self):
+        for table in ("global.txt", "global1.txt"):
+            with self.subTest(table=table):
+                original = self.archive(table, ["de", "en", "it", "ja"], 28)
+                path = self.app / "LANGUAGE.POD"
+                path.write_bytes(original)
+                content.prepare_text(self.app, self.fs)
+                self.assertEqual(original, path.read_bytes())
+                index, = struct.unpack_from("<I", original, 264)
+                for code in ("de", "it", "ja"):
+                    alt = (self.fs / f"language_{code}.pod").read_bytes()
+                    size, start = struct.unpack_from("<II", alt, index + 28 + 4)
+                    self.assertEqual(alt[start:start + size], code.encode())
+                    self.assertEqual(original[:index + 32], alt[:index + 32])
+                    self.assertEqual(original[index + 56:], alt[index + 56:])
+
+    def test_base_duplicate_preserves_source(self):
+        original = self.archive("global.txt", ["en"], 32)
+        backup = self.fs / "backup.pod"
+        backup.write_bytes(original)
+        level = self.app / "PP2GENERAL.POD"
+        level.hardlink_to(backup)
+        content._remove_duplicate_english(self.app, b"en")
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(level.read_bytes(), original.replace(b"\\en\\", b"\\ex\\"))
+
+    def test_mismatched_text(self):
+        path = self.app / "pp2general.pod"
+        original = self.archive("global.txt", ["en"], 32)
+        path.write_bytes(original)
+        with self.assertRaises(ValueError):
+            content._remove_duplicate_english(self.app, b"xx")
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_bad_directory(self):
+        (self.app / "language.pod").write_bytes(b"POD5")
+        with self.assertRaises(ValueError):
+            content.prepare_text(self.app, self.fs)
 
 
 if __name__ == "__main__":

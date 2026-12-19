@@ -10,7 +10,8 @@ sys.path.insert(0, os.path.join(ROOT, "pipeline"))
 os.environ.setdefault("PYTHONUTF8", "1")
 import vitarecomp  # noqa: E402
 sys.path.insert(0, HERE)
-from game_content import ADDON, DLC_HASH, sha256  # noqa: E402
+from pathlib import Path
+from game_content import prepare_text, ADDON, DLC_HASH, sha256  # noqa: E402
 
 TITLE = "PCSE00011"
 target = os.path.abspath(sys.argv[1])
@@ -40,6 +41,7 @@ os.makedirs(fs_dir, exist_ok=True)
 old = os.path.join(fs_dir, "app0")
 if os.path.isdir(old): vitarecomp.remove_tree(old)
 shutil.move(content, old)
+prepare_text(Path(old), Path(fs_dir))
 
 # Update just this pack's file, including on a reinstall without the DLC.
 mount = os.path.join(fs_dir, "addcont0", ADDON)

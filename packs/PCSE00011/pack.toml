@@ -1,6 +1,8 @@
 # Silent Hill: Book of Memories (PCSE00011, US)
 NAME = "Silent Hill: Book of Memories"
 REGION = "US"
+# F10 > Game offers these alongside the default English on US builds.
+LANGUAGES = "french spanish portuguese_br german italian japanese"
 MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libult libscemp4"
 # Warm recorded variants from shaders.txt and local play. Predicting every
 # unrelated fragment program can build thousands of pipelines during the intro.

@@ -7,7 +7,7 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.20** — [Third-person camera](#experimental-third-person-camera) fixes for XInput on Windows and a saved **F10 → Controls → Right stick sensitivity** slider. [LAN multiplayer](#experimental-multiplayer) still works without Tailscale.
+**New in v0.3.21** — [Play the US version in six additional text languages](#game-language), including German and Japanese. English remains the default.
 
 Try the [experimental third-person camera](#experimental-third-person-camera). Press **F3** to switch views. The original overhead camera remains the default.
 
@@ -115,7 +115,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.20 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.20). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.21 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.21). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -153,6 +153,16 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 - Look around with the mouse, right stick or **I/J/K/L**. Press **Home** to face the direction your character is facing. In third person the right stick rotates the camera independently of character facing. Keyboard controls also check physical key positions.
 - Hold **Alt** to use the mouse pointer. While the front or rear touch cursor is active, the right stick moves the cursor.
 - The rooms were designed for an overhead camera. Walls can block the view and scenery may end abruptly. Switch back with **F3** for puzzles or tight spaces.
+
+## Game language
+
+1. Back up **Saves**, then rebuild with the [v0.3.21 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.21) and your US game backup. Reselect any update and DLC you use.
+2. Start the game, press **F10** and open **Game → Language**. Choose **French**, **Spanish**, **Portuguese (Brazil)**, **German**, **Italian** or **Japanese**.
+3. Quit and relaunch the game to apply the saved choice. Choose **Automatic (English)** and restart to switch back.
+
+**Japanese** needs a font with Japanese characters. On Windows, the game detects Noto Sans JP if installed as NotoSansJP-VF.ttf in Windows Fonts. On either platform, you can put a Noto Sans JP TrueType font in the Game folder as **NotoSansJP-Regular.ttf**. Restart the game for the option to appear.
+
+These options use the translations in your US backup (PCSE00011). Some prompts may remain in English. Voice language follows the game’s own selection. The launcher and F10 menu stay in English. The European edition is currently unsupported.
 
 ## Music and optional cheats
 
