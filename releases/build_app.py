@@ -80,7 +80,7 @@ def build_program(version, out):
         objs.append(o)
         print("  c++", n)
         subprocess.run([CXX, "-c"] + flags + [s, "-o", o], check=True, env=env)
-    libs = [os.path.join(TC, "zlib", "lib", "libz.a"), "-ld3d11", "-ldxgi", "-ld3dcompiler", "-ldwmapi", "-lole32", "-lshell32", "-luuid", "-luser32", "-lgdi32", "-limm32"]
+    libs = [os.path.join(TC, "zlib", "lib", "libz.a"), "-ld3d11", "-ldxgi", "-ld3dcompiler", "-ldwmapi", "-lole32", "-lshell32", "-luuid", "-luser32", "-lgdi32", "-limm32", "-lws2_32", "-liphlpapi", "-lbcrypt"]
     subprocess.run([CXX, "-municode", "-mwindows", "-static", "-s", "-o", out] + objs + libs, check=True, env=env)
 
 

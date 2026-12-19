@@ -7,11 +7,13 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.17** - Try the [experimental third-person camera](#experimental-third-person-camera). Press **F3** to switch views. The original overhead camera remains the default.
+**New in v0.3.18** — [Experimental multiplayer with Tailscale](#experimental-multiplayer-with-tailscale) for 2–4 players. Share a private room code without typing IP addresses.
+
+Try the [experimental third-person camera](#experimental-third-person-camera). Press **F3** to switch views. The original overhead camera remains the default.
 
 [Unlimited ammo, attribute sliders and 1 HP God mode](#music-and-optional-cheats). **Attribute changes are permanent once saved. Back up your Saves folder first.**
 
-**Controller support** — [Controller guide](#controller) for character creation, [Karma abilities and puzzle dragging](#karma-and-puzzles). No physical touchscreen or rear touchpad is needed for these controls.
+**Controller support** â€” [Controller guide](#controller) for character creation, [Karma abilities and puzzle dragging](#karma-and-puzzles). No physical touchscreen or rear touchpad is needed for these controls.
 
 ## Status
 
@@ -29,7 +31,7 @@ Known problems:
 
 - Very bright surfaces, like faces under strong light, can show small teal flecks.
 - Small dark patches may appear in some blood decals and shadows.
-- Multiplayer is not implemented.
+- Multiplayer is experimental. Four local Windows sessions entered Zone 1 together. Play between separate PCs, Linux multiplayer and Steam Deck multiplayer still need testing.
 - Long play sessions have had little testing.
 
 ## Update 1.01 and DLC support
@@ -107,6 +109,35 @@ A desktop shortcut is optional, and the launcher updates it after a move.
 To update, run a newer setup program and choose the same folder. You will need your firmware and game files again. Your saves
 and settings are kept.
 
+## Experimental multiplayer with Tailscale
+
+Two to four people can play through the game’s **Ad Hoc Game** menu. One player hosts. You don’t need to rent a server or forward router ports. Each player needs a separate copy of the port built from their own game files. For solo play, use **PLAY** as usual.
+
+### Set up Tailscale once
+
+1. Everyone should back up their **Saves** folder and rebuild with the [v0.3.18 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.18). The launcher and runtime both changed. Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+2. Each player should [install Tailscale](https://tailscale.com/download) and sign in with their own account. Tailscale offers a [free Personal plan](https://tailscale.com/pricing).
+3. Use a private Tailscale network (tailnet) for trusted players. If friends aren’t members yet, the network admin can [invite each player](https://tailscale.com/docs/features/sharing/how-to/invite-any-user) from the **Users** page. Only invite people you trust with the access your network grants. Each player must accept their own Tailscale invitation and connect their gaming PC to that network.
+4. Check that everyone can reach everyone else. The guests exchange game traffic directly with each other as well as the host. A game code alone doesn’t grant network access.
+
+### Host a game
+
+1. Open the launcher and expand **Multiplayer / Tailscale (experimental)**. On Linux, open the launcher without `--play`.
+2. Set **Players including you** to the exact group size (2–4). Click **Host game**, then **Copy invite**. Send the same 27-character code privately to each guest. Keep the launcher open.
+3. When all seats fill, the game launches automatically. Choose **Multiplayer → Ad Hoc Game → Host Ad Hoc Game** and select a zone. Start with Zone 1 for testing.
+4. Wait until everyone sees the full roster, then press the on-screen **Start** button.
+
+### Join a game
+
+1. Expand **Multiplayer / Tailscale (experimental)**, paste the host’s code into **Paste invite code**, and click **Join game**. You don’t need anyone’s IP address.
+2. Once everyone connects and the game opens, choose **Multiplayer → Ad Hoc Game → Join Ad Hoc Game**. Select the host’s room and confirm. The host must select a zone before the room appears.
+
+### If a connection fails
+
+- If the player count is wrong or someone drops out, use **Cancel room** and create a fresh invite. The launcher waits up to three minutes. Late joins, reconnects and host migration are unsupported.
+- If the room is unreachable, check that Tailscale is connected. Restricted networks need TCP 43759 on the host and UDP 43760–43763 between players over Tailscale. Keep the code private. It contains the host’s Tailscale address and room token, and the launcher shares the group’s Tailscale addresses with participants.
+- Four muted, headless Windows sessions on one PC reached Zone 1 and synchronized movement. Separate PCs and longer sessions still need testing. If something fails, save **Game/session.log** before restarting. Please report the player count, operating systems, game versions, zone and where the connection stopped. Review logs for private details before posting. Never post your invite code.
+
 ## Experimental third-person camera
 
 Select **Third-person camera** before pressing **PLAY**, or press **F3** during gameplay to switch between the original view and a closer view that follows your character. The original view is the default.
@@ -117,7 +148,7 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 ## Music and optional cheats
 
-Press **F10 → Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
+Press **F10 â†’ Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
 
 Open the installed launcher directly and expand **Cheats** before pressing **PLAY**. Select **God mode**, **Infinite weapon durability**, **Unlimited ammo**, **Modify attributes**, or **Lock karma** independently. God mode lets you take damage and react to hits, but keeps you at 1 HP when a hit would kill you. You can still heal normally. Karma can stay at its starting value or at a level you set from 0 to 100 (50 is neutral). Unlimited ammo keeps a loaded weapon from spending rounds. Load an empty gun first. Durability prevents wear on equipped weapons without repairing damage or adding ammunition.
 

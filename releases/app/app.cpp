@@ -25,6 +25,16 @@
 #include "platform.h"
 
 namespace fs = std::filesystem;
+#include "rooms.h"
+static std::unique_ptr<rooms::Room> room;
+static bool begin_room(int count,const std::string &code,std::string &error){
+    try{
+        auto next=std::make_unique<rooms::Room>();
+        next->start(count,code);
+        room=std::move(next);
+        return true;
+    }catch(const std::exception &e){error=e.what();return false;}
+}
 extern const char *const APP_TITLE = "Silent Hill: Book of Memories";
 #ifndef APP_VERSION
 #define APP_VERSION "dev"
@@ -477,7 +487,7 @@ static int g_stats[6];
 static const char *const stat_keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
                                        "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};
 static int g_karma_level = 50;
-static bool play(const fs::path &root, std::string *err) {
+static bool play(const fs::path &root, std::string *err, rooms::Room *session=nullptr) {
 	std::vector<std::string> args;
 	plat::Env env;
 	std::string exe = read_launch(root, args, env);
@@ -486,7 +496,12 @@ static bool play(const fs::path &root, std::string *err) {
 	fs::create_directories(root / "Saves", ec);
 	fs::path game = root / "Game";
 	std::error_code e2;
-	if (fs::exists(game / "session.log", e2)) fs::rename(game / "session.log", game / "session.prev.log", e2);
+	if(session){
+        try{ rooms::prepare(game,env); }
+        catch(const std::exception &e){*err=e.what();return false;}
+        env.insert(env.end(),session->env.begin(),session->env.end());
+    }
+    if (fs::exists(game / "session.log", e2)) fs::rename(game / "session.log", game / "session.prev.log", e2);
 	if (g_god_mode) env.push_back({"SH_GOD_MODE", "1"});
 	if (g_third_person) env.push_back({"SH_THIRD_PERSON", "1"});
 	if (g_ammo) env.push_back({"SH_UNLIMITED_AMMO", "1"});
@@ -511,6 +526,24 @@ static std::string g_pre_target, g_pre_firmware, g_pre_game;   // (without --ins
 static Extras g_pre_extras;
 static bool g_auto_play;   // --play: straight into the game, for a shortcut or a Steam entry
 int app_command_line(int argc, char **argv) {
+#ifdef BOM_ROOM_QA
+    if(argc==5 && std::string(argv[1])=="--room-test"){
+        const auto root=P(argv[2]);
+        const auto ticket=P(argv[3]);
+        int count=atoi(argv[4]);
+        std::string code,error;
+        if(!count) std::ifstream(ticket)>>code;
+        auto fail=[&](){std::ofstream(root/"error.txt")<<error;return 2;};
+        if(!begin_room(count,code,error))return fail();
+        if(count)std::ofstream(ticket)<<room->invite;
+        while(!room->done) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if(!room->error.empty()){error=room->error;return fail();}
+        if(!play(root,&error,room.get()))return fail();
+        int exit_code;
+        while(!plat::game_finished(g_game,&exit_code))std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        return exit_code;
+    }
+#endif
 	std::string root, target, firmware, game, export_to, import_from;
 	Extras extras;
 	g_auto_play = false;
@@ -943,7 +976,55 @@ static void refresh_saves_info() {
 	g_saves_info = b;
 }
 
+static void multiplayer_panel(){
+    static int count=4;
+    static char code[96]={};
+    static bool copied=false;
+    if(room){
+        if(room->done){
+            std::string error=room->error;
+            if(error.empty() && play(g_root,&error,room.get())){
+                set_status(""); g_finished_banner=false; plat::window_minimize();
+            }else set_status(error,true);
+            room.reset();
+            return;
+        }
+        if(room->total){
+            ImGui::Text("Tailscale   %d / %d players",room->players.load(),room->total);
+            ImGui::TextUnformatted(room->invite.c_str());
+            if(ImGui::Button(copied?"Copied":"Copy invite")){
+                ImGui::SetClipboardText(room->invite.c_str());copied=true;
+            }
+            dim("Share privately. In game, choose Multiplayer > Ad Hoc Game > Host.");
+        }else{
+            ImGui::TextUnformatted("Joining room via Tailscale...");
+            dim("In game, choose Multiplayer > Ad Hoc Game > Join.");
+        }
+        dim("The game starts automatically when everyone connects.");
+        if(ImGui::Button("Cancel room")) room.reset();
+        return;
+    }
+    if(!ImGui::CollapsingHeader("Multiplayer  /  Tailscale (experimental)")) return;
+    dim("Use a trusted Tailscale network. Everyone needs the same game build.");
+    dim("After launch, select Multiplayer > Ad Hoc Game and host or join.");
+    std::string error;
+    ImGui::SetNextItemWidth(px(150));
+    ImGui::SliderInt("Players including you",&count,2,4);
+    if(ImGui::Button("Host game",ImVec2(px(132),px(34)))){
+        copied=false;
+        if(!begin_room(count,"",error))set_status(error,true);
+        else set_status("");
+    }
+    ImGui::Spacing();
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##roomCode","Paste invite code",code,sizeof code,ImGuiInputTextFlags_CharsNoBlank);
+    if(ImGui::Button("Join game",ImVec2(px(132),px(34)))){
+        if(!begin_room(0,code,error))set_status(error,true);
+        else {set_status(""); code[0]=0;}
+    }
+}
 static void page_play() {
+    if(room){multiplayer_panel();return;}
 	bool running = g_game != 0;
 	if (g_finished_banner) {
 		std::string name = g_has_payload ? "Setup finished. The folder is ready to use, and you can delete this setup program." : "Setup finished.";
@@ -958,6 +1039,7 @@ static void page_play() {
 	}
 	ImGui::Spacing();
 	ImGui::BeginDisabled(running);
+	multiplayer_panel();
 	ImGui::Checkbox("Third-person camera (experimental)", &g_third_person);
 	if (g_third_person) {
 		dim("Look with the mouse, right stick or I/J/K/L. Home recenters.");

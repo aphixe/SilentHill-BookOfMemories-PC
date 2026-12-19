@@ -188,7 +188,9 @@ void recomp_ihook_sh_view(Cpu *c, int reg) {
 	memcpy(G(view + 0x1c), rotation, sizeof rotation);
 }
 
+extern void sh_room_poll(Cpu *c);
 static void sh_player_poll(Cpu *c) {
+	if (!c->stop) sh_room_poll(c);
 	if (cheats.attributes && cheats.targets) sh_apply_attributes();
 	if (cheats.lock) sh_lock_karma(c);
 	if (!c->stop) sh_music_poll(c);

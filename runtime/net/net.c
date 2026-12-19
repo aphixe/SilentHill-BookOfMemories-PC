@@ -298,6 +298,7 @@ static void net_ov_dgram(uint32_t src_vip, uint16_t src_port, uint16_t dst_port,
  * before). Games take their offline paths at once. Before, offline was main.c's catch-all for every call -- EPERM from
  * sceNetSocket, bind and epoll, an error code from sceNetHtonl -- and LittleBigPlanet's game host thread retried that
  * recursively until its stack ran out. HTTP, SSL and NP's online services stay online-only (hle.c). */
+#include "book_room.inc"
 static int offline(void) { return !net_online(); }
 static int unreachable(const struct sockaddr_in *sa) { return offline() && (ntohl(sa->sin_addr.s_addr) >> 24) != 127; }
 static uint32_t any_addr(void) { return htonl(offline() ? INADDR_LOOPBACK : INADDR_ANY); }   /* (a bind to "any address": this machine's loopback offline) */
@@ -372,9 +373,11 @@ static long mux_send(uint32_t id, const uint8_t *data, uint32_t n, const struct 
 	if (framed) {
 		static __thread uint8_t *b; if (!b) b = malloc(65536);
 		b[0] = 'N'; b[1] = 'P'; memcpy(b + 2, &vport, 2); memcpy(b + 4, &to_vport, 2); memcpy(b + P2P_FRAME, data, n);
-		if (virt) r = ov_send_dgram(to->sin_addr.s_addr, ntohs(to->sin_port), hport, b, n + P2P_FRAME) ? (errno = EHOSTUNREACH, -1) : (long)n;
+		if (room_target(to)>=0) r = room_send(room_target(to),20,b,n+P2P_FRAME) ? (errno=EHOSTUNREACH,-1) : (long)n;
+		else if (virt) r = ov_send_dgram(to->sin_addr.s_addr, ntohs(to->sin_port), hport, b, n + P2P_FRAME) ? (errno = EHOSTUNREACH, -1) : (long)n;
 		else { r = (long)sendto(fd, (const char *)b, (int)(n + P2P_FRAME), 0, (const struct sockaddr *)to, sizeof *to); if (r >= 0) r -= P2P_FRAME; else SOCK_ERRNO(); }
-	} else if (virt) r = ov_send_dgram(to->sin_addr.s_addr, ntohs(to->sin_port), hport, data, n) ? (errno = EHOSTUNREACH, -1) : (long)n;
+	} else if (room_target(to)>=0) { errno=EHOSTUNREACH; return -1; }
+	else if (virt) r = ov_send_dgram(to->sin_addr.s_addr, ntohs(to->sin_port), hport, data, n) ? (errno = EHOSTUNREACH, -1) : (long)n;
 	else if ((r = (long)sendto(fd, (const char *)data, (int)n, 0, (const struct sockaddr *)to, sizeof *to)) < 0) SOCK_ERRNO();
 	if (net_log() > 1 || (net_log() && r < 0)) { char s[48]; fprintf(stderr, "    net: sendto %u %s %u bytes %s vport %u -> %ld%s", id, framed ? "p2p" : "shared", n, addr_str(to, s, sizeof s), ntohs(to_vport), r < 0 ? -(long)errno : r, net_log() > 2 ? ":" : "\n");
 		if (net_log() > 2) { for (uint32_t i = 0; i < n && i < 64; i++) fprintf(stderr, " %02x", data[i]); fprintf(stderr, "\n"); } }
@@ -602,7 +605,7 @@ static int host_flags(uint32_t f) { int h = 0; if (f & 0x2) h |= MSG_PEEK; if (f
 static void h_net_send(Cpu *c) {
 	int fd = sock_fd(A0); if (fd < 0) { RET(fail(9)); return; }
 	if (socks[A0].type == 3) { RET(A2); return; }   /* (ICMP: sent, as far as anyone knows) */
-	if (on_mux(A0)) { if (!socks[A0].peer.sin_port) { RET(fail(39)); return; } if (unreachable(&socks[A0].peer)) { RET(fail(51)); return; } long n = mux_send(A0, G(A1), A2, &socks[A0].peer, socks[A0].peer_vport); RET(n < 0 ? fail_host() : (uint32_t)n); return; }
+	if (on_mux(A0)) { if (!socks[A0].peer.sin_port) { RET(fail(39)); return; } if (unreachable(&socks[A0].peer) && room_target(&socks[A0].peer)<0) { RET(fail(51)); return; } long n = mux_send(A0, G(A1), A2, &socks[A0].peer, socks[A0].peer_vport); RET(n < 0 ? fail_host() : (uint32_t)n); return; }
 	if (socks[A0].hello && !stream_hello(A0)) { RET(fail(35)); return; }   /* (the preamble first: EAGAIN until it's out) */
 	long n = (long)send(fd, (const char *)G(A1), A2, host_flags(A3)); if (n < 0) SOCK_ERRNO();
 	if (net_log() > 2 && n > 0) { fprintf(stderr, "    net: send %u %ld bytes:", A0, n); for (long i = 0; i < n && i < 64; i++) fprintf(stderr, " %02x", ((const uint8_t *)G(A1))[i]); fprintf(stderr, "\n"); }
@@ -615,7 +618,8 @@ static void h_net_sendto(Cpu *c) {   /* (s, buf, len, flags, to, tolen) */
 	if (on_mux(A0)) {
 		uint16_t v = socks[A0].peer_vport; if (to) memcpy(&v, G(to + 8), 2); else sa = socks[A0].peer;
 		if (!sa.sin_port) { RET(fail(39)); return; }
-		if (unreachable(&sa)) { RET(fail(51)); return; }
+		if(active && ntohl(sa.sin_addr.s_addr)==INADDR_LOOPBACK && ntohs(sa.sin_port)==3658) sa.sin_port=htons(muxes[socks[A0].mux].hport);
+		if (unreachable(&sa) && room_target(&sa)<0) { RET(fail(51)); return; }
 		long n = mux_send(A0, G(A1), A2, &sa, v); RET(n < 0 ? fail_host() : (uint32_t)n); return;
 	}
 	if (to && unreachable(&sa)) { if (net_log() > 1) { char s[48]; fprintf(stderr, "    net: sendto %u %s: offline, unreachable\n", A0, addr_str(&sa, s, sizeof s)); } RET(fail(51)); return; }
@@ -752,7 +756,7 @@ static void h_net_getsockname(Cpu *c) {   /* (s, SceNetSockaddrIn *, *len): a P2
 	if (!A1) { RET(fail(22)); return; }
 	struct sockaddr_in sa; socklen_t l = sizeof sa; memset(&sa, 0, sizeof sa); sa.sin_family = AF_INET;
 	if (on_mux(A0)) {
-		pthread_mutex_lock(&sock_lock); const int m = socks[A0].mux; if (m >= 0) sa.sin_port = htons(muxes[m].hport); const uint16_t v = socks[A0].vport; pthread_mutex_unlock(&sock_lock);
+		pthread_mutex_lock(&sock_lock); const int m = socks[A0].mux; if (m >= 0) sa.sin_port = htons(active ? muxes[m].gport : muxes[m].hport); const uint16_t v = socks[A0].vport; pthread_mutex_unlock(&sock_lock);
 		to_guest_addr(&sa, A1, A2); memcpy(G(A1 + 8), &v, 2); RET(0); return;
 	}
 	if (getsockname(fd, (struct sockaddr *)&sa, &l)) { SOCK_ERRNO(); RET(fail_host()); return; }
@@ -904,7 +908,6 @@ static void h_netctl_nat(Cpu *c) {   /* (SceNetCtlNatInfo *): {size, stun_status
 }
 static void h_netctl_register(Cpu *c) { if (A2) WR32(A2, 1); RET(0); }   /* (func, arg, *cid): the state never changes, so it never runs */
 static void h_netctl_zero(Cpu *c) { RET(0); }
-static void h_netctl_adhoc_state(Cpu *c) { if (A0) WR32(A0, 0); RET(0); }
 /* SceNetCtl_E8E8DF18(int *state): np_matching2's signaling waits for 4 before it starts STUN (with sceNetCtlGetNatInfo's
  * STUN status set) -- connected, as far as it is concerned */
 static void h_netctl_if_state(Cpu *c) { if (A0) WR32(A0, offline() ? 0 : 4); RET(0); }
@@ -935,6 +938,14 @@ const HleEntry hle_net[] = {
 	{"sceNetCtlInit", h_netctl_init}, {"sceNetCtlTerm", h_netctl_term}, {"sceNetCtlInetGetState", h_netctl_state}, {"sceNetCtlInetGetInfo", h_netctl_info},
 	{"sceNetCtlGetNatInfo", h_netctl_nat}, {"sceNetCtlInetRegisterCallback", h_netctl_register}, {"sceNetCtlInetUnregisterCallback", h_netctl_zero},
 	{"sceNetCtlCheckCallback", h_netctl_zero}, {"sceNetCtlAdhocRegisterCallback", h_netctl_register}, {"sceNetCtlAdhocUnregisterCallback", h_netctl_zero},
+	{"sceNetCtlAdhocDisconnect",room_disconnect}, {"sceNetCtlAdhocGetPeerList",room_peers},
+	{"sceNetCtlAdhocGetInAddr", room_addr},
+	{"sceNetAdhocMatchingCreate", room_create},
+	{"sceNetAdhocMatchingStart", room_start},
+	{"sceNetAdhocMatchingStop", room_stop},
+	{"sceNetAdhocMatchingSelectTarget", room_select},
+	{"sceNetAdhocMatchingSendData", room_data},
+	{"sceNetAdhocMatchingGetMembers", room_members},
 	{"sceNetCtlAdhocGetState", h_netctl_adhoc_state}, {"SceNetCtl_E8E8DF18", h_netctl_if_state},
 	{0, 0},
 };

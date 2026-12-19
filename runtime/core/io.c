@@ -83,7 +83,18 @@ const char *host_path_str(const char *p, char *buf, size_t n) {
 	}
 	for (char *q = buf + keep; *q; q++) if (*q == '\\') *q = '/';   /* a separator on the console (exFAT forbids it in names): Uncharted saves "slot_000/saves\checkpoint.bin" */
 	host_path_fold(buf, keep);
-	return buf;
+    /* Ad Hoc loading occasionally requests these POD entries as loose app0 files. */
+    if (!strncmp(p,"app0:",5) && (!strcasecmp(buf+keep,"/art/fx/dfx_spark.tex") || !strcasecmp(buf+keep,"/sets/world_Fire.bst"))) {
+        const char *dir=getenv("BOM_ROOM_FILES");
+        struct stat st;
+        if(dir && *dir && stat(buf,&st)){
+            const char *leaf=!strcasecmp(buf+keep,"/sets/world_Fire.bst") ? "world_Fire.bst" : "dfx_spark.tex";
+            char path[PATH_MAX];
+            if(snprintf(path,sizeof path,"%s/%s",dir,leaf)<sizeof path && !stat(path,&st))
+                snprintf(buf,n,"%s",path);
+        }
+    }
+    return buf;
 }
 static const char *host_path_s(const char *p, char *buf, size_t n) { return host_path_str(p, buf, n); }
 static const char *host_path(uint32_t gp, char *buf, size_t n) { return host_path_s((char *)G(gp), buf, n); }
