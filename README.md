@@ -170,7 +170,9 @@ Owners of the European edition (PCSB00115) can help investigate compatibility wi
 
 1. Open the [checker on GitHub](https://github.com/aphixe/SilentHill-BookOfMemories-PC/blob/main/tools/BookOfMemories-RegionCheck.html) and click **Download raw file** (down arrow). Open the saved HTML file in Chrome or Edge on your computer.
 2. Choose the European base game folder containing **eboot.bin** and **sce_sys**. The browser may label this step “Upload”. The checker runs locally and sends nothing over the network.
-3. Click **Copy summary** and paste the text into [issue #14](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/14). If you have an update, check its folder separately. An unknown result is still useful. Keep game files, licenses and saves private.
+3. The checker lists file sizes and differences from the US build. A raw backup may show **Executable match unknown**. Matching sizes alone cannot confirm compatibility.
+4. If you already have a readable **eboot.bin.elf** for the same edition and version, the checker detects it in the folder. If stored separately, use **Optional** to select it. This adds a program fingerprint, memory layout and comparisons at the locations used by the US port. Skip this step if you only have a raw backup.
+5. Click **Save report (.txt)** or **Copy summary**. Review the text before sharing it in [issue #14](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/14). Check the update folder separately. Keep game files, licenses and saves private.
 
 ## Music and optional cheats
 

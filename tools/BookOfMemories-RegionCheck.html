@@ -3,21 +3,26 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
 <title>Book of Memories · Regional compatibility check</title>
 <style>
-body{background:#131019;color:#f3efff;font:17px/1.55 system-ui;margin:8vh auto;padding:0 24px;max-width:720px}
+body{background:#131019;color:#f3efff;font:17px/1.55 system-ui;margin:8vh auto;padding:0 24px;max-width:820px}
 small{color:#c6adff;font-weight:bold;letter-spacing:.09em}h1{line-height:1.1}section{padding:22px;background:#211b2d;border:1px solid #534162;border-radius:15px}
 button,input::file-selector-button{background:#c7a7ff;color:#20132c;padding:12px 18px;border:0;border-radius:9px;font-weight:650;cursor:pointer}
-input{max-width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#ebdcff}p{color:#d1cadb}button:disabled{opacity:.45}
+input{max-width:100%}button{margin:8px 6px 0 0}input{margin:8px 0 12px}pre{max-height:45vh;overflow:auto;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;color:#ebdcff}p{color:#d1cadb}button:disabled{opacity:.45}
 </style>
-<small>BOOK OF MEMORIES &nbsp; / &nbsp; OFFLINE CHECK</small>
+<small>BOOK OF MEMORIES &nbsp; / &nbsp; OFFLINE CHECK · V2</small>
 <h1>Could this edition use the US port?</h1>
 <p>Select your own EU (PCSB00115) or US (PCSE00011) game folder containing <b>eboot.bin</b> and <b>sce_sys</b>. Check updates separately. The browser may call folder selection an upload. This page reads local files only and makes no network requests.</p>
 <section>
+<label for="folder"><b>1 · Game or update folder</b></label><br>
 <input type="file" id="folder" webkitdirectory aria-label="Choose a game or update folder">
+<details><summary>Optional · Check an existing ELF from the same edition and version</summary>
+<p>Only use this if you already have the matching eboot.bin.elf elsewhere. A file in the selected folder is detected automatically. Do not rename eboot.bin. A separate file cannot be verified as belonging to your backup.</p>
+<input type="file" id="program" accept=".elf" disabled aria-label="Existing executable"><button id="clear" disabled>Clear ELF</button>
+</details>
 <pre id="report" role="status">Waiting for a game folder.</pre>
-<button id="copy" disabled>Copy summary</button>
+<button id="copy" disabled>Copy summary</button><button id="save" disabled>Save report (.txt)</button>
 </section>
 <p>This compares files with US v1.00 and v1.01. A different container can hold the same program. Only a matching ELF confirms identical executable bytes. The check cannot establish playability or enable EU support.</p>
-<p>Share only the summary if you choose. Keep your backup, licenses and saves private.</p>
+<p>Review the summary before sharing it. It contains sizes, comparison results and, for a readable ELF, program fingerprints and layout information. No personal paths or file contents are included. Keep your backup, licenses and saves private.</p>
 <script>
 "use strict";
 const known = {
@@ -44,6 +49,362 @@ const known = {
     "sce_module/libult.suprx.elf": "feb9dafa7a5877ff9e65dafda0d8eb36b00642cb22427c6993afba0ea2221f0c"
   }
 };
+const reference = {
+  "1.00": {
+    "sizes": {
+      "common.pod": 110996735,
+      "language.pod": 1425153,
+      "pp2art.pod": 64198584,
+      "pp2bloodboss.pod": 28899747,
+      "pp2desnd_vo.pod": 48138699,
+      "pp2earthboss.pod": 25770920,
+      "pp2ensnd.pod": 33499225,
+      "pp2ensnd_vo.pod": 52254271,
+      "pp2essnd_vo.pod": 46912819,
+      "pp2fireboss.pod": 26193827,
+      "pp2frsnd.pod": 31749809,
+      "pp2frsnd_vo.pod": 44535599,
+      "pp2general.pod": 60170462,
+      "pp2intro_cinematic_a.pod": 31577345,
+      "pp2intro_cinematic_c.pod": 27596533,
+      "pp2intro_cinematic_d.pod": 27846731,
+      "pp2itsnd_vo.pod": 49465791,
+      "pp2jasnd_vo.pod": 47052470,
+      "pp2lightboss.pod": 25624483,
+      "pp2model.pod": 36800345,
+      "pp2mxsnd.pod": 31943659,
+      "pp2mxsnd_vo.pod": 44505757,
+      "pp2ptsnd.pod": 32274513,
+      "pp2ptsnd_vo.pod": 49959124,
+      "pp2set.pod": 633322,
+      "pp2sound.pod": 75972302,
+      "pp2steelboss.pod": 36006813,
+      "pp2titlescreentest.pod": 10889369,
+      "pp2waterboss.pod": 26598622,
+      "pp2woodboss.pod": 27300629,
+      "pp2world_blood.pod": 24730123,
+      "pp2world_fire.pod": 21156739,
+      "pp2world_light.pod": 24254999,
+      "pp2world_rock.pod": 21768973,
+      "pp2world_steel.pod": 22978927,
+      "pp2world_water.pod": 22758609,
+      "pp2world_wood.pod": 24606048,
+      "eboot.bin": 3806096,
+      "sce_module/libc.suprx": 169584,
+      "sce_module/libfios2.suprx": 103504,
+      "sce_module/libult.suprx": 55264
+    },
+    "segments": [
+      {
+        "addr": 2164260864,
+        "length": 6975580,
+        "mem": 6976136,
+        "flags": 5,
+        "hash": "ec1d4151b1598b601750f93b0c74efb87237a5b070a826f4980fa79eb586cdcd"
+      },
+      {
+        "addr": 2171240448,
+        "length": 206948,
+        "mem": 12974268,
+        "flags": 6,
+        "hash": "8ff70581fa698b0ec5140e2252c7121da3cd504695d6693e75b28b66e2136b56"
+      }
+    ],
+    "sites": {
+      "0x81196faa": [
+        "sh_logo_thread",
+        "4d6f81828c2fb1b4f9fb7df13c0dc8a2328e1ec2b9c7c0a8d23f670fdd77a858"
+      ],
+      "0x81273ff0": [
+        "sh_render_gate",
+        "ea566289798f6673efe060b4ac75fcf211726e2ed99d78c45a1bac58da73ebdc"
+      ],
+      "0x81274786": [
+        "sh_render_gate",
+        "997e8fb3c13ab0c3fb341d46b9c6461869e2b339b32cdb7ca0765a9934256955"
+      ],
+      "0x81273394": [
+        "sh_render_gate",
+        "5b10a62deadb99f0dadf21d639af5f4cbf7b5b3521ce79554d7c04ad8033f928"
+      ],
+      "0x8127346a": [
+        "sh_render_gate",
+        "bce7f41b83d51d6dc419285ea638306caaa89d01a11cf4b7440f60ce1e0734cc"
+      ],
+      "0x8127416a": [
+        "sh_render_gate",
+        "89558369e70ced85da2876a5ade3df5c71ff44d2aefd12d2c82a76beb79ed804"
+      ],
+      "0x8127831c": [
+        "sh_render_gate",
+        "b582c343ee04c2ecdef116c76327477cc5a66777055c8e2f7b750e766929885e"
+      ],
+      "0x8119714e": [
+        "sh_loading_end",
+        "d4997c5d338702892479ae835e524ad1c7773c521088e03588f14c9ead96ba02"
+      ],
+      "0x8123d042": [
+        "sh_t_cache",
+        "5fb19f05dd0d9be66b701fbe11948579be3d21c03aa06dbfeb1f7843cca3b484"
+      ],
+      "0x8123cbae": [
+        "sh_t_uncache",
+        "c88b71deafde4cccf507739dc2ea9eaacc1b6dc3c92717ea4e052233d1320121"
+      ],
+      "0x81196c2c": [
+        "sh_t_prep",
+        "e2e6ef9a08f4e49ad89a12f9252899e9a8e1f24f9fc47572cce0ab725c6c6f87"
+      ],
+      "0x811971ba": [
+        "sh_t_start",
+        "2b01b60c7f89c9a4462849e99ab7e056a096ca4c8afee37fedab73b13cb360ff"
+      ],
+      "0x81196550": [
+        "sh_t_thread",
+        "ed04f574d8c9adb8399ca6ef0246e64c5beb8ccec27d5392fb9b54837f24a319"
+      ],
+      "0x8131fe2e": [
+        "sh_type_compare",
+        "b923a828ac037e5d7caf8e8b3909316d19c868ac3f43606647260af5cdec6da4"
+      ],
+      "0x8107557a": [
+        "sh_health",
+        "491b339c6f999c7d59246811156b46b31c186c5ba580963c9b403a9c8ef4a883"
+      ],
+      "0x8112ed4a": [
+        "sh_ammo",
+        "2e3bbb48ebd02b67d31900a5a623dbeea0ba0f85353180e5b3892683674c0915"
+      ],
+      "0x811a60dc": [
+        "sh_view",
+        "549eeec20905fbece3554355c6bb7e43510f8d05c21b415b4d702aa9e005ea03"
+      ],
+      "0x81368d08": [
+        "sh_solver_entries",
+        "449c7dbc58eea5ab06a3b9261f7df0d376e9230376b4aa5f4a191b818b7716b7"
+      ],
+      "0x8112df68": [
+        "sh_wear",
+        "da36c58ba6560c0689dd889085a245484b632f1795c1d48067f67f6e9ff25a03"
+      ],
+      "0x8112ebe6": [
+        "sh_wear",
+        "d0e4d65037f7765fbe130e3600f3df61b6ac1f119e0f48ac26a4acd343ae5098"
+      ],
+      "0x8112ecd8": [
+        "sh_wear",
+        "933363c4c7bbbf8cd53ac86cdee639b0620289b30226473d580d6f1663b96dd4"
+      ],
+      "0x81197144": [
+        "sh_logo_done",
+        "db8b679d35d985d16b2fd5b29f8f2522b9e0076c2fa9affd11ddcb09a763b241"
+      ],
+      "0x81273dde": [
+        "sh_vertex_reserve",
+        "d563f4f685ae8a0c47dd5ffd6295aace0e05ed503ed9a9d5dad03c76ea5c6818"
+      ],
+      "0x81273f4e": [
+        "sh_fragment_reserve",
+        "5c1afc7c3bc203b409d3a9dfeb968bc0942dbf3596cc26ba4a478c7217567bc5"
+      ],
+      "0x81273e1e": [
+        "sh_vertex_param_base",
+        "c77fbc3d439ec00bfd97fdbf7376381eab7d9c790fbca873be2f1f4f2d550906"
+      ],
+      "0x81273f7e": [
+        "sh_fragment_param",
+        "4f4410d7317d99e8d2f4840e975822690e1b6e718f103199a358815a5d7bc602"
+      ],
+      "0x81273cf0": [
+        "sh_fragment_cache",
+        "90d8ab84f24866787beeb003cd26b774eef4338e8781ee833803a7b95e941ea0"
+      ],
+      "0x81273d00": [
+        "sh_fragment_bind",
+        "fe276ad3e44a354658282ca5a3ce181d2afeda3eef607bbb18ed0df15b98dcc9"
+      ],
+      "0x8127817c": [
+        "sh_batch_count",
+        "a937911addd87cf8b3119b5342e2cff8a7df518c5dca010d6117caf66d324694"
+      ],
+      "0x81278542": [
+        "sh_draw_gate",
+        "bcb2c16a5dc5202a80aeff620a83c74ce3bb05954eedeccac2e4b0c741730016"
+      ],
+      "0x8127854e": [
+        "sh_draw_enabled",
+        "6312ea8bf366c5605afbe04af53eb702a2148f6a13706b8078e5eab4af7244b6"
+      ]
+    }
+  },
+  "1.01": {
+    "sizes": {
+      "common1.pod": 18363139,
+      "language.pod": 1459070,
+      "pp2art1.pod": 26815902,
+      "pp2ensnd1.pod": 5891488,
+      "pp2ensnd_vo1.pod": 65933667,
+      "pp2frsnd1.pod": 3149749,
+      "pp2frsnd_vo1.pod": 55872200,
+      "pp2model1.pod": 11190612,
+      "pp2mxsnd1.pod": 3162795,
+      "pp2mxsnd_vo1.pod": 55590247,
+      "pp2ptsnd1.pod": 3362348,
+      "pp2ptsnd_vo1.pod": 62227109,
+      "pp2sound1.pod": 1272043,
+      "eboot.bin": 3870576,
+      "sce_module/libc.suprx": 169584,
+      "sce_module/libfios2.suprx": 103504,
+      "sce_module/libult.suprx": 55264
+    },
+    "segments": [
+      {
+        "addr": 2164260864,
+        "length": 7120492,
+        "mem": 7121048,
+        "flags": 5,
+        "hash": "a93de0d5a8feb7ad47eedb3c49c770fb84755bdacaf0022c7e89f0faa5e22286"
+      },
+      {
+        "addr": 2171383808,
+        "length": 207684,
+        "mem": 13068284,
+        "flags": 6,
+        "hash": "772d5bc97b04fd92d6d0a54a4316583f5204867f493cdb41906954896104a472"
+      }
+    ],
+    "sites": {
+      "0x811ad024": [
+        "sh_logo_thread",
+        "5f9285ea8517e8be0ce4109e3b87748193819ba8ecb1fed77e769be37585fa0e"
+      ],
+      "0x8128f738": [
+        "sh_render_gate",
+        "46d687b7dfb32f6a19b35f976efc5c3b3d0a8b3bead1956b7ccbc306cb1b7155"
+      ],
+      "0x8128fece": [
+        "sh_render_gate",
+        "b0ba0710a18ceb38fb121e19233fd510b20b4ae670788b9b5c7165b562e216dc"
+      ],
+      "0x8128eadc": [
+        "sh_render_gate",
+        "4414289716b864db09f75837e6fd38f332c3351cc1170c64cc1a2b25e573ab88"
+      ],
+      "0x8128ebb2": [
+        "sh_render_gate",
+        "9033300b33fd314ef6d3d2b1c466901b31741482d6eada8de37fc2d3f6691376"
+      ],
+      "0x8128f8b2": [
+        "sh_render_gate",
+        "e42ee825a9927b303e73303fbf6ef5926ad0556c684c75b2fa2d3a7bb79842e6"
+      ],
+      "0x81293a64": [
+        "guard_sh_packet",
+        "957def6b4b121f87b5139ba01ab23bbbf5fe3af849389bc7f50e8b6a98fc12a9"
+      ],
+      "0x81238ce8": [
+        "guard_sh_material",
+        "31532b119cc1b293f57a81aa00abdb2b7319a7aa03a4c61ae36a25e01c6cc5f5"
+      ],
+      "0x811ad1c8": [
+        "sh_loading_end",
+        "d7bad6aa0b45c5a30f204417fa30bb834d61dc55313759f42e22c2d1f3aa0c79"
+      ],
+      "0x81258816": [
+        "sh_t_cache",
+        "524d9f1bbd827b5fcc657f8bc69dd8e85a4f54589616b68c152410bca0c8f94c"
+      ],
+      "0x81258382": [
+        "sh_t_uncache",
+        "7e189ba0de7f48a26a9575ff331cd73992251e3259be2e60b6224a7454a2e01c"
+      ],
+      "0x811acca6": [
+        "sh_t_prep",
+        "58c8e53673371bd422d726b6415c4ba8f76cd60359d769ff614b87bef6cb10d3"
+      ],
+      "0x811ad234": [
+        "sh_t_start",
+        "9815769f45ba18f56e07730e105a6a3bfc8aca287df34400a3907a8878f8625f"
+      ],
+      "0x811ac5ca": [
+        "sh_t_thread",
+        "99334558ed5f327ba5a8feee1c6b4612b9509f4c1617d999ef8c02c1204ad8da"
+      ],
+      "0x8133b8b2": [
+        "sh_type_compare",
+        "b923a828ac037e5d7caf8e8b3909316d19c868ac3f43606647260af5cdec6da4"
+      ],
+      "0x81076674": [
+        "sh_health",
+        "2e0f9b428278a368ce2fd8f2df533be662ff9645d54fec9cf9881ed374f7e442"
+      ],
+      "0x8113e586": [
+        "sh_ammo",
+        "6b58434664e92a21942674fd88a8efadcdda0a181679a52abe0a76e786f4d686"
+      ],
+      "0x811bd434": [
+        "sh_view",
+        "8dcc87755b5f7e85b9bf57a9c72b52552d469d4d44b0dd157913c09d717b4b52"
+      ],
+      "0x8113d35e": [
+        "sh_wear",
+        "5de93c120229cfa4c08c2b68c14b1b0cdcaf5dd6c6c1e259c1a403850daed7a6"
+      ],
+      "0x8113e2d8": [
+        "sh_wear",
+        "729ec67e38bf0bca586f20d83420c919030cb45c5191fd66604b64b7ac00251b"
+      ],
+      "0x8113e42c": [
+        "sh_wear",
+        "efb392f7fa5cc5113c1f5a757f90fc0fe92e3c58fefbe850c985bd0e62e69ca9"
+      ],
+      "0x8113e514": [
+        "sh_wear",
+        "effce27406321738b04cefe2fd926eea2f21af5d5245197306cf832e069ef8ed"
+      ],
+      "0x811ad1be": [
+        "sh_logo_done",
+        "313a7c3203ec1706a3a7d0cd36361873e16b306a1bfca111958eb3b7a140bfe4"
+      ],
+      "0x8128f526": [
+        "sh_vertex_reserve",
+        "84e76546aa8f2a2b19dfce85dae69993122e67d885761893dbc2fd91a55d9e8a"
+      ],
+      "0x8128f696": [
+        "sh_fragment_reserve",
+        "d5ccf4c6aad678aec1c58ce4d09a9a929e899b8d153e1489399470d1a120d3d4"
+      ],
+      "0x8128f566": [
+        "sh_vertex_param",
+        "11aab7cd394fb1b4c816481965e882acfb3cce021758de2f0f2056fcd70f588b"
+      ],
+      "0x8128f6c6": [
+        "sh_fragment_param",
+        "7ec265d1d8e7a5703ef22a5b934ead72e5ae25cf91e91b80297567e68f4aa2e7"
+      ],
+      "0x8128f438": [
+        "sh_fragment_cache",
+        "84415804aa1171621f2c2ce1bf2aaca444c0b303f97d3ca31d5d660ab4b10c10"
+      ],
+      "0x8128f448": [
+        "sh_fragment_bind",
+        "ad3be5c08b2160f08a6707be3b0e1b4d7f5bfb751247c5b96c2d16ce12378c07"
+      ],
+      "0x812938c4": [
+        "sh_batch_count",
+        "50d515cc46edd040ff4f192c60107330b9ff7b662e4a2654fc7d0b868f8e82fe"
+      ],
+      "0x81293c8a": [
+        "sh_draw_gate",
+        "e9d169503a9e93e34d7ba0d8b4981ab4b7df50ea7d2f802640d2c8893e2ac309"
+      ],
+      "0x81293c96": [
+        "sh_draw_enabled",
+        "84ac9629fc8d44309af9bea8af349d79ae30cfe18598060f269b131172c27ea4"
+      ]
+    }
+  }
+};
 function identify(buffer) {
   const view = new DataView(buffer), bytes = new Uint8Array(buffer);
   const u32 = p => view.getUint32(p, true);
@@ -66,58 +427,123 @@ function identify(buffer) {
   if(!["PCSB00115","PCSE00011"].includes(id) || !["gd","gp"].includes(category) || !/^\d{1,2}\.\d{2}$/.test(version))throw Error();
   return id+" · "+(category==="gd"?"base":"update")+" · "+version;
 }
-async function check(files){
+async function sha(bytes){
+  const value=await crypto.subtle.digest("SHA-256",bytes);
+  return Array.from(new Uint8Array(value),x=>x.toString(16).padStart(2,"0")).join("");
+}
+async function kind(file){
+  if(!file || file.size<4)return "unknown";
+  const magic=new DataView(await file.slice(0,4).arrayBuffer()).getUint32(0);
+  return ({0x7f454c46:"ELF",0x53434500:"SCE",0x504f4435:"POD5"})[magic] || "unknown";
+}
+const matches=(key,hash)=>Object.keys(known).filter(v=>known[v][key]===hash).join(" / ");
+const hex=n=>"0x"+n.toString(16);
+async function compareProgram(file,version){
+  if(file.size<52 || file.size>67108864)return ["Invalid ELF size. Layout unverified."];
+  const bytes=await file.arrayBuffer(), v=new DataView(bytes);
+  const u16=p=>v.getUint16(p,true), u32=p=>v.getUint32(p,true);
+  const start=u32(28), step=u16(42), count=u16(44);
+  if(u32(0)!==0x464c457f || u16(4)!==0x101 || u16(18)!==40 ||
+     start<52 || step<32 || !count || count>64 || start+step*count>bytes.byteLength)
+    return ["Expected a 32-bit ARM ELF. Layout unverified."];
+  const segments=[];
+  for(let i=0;i<count;i++){
+    const p=start+i*step;
+    if(u32(p)!==1)continue;
+    const off=u32(p+4),addr=u32(p+8),length=u32(p+16),mem=u32(p+20),flags=u32(p+24);
+    if(length>mem || off+length>bytes.byteLength || addr+mem>0x100000000 || segments.length>=8)
+      return ["Invalid ELF segment. Layout unverified."];
+    segments.push({off,addr,length,mem,flags});
+  }
+  if(!segments.some(s=>s.flags&1))return ["No executable segment. Layout unverified."];
+  const hash=await sha(bytes), exact=matches("eboot.bin.elf",hash);
+  const lines=[exact?"Executable matches US "+exact:"Executable differs from both US builds. Layout unverified.","ELF SHA-256 "+hash];
+  const ref=reference[version];
+  if(!ref)return lines.concat("No reference for this version.");
+  for(const s of segments){
+    const same=ref.segments.find(r=>r.addr===s.addr && r.flags===s.flags);
+    const hash=await sha(new Uint8Array(bytes,s.off,s.length));
+    const result=!same?"different placement":same.mem!==s.mem||same.length!==s.length?"different size":same.hash===hash?"identical bytes":"different bytes";
+    lines.push("Load "+hex(s.addr)+" · file "+s.length+" · memory "+s.mem+" · flags "+s.flags+" · "+result);
+  }
+  const changed=[], sites=Object.entries(ref.sites);
+  for(const [addr,[name,expected]] of sites){
+    const at=Number(addr), s=segments.find(r=>(r.flags&1) && at>=r.addr && at+32<=r.addr+r.length);
+    if(!s || await sha(new Uint8Array(bytes,s.off+at-s.addr,32))!==expected)
+      changed.push(name+"@"+addr+(s?"":" (outside code)"));
+  }
+  lines.push("US "+version+" port locations · "+(sites.length-changed.length)+"/"+sites.length+" identical 32-byte samples");
+  if(changed.length)lines.push("Unmatched · "+changed.join(", "));
+  lines.push("Samples alone cannot verify game data addresses or playability.");
+  return lines;
+}
+async function check(files,external=null){
   const map=new Map();
   for(const file of files){
     const name=file.webkitRelativePath.split("/").slice(1).join("/").toLowerCase();
+    if(!/^(sce_sys\/param\.sfo|eboot\.bin(\.elf)?|sce_module\/(libc|libfios2|libult)\.suprx(\.elf)?|[^/]+\.pod)$/.test(name))continue;
     if(map.has(name))throw Error();
     map.set(name,file);
   }
   const sfo=map.get("sce_sys/param.sfo");
-  if(!sfo || sfo.size>1048576)throw Error();
-  const lines=[identify(await sfo.arrayBuffer())];
-  const digest=async file=>{
-    if(!file.size || file.size>67108864)throw Error();
-    const hash=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
-    return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,"0")).join("");
-  };
-  const matches=(key,hash)=>Object.keys(known).filter(v=>known[v][key]===hash).join(" / ");
-  const kind=async file=>{
-    if(!file || file.size<4)return "unknown";
-    const magic=new DataView(await file.slice(0,4).arrayBuffer()).getUint32(0);
-    return ({0x7f454c46:"ELF",0x53434500:"SCE",0x504f4435:"POD5"})[magic] || "unknown";
-  };
-  const separate=map.get("eboot.bin.elf");
-  const exe=await kind(separate)==="ELF" ? separate : map.get("eboot.bin");
-  if(!exe)throw Error();
-  const format=await kind(exe);
-  lines.push("Program · "+exe.size+" bytes · "+format);
-  if(format==="ELF" || format==="SCE"){
-    const ref=matches(format==="ELF"?"eboot.bin.elf":"eboot.bin",await digest(exe));
-    if(format==="ELF")lines.push(ref ? "Executable matches US "+ref : "Executable differs from both US builds. Layout unverified.");
-    else lines.push(ref ? "Container matches US "+ref : "Container differs. Executable match unknown.");
-  }else{
-    lines.push("Executable match unknown. This may be a raw backup. No comparable ELF or SCE header found.");
+  if(!sfo || sfo.size>1048576 || !(map.has("eboot.bin")||map.has("eboot.bin.elf")))throw Error();
+  const identity=identify(await sfo.arrayBuffer());
+  const version=identity.split(" · ").pop().replace(/^0(?=\d)/,"");
+  const lines=["Book of Memories · offline check v2",identity];
+  const ref=reference[version];
+  if(ref){
+    const sizes=Object.entries(ref.sizes), missing=[], changed=[];
+    for(const [name,size] of sizes){
+      const file=map.get(name);
+      if(!file)missing.push(name);
+      else if(file.size!==size)changed.push(name+" "+file.size+" ("+(file.size>size?"+":"")+(file.size-size)+")");
+    }
+    const extra=[...map.keys()].filter(k=>k.endsWith(".pod") && !(k in ref.sizes)).length;
+    lines.push("US "+version+" file sizes · "+(sizes.length-missing.length-changed.length)+"/"+sizes.length+" equal · "+extra+" additional PODs");
+    if(missing.length)lines.push("Absent from folder · "+missing.join(", "));
+    if(changed.length)lines.push("Sizes in bytes (difference from US)\n"+changed.join("\n"));
+    lines.push("Equal sizes do not establish identical contents.");
   }
+  const base=map.get("eboot.bin"), separate=map.get("eboot.bin.elf");
+  const native=await kind(separate)==="ELF"?separate:base;
+  if(base)lines.push("Program file · "+base.size+" bytes · "+await kind(base));
+  if(external)lines.push("Separate program selected · association with this folder unverified");
+  const exe=external||native;
+  const type=await kind(exe);
+  if(type==="ELF")lines.push(...await compareProgram(exe,version));
+  else if(!external && type==="SCE" && exe.size<=67108864){
+    const ref=matches("eboot.bin",await sha(await exe.arrayBuffer()));
+    lines.push(ref?"Container matches US "+ref:"Container differs. Executable match unknown.");
+  }else lines.push(external?"Selected file is not an ELF. Clear selection to use the backup.":"Executable match unknown. Raw or unrecognized format. Code comparison unavailable.");
   for(const key of ["language.pod","sce_module/libc.suprx","sce_module/libfios2.suprx","sce_module/libult.suprx"]){
     const pod=key==="language.pod", extra=map.get(key+".elf");
     const file=!pod && await kind(extra)==="ELF" ? extra : map.get(key);
     if(!file){lines.push(key+" · unavailable");continue}
     const type=await kind(file);
-    const comparable=pod ? type==="POD5" : type==="SCE" || type==="ELF";
-    const ref=comparable && matches(type==="ELF"?key+".elf":key,await digest(file));
+    const comparable=(pod?type==="POD5":type==="SCE"||type==="ELF") && file.size<=67108864;
+    const ref=comparable && matches(type==="ELF"?key+".elf":key,await sha(await file.arrayBuffer()));
     lines.push(key+" · "+file.size+" bytes · "+type+" · "+
       (!comparable?"format not comparable":ref?"matches US "+ref:"different bytes"));
   }
-  if(format!=="ELF")lines.push("If you already have a matching folder with eboot.bin.elf and sce_sys, check that folder separately. Otherwise, share this summary as is.");
   return lines.join("\n");
 }
 const folder=document.querySelector("#folder"), report=document.querySelector("#report"), copy=document.querySelector("#copy");
-folder.onchange=async()=>{
-  folder.disabled=true;copy.disabled=true;copy.textContent="Copy summary";report.textContent="Checking locally…";
-  try{report.textContent=await check(folder.files);copy.disabled=false}
-  catch{report.textContent="Could not verify this folder. Choose the base or update folder directly and use a recent desktop browser."}
-  finally{folder.disabled=false;folder.value=""}
+const program=document.querySelector("#program"), clearButton=document.querySelector("#clear"), save=document.querySelector("#save");
+async function refresh(){
+  folder.disabled=program.disabled=clearButton.disabled=copy.disabled=save.disabled=true;
+  copy.textContent="Copy summary";report.textContent="Checking locally…";
+  try{report.textContent=await check(folder.files,program.files[0]);copy.disabled=save.disabled=false}
+  catch{report.textContent="Could not verify this folder. Select the base or update folder directly and use a recent desktop browser."}
+  finally{folder.disabled=false;program.disabled=!folder.files.length;clearButton.disabled=!program.files.length}
+}
+folder.onchange=()=>{program.value="";return refresh()};
+program.onchange=refresh;
+clearButton.onclick=()=>{program.value="";return refresh()};
+save.onclick=()=>{
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(new Blob([report.textContent+"\n"],{type:"text/plain;charset=utf-8"}));
+  link.download="BookOfMemories-compatibility.txt";link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
 copy.onclick=async()=>{
   try{await navigator.clipboard.writeText(report.textContent);copy.textContent="Copied"}
