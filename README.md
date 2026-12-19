@@ -7,7 +7,7 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.19** — [LAN multiplayer without Tailscale](#experimental-multiplayer) and third-person camera fixes for right stick and keyboard.
+**New in v0.3.20** — [Third-person camera](#experimental-third-person-camera) fixes for XInput on Windows and a saved **F10 → Controls → Right stick sensitivity** slider. [LAN multiplayer](#experimental-multiplayer) still works without Tailscale.
 
 Try the [experimental third-person camera](#experimental-third-person-camera). Press **F3** to switch views. The original overhead camera remains the default.
 
@@ -115,7 +115,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.19 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.19). The launcher and runtime both changed. Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.20 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.20). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -148,6 +148,8 @@ Everyone should back up their **Saves** folder and rebuild with the [v0.3.19 ins
 
 Select **Third-person camera** before pressing **PLAY**, or press **F3** during gameplay to switch between the original view and a closer view that follows your character. The original view is the default.
 
+- Open **F10 → Controls → Right stick sensitivity** to adjust third-person camera speed from **0.10× to 5.00×**. The default is **1.00×**. This saves automatically and leaves mouse, keyboard and touch cursor speed unchanged. The quick Controls menu has the same slider.
+- On Windows, the game polls the active controller every frame. We tested a real Xbox Series X controller over Bluetooth through XInput in headless gameplay. At full right deflection, setting 0.50× halved the default rotation speed and 2.00× doubled it.
 - Look around with the mouse, right stick or **I/J/K/L**. Press **Home** to face the direction your character is facing. In third person the right stick rotates the camera independently of character facing. Keyboard controls also check physical key positions.
 - Hold **Alt** to use the mouse pointer. While the front or rear touch cursor is active, the right stick moves the cursor.
 - The rooms were designed for an overhead camera. Walls can block the view and scenery may end abruptly. Switch back with **F3** for puzzles or tight spaces.

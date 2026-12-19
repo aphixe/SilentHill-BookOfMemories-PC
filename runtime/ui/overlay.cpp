@@ -285,6 +285,15 @@ static bool is_book_of_memories() {
 	const char *title = std::getenv("RECOMP_TITLE");
 	return title && !std::strcmp(title, "PCSE00011");
 }
+extern "C" float window_book_stick_sensitivity(void);
+static void book_stick_slider(float width) {
+	float speed = window_book_stick_sensitivity();
+	ImGui::SetNextItemWidth(width);
+	if (ImGui::SliderFloat("##bookStick", &speed, 0.1f, 5.f, "%.2f×", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) {
+		settings_set_float("book_camera_stick_sensitivity", speed);
+		settings_save();
+	}
+}
 static void music_slider(float width) {
 	float pct = (float)settings_float("music_volume", 1.0) * 100.0f;
 	ImGui::SetNextItemWidth(width);
@@ -526,6 +535,10 @@ static void page_controls(void) {
 		  if (ui::segmented(names, 2, &v)) { settings_set_str("shoulder_buttons", v ? "bumpers" : "triggers"); settings_save(); } }
 		ui::row("Touch cursor speed", "Hold the shoulder pair that isn't L and R, and move a stick: the cursor is a finger on the touch screen (Cross, L or R presses). Move both sticks for two fingers.");
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##tcs", &P.tcs, 0.25f, 3.0f, "%.2f×")) set_tcs(P.tcs);
+		if (is_book_of_memories()) {
+			ui::row("Right stick sensitivity", "Third-person camera speed for both axes. Set to 1.00× for the original speed.");
+			book_stick_slider(-FLT_MIN);
+		}
 		ui::row("Stick deadzone", "How far a controller's stick moves before the game sees it: raise it if the camera or your character drifts on its own.");
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##dz", &P.deadzone, 0.0f, 50.0f, "%.0f%%")) set_deadzone(P.deadzone);
 		ui::rows_end();
@@ -767,6 +780,11 @@ static void menu_view(void) {
 }
 static void menu_controls(void) {
 	prefs_load();
+	if (is_book_of_memories()) {
+		ImGui::TextDisabled("Right stick sensitivity (third-person camera)");
+		book_stick_slider(170);
+		ImGui::Separator();
+	}
 	ImGui::TextDisabled("Touch cursor speed (hold L1/R1, either stick)");
 	ImGui::SetNextItemWidth(170);
 	if (ImGui::SliderFloat("##tcs", &P.tcs, 0.25f, 3.0f, "%.2fx")) set_tcs(P.tcs);

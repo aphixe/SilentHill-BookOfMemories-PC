@@ -65,21 +65,31 @@ static volatile uint8_t sticks[4] = {128, 128, 128, 128};
  * kept from turning the camera or walking the player. 0 (the default): the pad's own values, as before */
 static int16_t pad_raw[4];
 static unsigned book_look_axes = 0x8080;
-static void pad_sticks(int only) {   /* (only: the stick whose axis moved, 0 left 1 right; -1 both) */
+static void pad_pair(int16_t rx, int16_t ry, volatile uint8_t out[2]) {
 	static float dz = -1; static uint64_t at; const uint64_t t = now_us();
 	if (dz < 0 || t - at > 500000) { at = t; dz = (float)settings_float("stick_deadzone", 0.0); if (!(dz > 0)) dz = 0; if (dz > 0.5f) dz = 0.5f; }
-	for (int s = 0; s < 4; s += 2) {
-		if (only >= 0 && s != 2 * only) continue;
-		if (!(dz > 0)) { sticks[s] = (uint8_t)((pad_raw[s] + 32768) >> 8); sticks[s + 1] = (uint8_t)((pad_raw[s + 1] + 32768) >> 8); continue; }
-		float x = pad_raw[s] / 32768.0f, y = pad_raw[s + 1] / 32768.0f, m = sqrtf(x * x + y * y);
-		const float k = m <= dz ? 0 : (m - dz) / (1 - dz) / m;
-		for (int i = 0; i < 2; i++) {
-			long v = lroundf((i ? y : x) * k * 32768.0f); if (v < -32768) v = -32768; if (v > 32767) v = 32767;
-			sticks[s + i] = (uint8_t)((v + 32768) >> 8);
-		}
+	float x = rx / 32768.f, y = ry / 32768.f;
+	float m = sqrtf(x*x + y*y);
+	float k = !dz ? 1 : m <= dz ? 0 : (m - dz) / (1 - dz) / m;
+	for (int i = 0; i < 2; i++) {
+		long v = lroundf((i ? y : x) * k * 32768.f);
+		if (v < -32768) v = -32768;
+		if (v > 32767) v = 32767;
+		out[i] = (uint8_t)((v + 32768) >> 8);
 	}
-    /* Preserve physical axes before keyboard/mouse emulation updates sticks[]. */
-    if (only != 0) __atomic_store_n(&book_look_axes, sticks[2] | (sticks[3] << 8), __ATOMIC_RELAXED);
+}
+static void pad_sticks(int only) {
+	for (int s = 0; s < 4; s += 2)
+		if (only < 0 || s == 2 * only) pad_pair(pad_raw[s], pad_raw[s+1], &sticks[s]);
+}
+/* Poll the opened controller after SDL pumps events. A held XInput stick may
+ * produce no motion event when switching views or returning from a menu. */
+static void book_poll_look(SDL_Gamepad *pad) {
+	uint8_t look[2] = {128,128};
+	if (pad && SDL_GamepadConnected(pad))
+		pad_pair(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX),
+		         SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY), look);
+	__atomic_store_n(&book_look_axes, look[0] | (look[1] << 8), __ATOMIC_RELAXED);
 }
 static int active;
 static PresentPacing pacing;
@@ -1014,6 +1024,10 @@ static void book_look_key(SDL_Keycode k, SDL_Scancode scan, int down, int repeat
     else if (!repeat && kb_find(k) < 0 && !overlay_is_open() && !overlay_dialog_active())
         __atomic_fetch_or(&book_camera_keys, bit, __ATOMIC_RELAXED);
 }
+float window_book_stick_sensitivity(void) {
+	float value = (float)settings_float("book_camera_stick_sensitivity", 1.0);
+	return value >= 0.1f && value <= 5.f ? value : 1.f;
+}
 int window_book_camera(float *dx, float *dy, float *ax, float *ay, int *reset) {
 	if (!book_camera_on()) return 0;
 	int keys = __atomic_load_n(&book_camera_keys, __ATOMIC_RELAXED);
@@ -1030,6 +1044,7 @@ int window_book_camera(float *dx, float *dy, float *ax, float *ay, int *reset) {
 		float mag = sqrtf(x*x + y*y);
 		if (mag > 0.18f) {
 			float gain = fminf(1, (mag - 0.18f) / 0.82f) / mag;
+			gain *= window_book_stick_sensitivity();
 			*ax = x * gain;
 			*ay = y * gain;
 		}
@@ -1161,7 +1176,12 @@ static int ensure_src_texture(uint32_t w, uint32_t h) {
 
 /* run fn(arg) as the game; with a window, on its own thread while this one shows frames */
 void window_run(void *(*fn)(void *), void *arg) {
-	if (book_controls()) cur_y[1] = 544;
+	if (book_controls()) {
+		cur_y[1] = 544;
+#ifdef _WIN32
+		SDL_SetHintWithPriority(SDL_HINT_XINPUT_ENABLED, "1", SDL_HINT_DEFAULT);
+#endif
+	}
 	const char *hl = getenv("RECOMP_HEADLESS");
 	if ((hl && *hl && *hl != '0') || !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
 		if (!(hl && *hl && *hl != '0')) fprintf(stderr, "no window (%s): running headless\n", SDL_GetError());
@@ -1654,6 +1674,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			}
 			was_open = open;
 		}
+		if (book_controls()) book_poll_look(pad);
 		if (overlay_wants_quit()) { extern void host_summary(const char *why); extern void gfx_gpu_quit(void); host_summary("window closed"); gfx_gpu_quit(); _exit(0); }
 		if (overlay_wants_capture()) { extern void gfxcap_request(void); gfxcap_request(); fprintf(stderr, "capture requested (overlay)\n"); }
 
