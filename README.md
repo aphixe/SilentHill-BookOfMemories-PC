@@ -7,7 +7,9 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.16** - [Unlimited ammo, attribute sliders and 1 HP God mode](#music-and-optional-cheats). **Attribute changes are permanent once saved. Back up your Saves folder first.**
+**New in v0.3.17** - Try the [experimental third-person camera](#experimental-third-person-camera). Press **F3** to switch views. The original overhead camera remains the default.
+
+[Unlimited ammo, attribute sliders and 1 HP God mode](#music-and-optional-cheats). **Attribute changes are permanent once saved. Back up your Saves folder first.**
 
 **Controller support** — [Controller guide](#controller) for character creation, [Karma abilities and puzzle dragging](#karma-and-puzzles). No physical touchscreen or rear touchpad is needed for these controls.
 
@@ -104,6 +106,14 @@ A desktop shortcut is optional, and the launcher updates it after a move.
 
 To update, run a newer setup program and choose the same folder. You will need your firmware and game files again. Your saves
 and settings are kept.
+
+## Experimental third-person camera
+
+Select **Third-person camera** before pressing **PLAY**, or press **F3** during gameplay to switch between the original view and a closer view that follows your character. The original view is the default.
+
+- Look around with the mouse, right stick or **I/J/K/L**. Press **Home** to face the direction your character is facing.
+- Hold **Alt** to use the mouse pointer. While the front or rear touch cursor is active, the right stick moves the cursor.
+- The rooms were designed for an overhead camera. Walls can block the view and scenery may end abruptly. Switch back with **F3** for puzzles or tight spaces.
 
 ## Music and optional cheats
 

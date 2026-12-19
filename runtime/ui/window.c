@@ -993,6 +993,37 @@ void window_input(uint32_t *b, uint8_t s[4]) {
 	if (twist_wanted() && !kbm_on) s[0] = s[1] = s[2] = s[3] = 128;   /* a twist: the sticks are its fingers (window_touch_twist_hint) */
 	if (tilt_section && (kbm_on || !pad_gyro)) s[0] = 128;   /* a tilt section: left/right is the tilt (A / D, a gyro-less pad's stick), not a step or a steer */
 }
+/* Book of Memories. The SDL event thread owns the keyboard state.
+ * The game thread consumes the camera input once per view update. */
+static int book_camera_toggle, book_camera_keys;
+static int book_camera_on(void) {
+	const char *option = getenv("SH_THIRD_PERSON");
+	return (option && !strcmp(option, "1")) ^ __atomic_load_n(&book_camera_toggle, __ATOMIC_RELAXED);
+}
+int window_book_camera(float *dx, float *dy, float *ax, float *ay, int *reset) {
+	if (!book_camera_on()) return 0;
+	int keys = __atomic_load_n(&book_camera_keys, __ATOMIC_RELAXED);
+	*reset = keys & 16;
+	*ax = *ay = *dx = *dy = 0;
+	window_mouse_delta(dx, dy);
+	if (cur_mode || touch_down || mouse_rear_down || gesture_wanted() || twist_wanted() ||
+	    overlay_is_open() || overlay_dialog_active()) { *dx = *dy = 0; return 1; }
+	*dx *= window_mouse_sens();
+	*dy *= window_mouse_sens() * (window_mouse_invert() ? -1 : 1);
+	if (!kbm_on) {
+		float x = (sticks[2] - 128) / 127.f, y = (sticks[3] - 128) / 127.f;
+		float mag = sqrtf(x*x + y*y);
+		if (mag > 0.18f) {
+			float gain = fminf(1, (mag - 0.18f) / 0.82f) / mag;
+			*ax = x * gain;
+			*ay = y * gain;
+		}
+	}
+	if (keys & 3) *ax = !!(keys & 2) - !!(keys & 1);
+	if (keys & 12) *ay = !!(keys & 8) - !!(keys & 4);
+	return 1;
+}
+
 /* a PS TV's pad (display.c: the "2" reads of port 1): the handheld's L and R are its L1 and R1, as a PS TV gives them to a
  * game that never asks; the other shoulder pair is its L2 and R2, and the stick clicks are there */
 void window_input_pad2(uint32_t *b, uint8_t s[4]) {
@@ -1262,6 +1293,19 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F8) raw_look_toggle();   /* the experimental raw mouse look (hooks.c) */
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F4) { extern void gfx_gpu_fsr_toggle(void); gfx_gpu_fsr_toggle(); }   /* FSR 3.1 anti-aliasing off and on, live (RECOMP_FSR: gfx_gpu.c) */
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F7) { extern void camera_light_toggle(void); camera_light_toggle(); }   /* the rear camera's lamp (camera.c: Uncharted's hold-it-to-the-light puzzles) */
+			if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) __atomic_store_n(&book_camera_keys, 0, __ATOMIC_RELAXED);
+			if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && book_controls()) {
+				SDL_Keycode k = e.key.key;
+				int down = e.type == SDL_EVENT_KEY_DOWN;
+				if (down && !e.key.repeat && k == SDLK_F3 && kb_find(k) < 0 && !overlay_is_open() && !overlay_dialog_active()) {
+					__atomic_fetch_xor(&book_camera_toggle, 1, __ATOMIC_RELAXED);
+					overlay_toast_titled("Camera", book_camera_on() ? "Third person (experimental)" : "Original", 2.0);
+				}
+				int bit = k == SDLK_J ? 1 : k == SDLK_L ? 2 : k == SDLK_I ? 4 : k == SDLK_K ? 8 : k == SDLK_HOME ? 16 : 0;
+				if (bit && !down) __atomic_fetch_and(&book_camera_keys, ~bit, __ATOMIC_RELAXED);
+				if (bit && down && !e.key.repeat && kb_find(k) < 0 && !overlay_is_open() && !overlay_dialog_active())
+					__atomic_fetch_or(&book_camera_keys, bit, __ATOMIC_RELAXED);
+			}
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F2) { extern void gfx_gpu_render_scale_cycle(void); gfx_gpu_render_scale_cycle(); }   /* the GPU backend's internal resolution, 1x -> 2x -> ... -> 6x, from the next frame */
 			if ((e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) || e.type == SDL_EVENT_KEY_UP) {   /* the bound keys (kb_binds) */
 				int i = kb_find(e.key.key), dn = e.type == SDL_EVENT_KEY_DOWN;

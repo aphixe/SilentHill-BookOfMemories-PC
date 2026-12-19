@@ -472,7 +472,7 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 	return exe;
 }
 static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
-static bool g_ammo, g_modify_stats;
+static bool g_third_person, g_ammo, g_modify_stats;
 static int g_stats[6];
 static const char *const stat_keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
                                        "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};
@@ -488,6 +488,7 @@ static bool play(const fs::path &root, std::string *err) {
 	std::error_code e2;
 	if (fs::exists(game / "session.log", e2)) fs::rename(game / "session.log", game / "session.prev.log", e2);
 	if (g_god_mode) env.push_back({"SH_GOD_MODE", "1"});
+	if (g_third_person) env.push_back({"SH_THIRD_PERSON", "1"});
 	if (g_ammo) env.push_back({"SH_UNLIMITED_AMMO", "1"});
 	if (g_modify_stats) {
 		for (int i = 0; i < 6; ++i)
@@ -957,6 +958,11 @@ static void page_play() {
 	}
 	ImGui::Spacing();
 	ImGui::BeginDisabled(running);
+	ImGui::Checkbox("Third-person camera (experimental)", &g_third_person);
+	if (g_third_person) {
+		dim("Look with the mouse, right stick or I/J/K/L. Home recenters.");
+		dim("Walls may block the view. Press F3 to switch cameras.");
+	}
 	if (ImGui::CollapsingHeader("Cheats")) {
 		ImGui::Checkbox("God mode (1 HP minimum)", &g_god_mode);
 		ImGui::Checkbox("Infinite weapon durability", &g_durability);
