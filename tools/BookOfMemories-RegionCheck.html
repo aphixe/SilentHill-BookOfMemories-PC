@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>Book of Memories · Regional compatibility check</title>
+<style>
+body{background:#131019;color:#f3efff;font:17px/1.55 system-ui;margin:8vh auto;padding:0 24px;max-width:720px}
+small{color:#c6adff;font-weight:bold;letter-spacing:.09em}h1{line-height:1.1}section{padding:22px;background:#211b2d;border:1px solid #534162;border-radius:15px}
+button,input::file-selector-button{background:#c7a7ff;color:#20132c;padding:12px 18px;border:0;border-radius:9px;font-weight:650;cursor:pointer}
+input{max-width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#ebdcff}p{color:#d1cadb}button:disabled{opacity:.45}
+</style>
+<small>BOOK OF MEMORIES &nbsp; / &nbsp; OFFLINE CHECK</small>
+<h1>Could this edition use the US port?</h1>
+<p>Select your own EU (PCSB00115) or US (PCSE00011) game folder containing <b>eboot.bin</b> and <b>sce_sys</b>. Check updates separately. The browser may call folder selection an upload. This page reads local files only and makes no network requests.</p>
+<section>
+<input type="file" id="folder" webkitdirectory aria-label="Choose a game or update folder">
+<pre id="report" role="status">Waiting for a game folder.</pre>
+<button id="copy" disabled>Copy summary</button>
+</section>
+<p>This compares files with US v1.00 and v1.01. A different container can hold the same program. Only a matching ELF confirms identical executable bytes. The check cannot establish playability or enable EU support.</p>
+<p>Share only the summary if you choose. Keep your backup, licenses and saves private.</p>
+<script>
+"use strict";
+const known = {
+  "1.00": {
+    "eboot.bin": "147ebfa0e2478da8c871b2b4dcd9812e2668019efd09867122d55a1f115a388b",
+    "eboot.bin.elf": "4693b338434d8f7fdd913002672f530a145eab1ecda6bd1eae68668465d3fc5c",
+    "language.pod": "ca9015585b091ce23b81e23360669e0075747f21b613aabd325d99f6da479ba3",
+    "sce_module/libc.suprx": "5607d2c3de066ad36c861b4bd3aef80c0c17a59e9b33653dd94c8cee4f173213",
+    "sce_module/libc.suprx.elf": "9c6db45b0f96a13fb9f85a1a83e1d6b36bf100ffdfb3259af9f6dd3bb256c2cf",
+    "sce_module/libfios2.suprx": "cfb9cf5921c242b369144fea2cf5732d26a45044a8468a3f8014a24ea19b70a0",
+    "sce_module/libfios2.suprx.elf": "d53a9ac8e19425d52e4baa04aca89eea6309795a2f17b11f1548d2b9654ec540",
+    "sce_module/libult.suprx": "7e2349c8f2d87d136ae7b92647db78d4239f08e0490efb566a5783be8362f339",
+    "sce_module/libult.suprx.elf": "feb9dafa7a5877ff9e65dafda0d8eb36b00642cb22427c6993afba0ea2221f0c"
+  },
+  "1.01": {
+    "eboot.bin": "d2a3020b1714d05b23cf01f9982ec4b8a547c1d8a2f320a0b5c36daae532206a",
+    "eboot.bin.elf": "e42fa3ffeefad73a292b760044bc01e6ef6fbbe549f0c6878de0b9f0201fcc98",
+    "language.pod": "a182db4341551bea3e13cb29a95825d60aa7f23ae7c49d4bba4e4f4b9be6c9d5",
+    "sce_module/libc.suprx": "2fe375625f9ed3cd2240c7422ee3012ea4fa5045a19c9e4372acbeafc255bd18",
+    "sce_module/libc.suprx.elf": "9c6db45b0f96a13fb9f85a1a83e1d6b36bf100ffdfb3259af9f6dd3bb256c2cf",
+    "sce_module/libfios2.suprx": "fa4085d6bda17646360d6ff164b504e8a4b489588e83e473bba441eb1e0058cd",
+    "sce_module/libfios2.suprx.elf": "d53a9ac8e19425d52e4baa04aca89eea6309795a2f17b11f1548d2b9654ec540",
+    "sce_module/libult.suprx": "333b698ef23a804b04d8e46ea9cda60028a76177443bec0bcd26aa4abfa4826b",
+    "sce_module/libult.suprx.elf": "feb9dafa7a5877ff9e65dafda0d8eb36b00642cb22427c6993afba0ea2221f0c"
+  }
+};
+function identify(buffer) {
+  const view = new DataView(buffer), bytes = new Uint8Array(buffer);
+  const u32 = p => view.getUint32(p, true);
+  const str = (p, limit) => {
+    if (p >= limit || limit > bytes.length) throw Error();
+    const end = bytes.subarray(p,limit).indexOf(0);
+    if (end < 0) throw Error();
+    return new TextDecoder().decode(bytes.subarray(p,p+end));
+  };
+  if (u32(0)!==0x46535000 || u32(16)>1024) throw Error();
+  const keys=u32(8), values=u32(12), fields={};
+  for(let i=0;i<u32(16);i++){
+    const entry=20+16*i;
+    const key=str(keys+view.getUint16(entry,true),values);
+    if(!["TITLE_ID","APP_VER","CATEGORY"].includes(key))continue;
+    const p=values+u32(entry+12);
+    fields[key]=str(p,p+u32(entry+4));
+  }
+  const {TITLE_ID:id,APP_VER:version,CATEGORY:category}=fields;
+  if(!["PCSB00115","PCSE00011"].includes(id) || !["gd","gp"].includes(category) || !/^\d{1,2}\.\d{2}$/.test(version))throw Error();
+  return id+" · "+(category==="gd"?"base":"update")+" · "+version;
+}
+async function check(files){
+  const map=new Map();
+  for(const file of files){
+    const name=file.webkitRelativePath.split("/").slice(1).join("/").toLowerCase();
+    if(map.has(name))throw Error();
+    map.set(name,file);
+  }
+  const sfo=map.get("sce_sys/param.sfo");
+  if(!sfo || sfo.size>1048576)throw Error();
+  const lines=[identify(await sfo.arrayBuffer())];
+  const digest=async file=>{
+    if(!file.size || file.size>67108864)throw Error();
+    const hash=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
+    return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,"0")).join("");
+  };
+  const matches=(key,hash)=>Object.keys(known).filter(v=>known[v][key]===hash).join(" / ");
+  const exe=map.get("eboot.bin.elf") || map.get("eboot.bin");
+  if(!exe)throw Error();
+  const elf=new DataView(await exe.slice(0,4).arrayBuffer()).getUint32(0)===0x7f454c46;
+  const ref=matches(elf?"eboot.bin.elf":"eboot.bin",await digest(exe));
+  lines.push(elf ? (ref ? "Executable matches US "+ref : "Executable differs from both US builds. Separate code mapping needed.")
+                 : (ref ? "Container matches US "+ref : "Container differs. Executable match unknown."));
+  for(const key of ["language.pod","sce_module/libc.suprx","sce_module/libfios2.suprx","sce_module/libult.suprx"]){
+    const path=map.has(key+".elf")?key+".elf":key, file=map.get(path);
+    const result=file && matches(path,await digest(file));
+    lines.push(key+" · "+(!file?"unavailable":result?"matches US "+result:"different bytes"));
+  }
+  return lines.join("\n");
+}
+const folder=document.querySelector("#folder"), report=document.querySelector("#report"), copy=document.querySelector("#copy");
+folder.onchange=async()=>{
+  folder.disabled=true;copy.disabled=true;copy.textContent="Copy summary";report.textContent="Checking locally…";
+  try{report.textContent=await check(folder.files);copy.disabled=false}
+  catch{report.textContent="Could not verify this folder. Choose the base or update folder directly and use a recent desktop browser."}
+  finally{folder.disabled=false;folder.value=""}
+};
+copy.onclick=async()=>{
+  try{await navigator.clipboard.writeText(report.textContent);copy.textContent="Copied"}
+  catch{window.getSelection().selectAllChildren(report);copy.textContent="Press Ctrl+C to copy"}
+};
+</script>
+</html>

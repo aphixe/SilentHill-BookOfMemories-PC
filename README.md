@@ -164,6 +164,14 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 These options use the translations in your US backup (PCSE00011). Some prompts may remain in English. Voice language follows the game’s own selection. The launcher and F10 menu stay in English. The European edition is currently unsupported.
 
+### European compatibility check
+
+Owners of the European edition (PCSB00115) can help investigate compatibility without a US copy. This offline check compares local files with known US builds. It does not enable EU play.
+
+1. Open the [checker on GitHub](https://github.com/aphixe/SilentHill-BookOfMemories-PC/blob/main/tools/BookOfMemories-RegionCheck.html) and click **Download raw file** (down arrow). Open the saved HTML file in Chrome or Edge on your computer.
+2. Choose the European base game folder containing **eboot.bin** and **sce_sys**. The browser may label this step “Upload”. The checker runs locally and sends nothing over the network.
+3. Click **Copy summary** and paste the text into [issue #14](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/14). If you have an update, check its folder separately. An unknown result is still useful. Keep game files, licenses and saves private.
+
 ## Music and optional cheats
 
 Press **F10 â†’ Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
