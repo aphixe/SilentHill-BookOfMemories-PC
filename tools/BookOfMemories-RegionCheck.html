@@ -8,9 +8,9 @@ small{color:#c6adff;font-weight:bold;letter-spacing:.09em}h1{line-height:1.1}sec
 button,input::file-selector-button{background:#c7a7ff;color:#20132c;padding:12px 18px;border:0;border-radius:9px;font-weight:650;cursor:pointer}
 input{max-width:100%}button{margin:8px 6px 0 0}input{margin:8px 0 12px}pre{max-height:45vh;overflow:auto;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;color:#ebdcff}p{color:#d1cadb}button:disabled{opacity:.45}
 </style>
-<small>BOOK OF MEMORIES &nbsp; / &nbsp; OFFLINE CHECK · V2</small>
+<small>BOOK OF MEMORIES &nbsp; / &nbsp; OFFLINE CHECK · V3</small>
 <h1>Could this edition use the US port?</h1>
-<p>Select your own EU (PCSB00115) or US (PCSE00011) game folder containing <b>eboot.bin</b> and <b>sce_sys</b>. Check updates separately. The browser may call folder selection an upload. This page reads local files only and makes no network requests.</p>
+<p>For Vita3K, select the installed <b>PCSB00115</b> (EU) or <b>PCSE00011</b> (US) folder containing <b>eboot.bin</b>, <b>language.pod</b> and <b>sce_sys</b>. Then use <b>Save report (.txt)</b>. No PowerShell or separate ELF required for the layout check. The browser may call folder selection an upload. This page reads local files only and makes no network requests.</p>
 <section>
 <label for="folder"><b>1 · Game or update folder</b></label><br>
 <input type="file" id="folder" webkitdirectory aria-label="Choose a game or update folder">
@@ -477,6 +477,82 @@ async function compareProgram(file,version){
   lines.push("Samples alone cannot verify game data addresses or playability.");
   return lines;
 }
+// Read only the plain program header and table in a Vita3K installation.
+// The SCE table has its own offset. Never treat it as a standalone ELF.
+async function installedLayout(file,version){
+  const unavailable=["Program layout unavailable · select the installed Vita3K folder if available."];
+  if(!file || file.size<128)return unavailable;
+  const view=new DataView(await file.slice(0,4096).arrayBuffer());
+  const u32=p=>view.getUint32(p,true), u16=p=>view.getUint16(p,true);
+  if(u32(0)!==0x00454353 || u32(68) || u32(76))return unavailable;
+  const h=u32(64), table=u32(72);
+  if(h<128 || h+52>view.byteLength || u32(h)!==0x464c457f || u16(h+4)!==0x101 ||
+     u16(h+18)!==40 || u16(h+42)!==32)return unavailable;
+  const count=u16(h+44);
+  if(!count || count>32 || table<h+52 || table+32*count>view.byteLength)return unavailable;
+  const ref=reference[version], lines=[], entry=u32(h+24);
+  const expected={"1.00":0x567d64,"1.01":0x5851ec}[version];
+  let same=!!ref && entry===expected;
+  for(let i=0;i<count;i++){
+    const pos=table+32*i;
+    if(u32(pos)!==1)continue;
+    const addr=u32(pos+8), length=u32(pos+16), mem=u32(pos+20), flags=u32(pos+24);
+    if(length>mem || addr+mem>0x100000000)return unavailable;
+    const target=ref?.segments[lines.length];
+    if(!target || target.addr!==addr || target.length!==length || target.mem!==mem || target.flags!==flags)same=false;
+    lines.push("Load "+hex(addr)+" · file "+length+" · memory "+mem+" · flags "+flags);
+  }
+  if(!lines.length)return unavailable;
+  const result=!ref?"no US reference":same && lines.length===ref.segments.length?"matches US "+version+" header":"differs from US "+version+" header";
+  return ["Installed program layout · "+result+" · code not compared","Entry "+hex(entry),...lines];
+}
+
+// Report only known language table names and lengths. No game text is exported.
+async function textTables(file,stride){
+  if(!file || file.size<276 || !file.slice)return [];
+  const header=new DataView(await file.slice(0,276).arrayBuffer());
+  if(header.getUint32(0,true)!==0x35444f50)return [];
+  const count=header.getUint32(88,true), index=header.getUint32(264,true);
+  const names=header.getUint32(272,true), total=count*stride+names;
+  if(!count || count>65536 || index<276 || total>4194304 || index+total>file.size)return [];
+  const data=await file.slice(index,index+total).arrayBuffer();
+  const dir=new DataView(data), text=new Uint8Array(data,count*stride), result=[];
+  for(let i=0;i<count;i++){
+    const p=i*stride, offset=dir.getUint32(p,true);
+    if(offset>=names)continue;
+    const name=text.subarray(offset,offset+32), end=name.indexOf(0);
+    if(end<0)continue;
+    const key=String.fromCharCode(...name.subarray(0,end)).toLowerCase();
+    if(!/^world\\[a-z]{2}\\global1?\.txt$/.test(key))continue;
+    const size=dir.getUint32(p+4,true), start=dir.getUint32(p+8,true);
+    if(start+size<=index)result.push({key,size,start});
+    if(result.length>=64)break;
+  }
+  return result;
+}
+
+async function installedText(map){
+  const language=map.get("language.pod"), tables=await textTables(language,28);
+  if(!tables.length)return ["Language directory unavailable · no readable global tables detected."];
+  const lines=["Language tables · bytes",...tables.map(t=>t.key+" "+t.size)];
+  const en=tables.find(t=>t.key==="world\\en\\global.txt");
+  if(en && en.size>0 && en.size<=2097152){
+    const bytes=async(f,t)=>sha(await f.slice(t.start,t.start+t.size).arrayBuffer());
+    const original=await bytes(language,en);
+    let checked=0, found=0, same=0;
+    for(const [name,file] of map){
+      if(!/^pp2(general|titlescreentest|[a-z]+boss|intro_cinematic_[acd])\.pod$/.test(name))continue;
+      checked++;
+      const entry=(await textTables(file,32)).find(t=>t.key===en.key);
+      if(!entry)continue;
+      found++;
+      if(entry.size===en.size && await bytes(file,entry)===original)same++;
+    }
+    lines.push("Level archives · "+checked+" present · "+found+" English tables · "+same+" identical to language.pod");
+  }
+  return lines;
+}
+
 async function check(files,external=null){
   const map=new Map();
   for(const file of files){
@@ -489,7 +565,13 @@ async function check(files,external=null){
   if(!sfo || sfo.size>1048576 || !(map.has("eboot.bin")||map.has("eboot.bin.elf")))throw Error();
   const identity=identify(await sfo.arrayBuffer());
   const version=identity.split(" · ").pop().replace(/^0(?=\d)/,"");
-  const lines=["Book of Memories · offline check v2",identity];
+  const lines=["Book of Memories · offline check v3",identity];
+  try{lines.push(...await installedLayout(map.get("eboot.bin"),version))}
+  catch{lines.push("Program header could not be read.")}
+  try{lines.push(...await installedText(map))}
+  catch{lines.push("Language tables could not be read.")}
+  const audio=[...map.keys()].filter(name=>/^pp2[a-z]{2}snd1?\.pod$/.test(name)).sort();
+  lines.push("Sound banks · "+(audio.join(", ")||"none detected"));
   const ref=reference[version];
   if(ref){
     const sizes=Object.entries(ref.sizes), missing=[], changed=[];

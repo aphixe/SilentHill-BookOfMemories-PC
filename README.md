@@ -169,8 +169,8 @@ These options use the translations in your US backup (PCSE00011). Some prompts m
 Owners of the European edition (PCSB00115) can help investigate compatibility without a US copy. This offline check compares local files with known US builds. It does not enable EU play.
 
 1. Open the [checker on GitHub](https://github.com/aphixe/SilentHill-BookOfMemories-PC/blob/main/tools/BookOfMemories-RegionCheck.html) and click **Download raw file** (down arrow). Open the saved HTML file in Chrome or Edge on your computer.
-2. Choose the European base game folder containing **eboot.bin** and **sce_sys**. The browser may label this step “Upload”. The checker runs locally and sends nothing over the network.
-3. The checker lists file sizes and differences from the US build. A raw backup may show **Executable match unknown**. Matching sizes alone cannot confirm compatibility.
+2. Choose the **PCSB00115** folder from your Vita3K installation containing **eboot.bin**, **language.pod** and **sce_sys**. The browser may label this step “Upload”. The checker runs locally and sends nothing over the network.
+3. The checker automatically reports the installed program layout, language tables and sound banks. **Save report (.txt)** is enough for this step. No PowerShell or separate ELF is required. A raw backup may lack readable headers. Matching headers alone cannot confirm compatibility.
 4. If you already have a readable **eboot.bin.elf** for the same edition and version, the checker detects it in the folder. If stored separately, use **Optional** to select it. This adds a program fingerprint, memory layout and comparisons at the locations used by the US port. Skip this step if you only have a raw backup.
 5. Click **Save report (.txt)** or **Copy summary**. Review the text before sharing it in [issue #14](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/14). Check the update folder separately. Keep game files, licenses and saves private.
 

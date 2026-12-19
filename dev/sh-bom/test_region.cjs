@@ -15,7 +15,12 @@ function folder(dir) {
       if(/^(sce_sys\/param\.sfo|eboot\.bin(\.elf)?|sce_module\/(libc|libfios2|libult)\.suprx(\.elf)?|language\.pod)$/i.test(rel)){
         files.push(localFile(rel,fs.readFileSync(full)));
       }else if(!sub && /\.pod$/i.test(name)){
-        files.push({webkitRelativePath:"private-folder/"+name,size:fs.statSync(full).size});
+        files.push({webkitRelativePath:"private-folder/"+name,size:fs.statSync(full).size,
+          slice(start,end){
+            const f=fs.openSync(full,"r"), buf=Buffer.alloc(end-start);
+            try {return new Blob([buf.subarray(0,fs.readSync(f,buf,0,buf.length,start))])}
+            finally {fs.closeSync(f)}
+          }});
       }
     }
   }
@@ -28,6 +33,13 @@ function folder(dir) {
   assert(summary.includes(patch?"17/17 equal":"41/41 equal"));
   assert(summary.includes("Executable match unknown"));
   console.log(summary.split("\n").slice(0,3).join("\n"));
+  assert(summary.includes("Program layout unavailable"));
+  const vita=installed.filter(f=>!f.webkitRelativePath.endsWith(".elf"));
+  const meta=await check(vita);
+  console.log(meta.split("Equal sizes")[0]);
+  assert(meta.includes("matches US "+version+" header"));
+  assert(meta.includes(patch?"world\\en\\global1.txt 162187":"world\\en\\global.txt 158755"));
+  if(!patch)assert(meta.includes("12 identical to language.pod"));
   const program=installed.find(f=>f.webkitRelativePath.endsWith("eboot.bin.elf"));
   for(const out of [await check(installed),await check(raw,program)]){
     assert(out.includes("Executable matches US "+version));
@@ -39,6 +51,12 @@ function folder(dir) {
   const eu=localFile("sce_sys/param.sfo",Buffer.from(sfo.toString("latin1").replaceAll("PCSE00011","PCSB00115"),"latin1"));
   const input=[eu,localFile("eboot.bin",Buffer.alloc(3807536)),localFile("language.pod",Buffer.alloc(1437989)),
     localFile("private-filename.pod","private-data"),localFile("sce_sys/package/work.bin","private-data")];
+  const header=Buffer.from(await vita.find(f=>f.webkitRelativePath.endsWith("eboot.bin")).slice(0,4096).arrayBuffer());
+  header.writeUInt32LE(999,header.readUInt32LE(72)+16);
+  const alt=await check([eu,localFile("eboot.bin",header),localFile("pp2desnd.pod","audio")]);
+  assert(alt.includes("differs from US "+version+" header") && alt.includes("Sound banks · pp2desnd.pod"));
+  header.writeUInt32LE(0xffffffff,72);
+  assert((await check([eu,localFile("eboot.bin",header)])).includes("Program layout unavailable"));
   const report=await check(input);
   assert(report.includes("PCSB00115") && report.includes("Executable match unknown"));
   assert(!report.includes("private-") && !report.includes("work.bin"));
