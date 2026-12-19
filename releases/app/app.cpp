@@ -472,6 +472,10 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 	return exe;
 }
 static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
+static bool g_ammo, g_modify_stats;
+static int g_stats[6];
+static const char *const stat_keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
+                                       "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};
 static int g_karma_level = 50;
 static bool play(const fs::path &root, std::string *err) {
 	std::vector<std::string> args;
@@ -484,11 +488,18 @@ static bool play(const fs::path &root, std::string *err) {
 	std::error_code e2;
 	if (fs::exists(game / "session.log", e2)) fs::rename(game / "session.log", game / "session.prev.log", e2);
 	if (g_god_mode) env.push_back({"SH_GOD_MODE", "1"});
+	if (g_ammo) env.push_back({"SH_UNLIMITED_AMMO", "1"});
+	if (g_modify_stats) {
+		for (int i = 0; i < 6; ++i)
+			if (g_stats[i]) env.push_back({stat_keys[i], std::to_string(g_stats[i])});
+	}
 	if (g_durability) env.push_back({"SH_INFINITE_DURABILITY", "1"});
 	if (g_lock_karma) env.push_back({"SH_LOCK_KARMA", g_custom_karma ? std::to_string(g_karma_level) : "current"});
 	g_game = plat::start_game(S(game / exe), args, S(game), env, S(game / "session.log"), err);
 	if (g_game) {
 		g_god_mode = g_durability = g_lock_karma = g_custom_karma = false;
+		g_ammo = g_modify_stats = false;
+		for (int &stat : g_stats) stat = 0;
 		g_karma_level = 50;
 	}
 	return g_game != 0;
@@ -947,8 +958,19 @@ static void page_play() {
 	ImGui::Spacing();
 	ImGui::BeginDisabled(running);
 	if (ImGui::CollapsingHeader("Cheats")) {
-		ImGui::Checkbox("God mode", &g_god_mode);
+		ImGui::Checkbox("God mode (1 HP minimum)", &g_god_mode);
 		ImGui::Checkbox("Infinite weapon durability", &g_durability);
+		ImGui::Checkbox("Unlimited ammo", &g_ammo);
+		ImGui::Checkbox("Modify attributes", &g_modify_stats);
+		if (g_modify_stats) {
+			static const char *const names[] = {"Strength", "Dexterity", "Vitality", "Agility", "Mind", "Intelligence"};
+			dim("Back up Saves first. The game may save changed base stats.");
+			dim("Set a stat to 0 to leave it unchanged.");
+			for (int i = 0; i < 6; ++i) {
+				ImGui::SetNextItemWidth(-130);
+				ImGui::SliderInt(names[i], &g_stats[i], 0, 25, "%d", ImGuiSliderFlags_AlwaysClamp);
+			}
+		}
 		ImGui::Checkbox("Lock karma", &g_lock_karma);
 		if (g_lock_karma) {
 			ImGui::Indent();

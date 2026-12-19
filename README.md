@@ -7,7 +7,9 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.15** — [Controller guide](#controller) for character creation, [Karma abilities and puzzle dragging](#karma-and-puzzles). No physical touchscreen or rear touchpad is needed for these controls.
+**New in v0.3.16** - [Unlimited ammo, attribute sliders and 1 HP God mode](#music-and-optional-cheats). **Attribute changes are permanent once saved. Back up your Saves folder first.**
+
+**Controller support** — [Controller guide](#controller) for character creation, [Karma abilities and puzzle dragging](#karma-and-puzzles). No physical touchscreen or rear touchpad is needed for these controls.
 
 ## Status
 
@@ -107,7 +109,9 @@ and settings are kept.
 
 Press **F10 → Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
 
-Open the installed launcher directly and expand **Cheats** before pressing **PLAY**. Select **God mode**, **Infinite weapon durability**, or **Lock karma** independently. Karma can stay at its starting value or at a level you set from 0 to 100 (50 is neutral). Durability prevents wear on equipped weapons without repairing damage or adding ammunition.
+Open the installed launcher directly and expand **Cheats** before pressing **PLAY**. Select **God mode**, **Infinite weapon durability**, **Unlimited ammo**, **Modify attributes**, or **Lock karma** independently. God mode lets you take damage and react to hits, but keeps you at 1 HP when a hit would kill you. You can still heal normally. Karma can stay at its starting value or at a level you set from 0 to 100 (50 is neutral). Unlimited ammo keeps a loaded weapon from spending rounds. Load an empty gun first. Durability prevents wear on equipped weapons without repairing damage or adding ammunition.
+
+**Modify attributes** sets individual base stats from 1 to 25. Leave a slider at 0 for normal progression. Equipment can still change the displayed totals. **Back up Saves first.** The game saves changed attributes. Turning the cheat off does not restore previous values.
 
 The checkboxes reset after launching. Back up your saves first because the game can save changes such as a custom karma level. Shortcuts that skip the launcher also skip the cheat controls.
 

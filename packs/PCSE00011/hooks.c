@@ -19,12 +19,55 @@ static struct {
     uint32_t music_fn, music_name, audio_manager;
 } sh;
 static void sh_music_poll(Cpu *c);
-static uint32_t player_rules;
+
 static struct {
-	uint32_t player, hands, condition, karma, hud, display;
-	int durability, lock, custom;
+	uint32_t player, health, hands, condition, karma, hud, display;
+	uint32_t attributes, targets;
+	float stats[6];
+	int ammo, durability, lock, custom;
 	float target;
 } cheats;
+
+/* The health setter receives the new HP in s0 before it applies the maximum.
+ * Leave damage handling and hit reactions enabled. Never revive a dead actor. */
+void recomp_ihook_sh_health(Cpu *c, int reg) {
+	if (!cheats.health || !cheats.player || !c->r[0] || c->r[0] != RD32(cheats.player)) return;
+	uint32_t bits = RD32(c->r[0] + cheats.health);
+	float hp;
+	memcpy(&hp, &bits, sizeof hp);
+	if (hp > 0 && c->vfp.f[0] < 1.0f && c->vfp.f[0] < hp) {
+		static int logged;
+		if (!logged++) fprintf(stderr, "    Infinite health: limited damage to 1 HP\n");
+		c->vfp.f[0] = 1.0f;
+	}
+}
+
+/* US 1.00 physics pass. The game copied the entries into scratch space
+ * at 81368c1c. Its loop calls entry->descriptor->callback (81368d3c)
+ * and then reads the descriptor again. Drop incomplete entries before
+ * either access. The game appends its separate contact list afterwards. */
+void recomp_ihook_sh_solver_entries(Cpu *c, int reg) {
+	uint32_t pass = c->r[8], count = c->r[1];
+	if (!pass || (int32_t)count <= 0) return;
+	uint32_t list = RD32(pass + 0x10), end = RD32(pass + 0x18);
+	if (!list || end < list || count > (end - list) / 4) return;
+
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < count; ++i) {
+		uint32_t entry = RD32(list + 4 * i);
+		uint32_t desc = entry ? RD32(entry + 0x14) : 0;
+		if (!desc || !RD32(desc + 8)) continue;
+		if (kept != i) WR32(list + 4 * kept, entry);
+		++kept;
+	}
+	if (kept != count) {
+		static unsigned logged;
+		if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+			fprintf(stderr, "    sh: skipped incomplete physics entry before 81368d3c\n");
+		WR32(pass + 4, kept);
+		c->r[1] = kept;  /* next instruction tests this count for zero */
+	}
+}
 
 /* After the weapon's wear calculation, before it checks for breakage.
  * Keep the previous condition for either equipped hand. Ammo and repairs
@@ -72,14 +115,44 @@ static void sh_lock_karma(Cpu *c) {
 		*c = saved;
 	}
 }
-static void sh_player_poll(Cpu *c) {
-	if (player_rules) {
-		uint32_t rules = RD32(player_rules);
-		if (rules && !RD32(rules + 0x204)) {
-			WR32(rules + 0x204, 1);
-			fprintf(stderr, "    God mode enabled for this session\n");
-		}
+/* Immediately after the firing path subtracts a round, s1 is the
+ * pending count. Preserve the magazine for the local player's hands only. */
+void recomp_ihook_sh_ammo(Cpu *c, int reg) {
+	if (!cheats.ammo) return;
+	uint32_t p = RD32(cheats.player), w = c->r[4];
+	if (!p || !w || (RD32(p + cheats.hands) != w && RD32(p + cheats.hands + 4) != w)) return;
+	uint32_t bits = RD32(w + cheats.condition + 4);
+	float before;
+	memcpy(&before, &bits, sizeof before);
+	if (before > 0 && c->vfp.f[1] < before) c->vfp.f[1] = before;
+}
+
+/* Base attributes precede the character level. Wait for a populated
+ * character record and leave unselected values to normal progression. */
+static void sh_apply_attributes(void) {
+	uint32_t p = RD32(cheats.player);
+	if (!p) return;
+	uint32_t base = p + cheats.attributes;
+	uint32_t level = RD32(base + 24);
+	if (!level || level > 100) return;
+	for (int i = 0; i < 6; ++i) {
+		uint32_t bits = RD32(base + 4*i);
+		float value;
+		memcpy(&value, &bits, sizeof value);
+		if (!(value >= 1 && value <= 25)) return;
 	}
+	for (int i = 0; i < 6; ++i) {
+		if (!cheats.stats[i]) continue;
+		uint32_t bits;
+		memcpy(&bits, &cheats.stats[i], sizeof bits);
+		/* The game copies these targets into the player during its update. */
+		uint32_t target = cheats.targets + 4*i;
+		if (RD32(target) != bits) WR32(target, bits);
+	}
+}
+
+static void sh_player_poll(Cpu *c) {
+	if (cheats.attributes && cheats.targets) sh_apply_attributes();
 	if (cheats.lock) sh_lock_karma(c);
 	if (!c->stop) sh_music_poll(c);
 }
@@ -91,15 +164,30 @@ __attribute__((constructor)) static void sh_init_addresses(void) {
 	sh.music_name = game_addr("music_name");
 	sh.audio_manager = game_addr("audio_manager");
 	const char *god = getenv("SH_GOD_MODE");
-	if (god && !strcmp(god, "1")) player_rules = game_addr("player_rules");
+	if (god && !strcmp(god, "1")) cheats.health = game_addr("health");
 	const char *wear = getenv("SH_INFINITE_DURABILITY");
 	const char *karma = getenv("SH_LOCK_KARMA");
 	cheats.player = game_addr("local_player");
+	const char *ammo = getenv("SH_UNLIMITED_AMMO");
+	static const char *keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
+	                             "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};
+	for (int i = 0; cheats.player && i < 6; ++i) {
+		const char *s = getenv(keys[i]);
+		if (!s || !*s) continue;
+		char *end;
+		long value = strtol(s, &end, 10);
+		if (!*end && value >= 1 && value <= 25) {
+			cheats.stats[i] = (float)value;
+			cheats.attributes = game_addr("attributes");
+			cheats.targets = game_addr("attribute_targets");
+		}
+	}
 	cheats.hands = game_addr("hands");
 	cheats.condition = game_addr("condition");
 	cheats.karma = game_addr("karma");
 	cheats.hud = game_addr("hud");
 	cheats.display = game_addr("karma_display");
+	cheats.ammo = ammo && !strcmp(ammo, "1") && cheats.player && cheats.hands && cheats.condition;
 	cheats.durability = wear && !strcmp(wear, "1") && cheats.player && cheats.hands && cheats.condition;
 	if (karma && *karma && cheats.player && cheats.hands && cheats.karma && cheats.hud && cheats.display) {
 		if (!strcmp(karma, "current")) cheats.lock = 1;
@@ -263,6 +351,28 @@ static void sh_check_reserve(uint32_t slot, uint32_t result) {
 void recomp_ihook_sh_vertex_reserve(Cpu *c, int reg) { sh_check_reserve(sh.vertex_slot, c->r[0]); }
 void recomp_ihook_sh_fragment_reserve(Cpu *c, int reg) { sh_check_reserve(sh.fragment_slot, c->r[0]); }
 void recomp_ihook_sh_vertex_param(Cpu *c, int reg) { if (!RD32(sh.vertex_slot)) c->r[9] = 0; }
+
+/* US 1.00, psp2rend.cpp:4656. At 81273e1e r9 holds the parameter and
+ * r10 points to the upload record. The game passes offset zero and the
+ * component count at +0x10. Mirror sceGxmSetUniformDataF's 0x805b0003
+ * checks before the game's normal missing-parameter branch at 81273eb2. */
+void recomp_ihook_sh_vertex_param_base(Cpu *c, int reg) {
+	recomp_ihook_sh_vertex_param(c, reg);
+	uint32_t param = c->r[9];
+	if (!param) return;
+	uint32_t format = RD32(param + 4);
+	uint32_t category = format & 15, type = (format >> 4) & 15;
+	uint32_t capacity = RD32(param + 8) * ((format >> 8) & 15);
+	uint32_t count = RD32(c->r[10] + 0x10);
+	if (category == 1 && type <= 8 && count <= capacity) return;
+
+	c->r[9] = 0;
+	static unsigned logged;
+	if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+		fprintf(stderr, "    sh: skipped invalid vertex uniform (category %u, type %u, count %u, capacity %u)\n",
+		        category, type, count, capacity);
+}
+
 void recomp_ihook_sh_fragment_param(Cpu *c, int reg) { if (!RD32(sh.fragment_slot)) c->r[10] = 0; }
 
 /* The type comparison calls the object's virtual getter.

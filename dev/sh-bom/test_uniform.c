@@ -122,4 +122,31 @@ int main(void) {
 		}
 	}
 	puts("Both uniform stages passed");
+	/* Use object as the GXM parameter and methods as the upload record. */
+	slots[0] = 456;
+	object[2] = 3;
+	draw.r[10] = 0x3000;
+	for (unsigned category = 0; category < 3; ++category)
+		for (unsigned type = 0; type < 16; ++type)
+			for (unsigned count = 11; count <= 13; ++count) {
+				object[1] = category | (type << 4) | (4 << 8);
+				methods[4] = count;
+				draw.r[9] = 0x2000;
+				recomp_ihook_sh_vertex_param_base(&draw, 9);
+				assert(draw.r[9] == (category == 1 && type <= 8 && count <= 12 ? 0x2000 : 0));
+				assert(draw.r[10] == 0x3000 && slots[0] == 456);
+			}
+	object[1] = 0x401;
+	methods[4] = 12;
+	draw.r[9] = 0x2000;
+	recomp_ihook_sh_vertex_param_base(&draw, 9);
+	assert(draw.r[9] == 0x2000);
+	slots[0] = 0;
+	recomp_ihook_sh_vertex_param_base(&draw, 9);
+	assert(!draw.r[9]);
+	slots[0] = 456;
+	recomp_ihook_sh_vertex_param_base(&draw, 9);
+	assert(!draw.r[9]);
+	puts("US 1.00 vertex parameter checks and recovery passed");
+
 }
