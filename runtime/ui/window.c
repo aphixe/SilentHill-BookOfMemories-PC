@@ -459,6 +459,9 @@ void window_controls_row(int i, const char **action, const char **key, const cha
 		if (book_controls() && !display_pstv_active())
 			snprintf(buf[i], sizeof buf[i], "%s toggles right-stick cursor. Hold %s for two sticks. Press %s, %s or %s to touch.",
 			         LAB(rear ? PBA_R3 : PBA_L3), LAB(rear ? PBA_R2 : PBA_L2), LAB(PBA_CROSS), LAB(PBA_L), LAB(PBA_R));
+		if (book_controls() && !display_pstv_active() && settings_int("book_camera_clicks", 0))
+			snprintf(buf[i], sizeof buf[i], "Hold %s and click %s to lock. Click either stick to exit.",
+			         LAB(rear ? PBA_R2 : PBA_L2), LAB(rear ? PBA_R3 : PBA_L3));
 		*pad = buf[i];
 	} else if (i == 3) { snprintf(buf[i], sizeof buf[i], "Gyro (DS4/DualSense); %s recentres", LAB(PBA_R3)); *pad = buf[i]; }
 	else if (i == 4) { snprintf(buf[i], sizeof buf[i], "%s / %s / %s / %s", LAB(PBA_L2), LAB(PBA_R2), LAB(PBA_L3), LAB(PBA_R3)); *pad = buf[i]; }
@@ -1010,10 +1013,15 @@ void window_input(uint32_t *b, uint8_t s[4]) {
 }
 /* Book of Memories. The SDL event thread owns the keyboard state.
  * The game thread consumes the camera input once per view update. */
-static int book_camera_toggle, book_camera_keys;
+static int book_camera_toggle, book_camera_keys, book_reset_pending;
 static int book_camera_on(void) {
 	const char *option = getenv("SH_THIRD_PERSON");
 	return (option && !strcmp(option, "1")) ^ __atomic_load_n(&book_camera_toggle, __ATOMIC_RELAXED);
+}
+static void book_switch_camera(void) {
+	__atomic_store_n(&book_reset_pending, 0, __ATOMIC_RELAXED);
+	__atomic_fetch_xor(&book_camera_toggle, 1, __ATOMIC_RELAXED);
+	overlay_toast_titled("Camera", book_camera_on() ? "Third person (experimental)" : "Original", 2.0);
 }
 static void book_look_key(SDL_Keycode k, SDL_Scancode scan, int down, int repeat) {
     int bit = k == SDLK_J ? 1 : k == SDLK_L ? 2 : k == SDLK_I ? 4 : k == SDLK_K ? 8 : k == SDLK_HOME ? 16 : 0;
@@ -1031,7 +1039,7 @@ float window_book_stick_sensitivity(void) {
 int window_book_camera(float *dx, float *dy, float *ax, float *ay, int *reset) {
 	if (!book_camera_on()) return 0;
 	int keys = __atomic_load_n(&book_camera_keys, __ATOMIC_RELAXED);
-	*reset = keys & 16;
+	*reset = (keys & 16) | __atomic_exchange_n(&book_reset_pending, 0, __ATOMIC_RELAXED);
 	*ax = *ay = *dx = *dy = 0;
 	window_mouse_delta(dx, dy);
 	if (cur_mode || touch_down || mouse_rear_down || gesture_wanted() || twist_wanted() ||
@@ -1046,7 +1054,7 @@ int window_book_camera(float *dx, float *dy, float *ax, float *ay, int *reset) {
 			float gain = fminf(1, (mag - 0.18f) / 0.82f) / mag;
 			gain *= window_book_stick_sensitivity();
 			*ax = x * gain;
-			*ay = y * gain;
+			*ay = y * gain * (settings_int("book_invert_y", 0) ? -1.f : 1.f);
 		}
 	}
 	if (keys & 3) *ax = !!(keys & 2) - !!(keys & 1);
@@ -1127,6 +1135,19 @@ static void pad_input(SDL_Gamepad *pad, int in, int dn) {
 	if (a == PBA_L || a == PBA_R) pad_main(pad, a == PBA_R, dn);
 	else if (a == PBA_L2 || a == PBA_R2) pad_second(pad, a == PBA_R2, dn);
 	else if ((a == PBA_L3 || a == PBA_R3) && book_controls() && !display_pstv_active()) {
+		if (settings_int("book_camera_clicks", 0)) {
+			if (!dn || overlay_is_open() || overlay_dialog_active()) return;
+			int mode = a == PBA_L3 ? 1 : 2;
+			if (lb_held || rb_held) {
+				if (mode == (rb_held ? 2 : 1)) cursor_lock = mode;
+			} else if (cursor_lock) {
+				cursor_lock = 0;
+				pad_second(pad, 0, 0);
+			} else if (a == PBA_L3) book_switch_camera();
+			else if (book_camera_on()) __atomic_store_n(&book_reset_pending, 1, __ATOMIC_RELAXED);
+			else motion_recenter();
+			return;
+		}
 		if (dn && a == PBA_R3) motion_recenter();
 		if (dn && !lb_held && !rb_held) {
 			int mode = a == PBA_L3 ? 1 : 2;
@@ -1333,8 +1354,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 				SDL_Keycode k = e.key.key;
 				int down = e.type == SDL_EVENT_KEY_DOWN;
 				if (down && !e.key.repeat && k == SDLK_F3 && kb_find(k) < 0 && !overlay_is_open() && !overlay_dialog_active()) {
-					__atomic_fetch_xor(&book_camera_toggle, 1, __ATOMIC_RELAXED);
-					overlay_toast_titled("Camera", book_camera_on() ? "Third person (experimental)" : "Original", 2.0);
+					book_switch_camera();
 				}
                 book_look_key(k, e.key.scancode, down, e.key.repeat);
 			}

@@ -115,6 +115,13 @@ static void sh_lock_karma(Cpu *c) {
 		*c = saved;
 	}
 }
+/* Zone Select loads the highest zero-based index into r5 before allocating
+ * the registerZones list. Only expand that local list, never the save record. */
+void recomp_ihook_sh_zones(Cpu *c, int reg) {
+	const char *opt = getenv("SH_UNLOCK_ZONES");
+	if (reg == 5 && opt && !strcmp(opt, "1") && c->r[5] < 99) c->r[5] = 99;
+}
+
 /* Immediately after the firing path subtracts a round, s1 is the
  * pending count. Preserve the magazine for the local player's hands only. */
 void recomp_ihook_sh_ammo(Cpu *c, int reg) {

@@ -286,6 +286,13 @@ static bool is_book_of_memories() {
 	return title && !std::strcmp(title, "PCSE00011");
 }
 extern "C" float window_book_stick_sensitivity(void);
+static void book_camera_option(const char *label, const char *key) {
+	bool enabled = settings_int(key, 0) != 0;
+	if (ImGui::Checkbox(label, &enabled)) {
+		settings_set_int(key, enabled);
+		settings_save();
+	}
+}
 static void book_stick_slider(float width) {
 	float speed = window_book_stick_sensitivity();
 	ImGui::SetNextItemWidth(width);
@@ -538,6 +545,10 @@ static void page_controls(void) {
 		if (is_book_of_memories()) {
 			ui::row("Right stick sensitivity", "Third-person camera speed for both axes. Set to 1.00× for the original speed.");
 			book_stick_slider(-FLT_MIN);
+			ui::row("Invert Y", "Flip vertical right-stick movement in third-person view.");
+			book_camera_option("Invert right stick Y", "book_invert_y");
+			ui::row("Camera shortcuts", "L3 switches cameras. R3 resets the view. Hold LB with L3 or RB with R3 to lock touch cursors.");
+			book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
 		}
 		ui::row("Stick deadzone", "How far a controller's stick moves before the game sees it: raise it if the camera or your character drifts on its own.");
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##dz", &P.deadzone, 0.0f, 50.0f, "%.0f%%")) set_deadzone(P.deadzone);
@@ -783,6 +794,8 @@ static void menu_controls(void) {
 	if (is_book_of_memories()) {
 		ImGui::TextDisabled("Right stick sensitivity (third-person camera)");
 		book_stick_slider(170);
+		book_camera_option("Invert right stick Y", "book_invert_y");
+		book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
 		ImGui::Separator();
 	}
 	ImGui::TextDisabled("Touch cursor speed (hold L1/R1, either stick)");

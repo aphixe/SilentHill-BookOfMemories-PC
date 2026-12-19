@@ -7,7 +7,7 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.21** — [Play the US version in six additional text languages](#game-language), including German and Japanese. English remains the default.
+**New in v0.3.22** — [Invert the right stick Y axis and use L3/R3 for the camera](#experimental-third-person-camera). The launcher also includes an experimental [Unlock Zones 1–100 cheat](#music-and-optional-cheats). **Back up your Saves folder before using it.**
 
 Try the [experimental third-person camera](#experimental-third-person-camera). Press **F3** to switch views. The original overhead camera remains the default.
 
@@ -115,7 +115,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.21 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.21). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.22 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.22). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -148,6 +148,9 @@ Everyone should back up their **Saves** folder and rebuild with the [v0.3.21 ins
 
 Select **Third-person camera** before pressing **PLAY**, or press **F3** during gameplay to switch between the original view and a closer view that follows your character. The original view is the default.
 
+- Under **F10 → Controls**, enable **Invert right stick Y** to reverse vertical camera movement. Mouse, keyboard and touch cursor movement keep their own directions.
+- Enable **L3 / R3 camera controls** in the same menu to switch cameras with **L3** and reset the third-person view with **R3**. Both settings save automatically and default to off.
+- With camera clicks enabled, hold **LB + L3** to lock the front cursor or **RB + R3** for the rear cursor, then release the bumper. Click either stick to exit the cursor before using camera shortcuts. If you swapped the shoulder controls, use the corresponding touch trigger instead.
 - Open **F10 → Controls → Right stick sensitivity** to adjust third-person camera speed from **0.10× to 5.00×**. The default is **1.00×**. This saves automatically and leaves mouse, keyboard and touch cursor speed unchanged. The quick Controls menu has the same slider.
 - On Windows, the game polls the active controller every frame. We tested a real Xbox Series X controller over Bluetooth through XInput in headless gameplay. At full right deflection, setting 0.50× halved the default rotation speed and 2.00× doubled it.
 - Look around with the mouse, right stick or **I/J/K/L**. Press **Home** to face the direction your character is facing. In third person the right stick rotates the camera independently of character facing. Keyboard controls also check physical key positions.
@@ -156,7 +159,7 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 ## Game language
 
-1. Back up **Saves**, then rebuild with the [v0.3.21 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.21) and your US game backup. Reselect any update and DLC you use.
+1. Back up **Saves**, then rebuild with the [v0.3.22 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.22) and your US game backup. Reselect any update and DLC you use.
 2. Start the game, press **F10** and open **Game → Language**. Choose **French**, **Spanish**, **Portuguese (Brazil)**, **German**, **Italian** or **Japanese**.
 3. Quit and relaunch the game to apply the saved choice. Choose **Automatic (English)** and restart to switch back.
 
@@ -178,7 +181,9 @@ Owners of the European edition (PCSB00115) can help investigate compatibility wi
 
 Press **F10 â†’ Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
 
-Open the installed launcher directly and expand **Cheats** before pressing **PLAY**. Select **God mode**, **Infinite weapon durability**, **Unlimited ammo**, **Modify attributes**, or **Lock karma** independently. God mode lets you take damage and react to hits, but keeps you at 1 HP when a hit would kill you. You can still heal normally. Karma can stay at its starting value or at a level you set from 0 to 100 (50 is neutral). Unlimited ammo keeps a loaded weapon from spending rounds. Load an empty gun first. Durability prevents wear on equipped weapons without repairing damage or adding ammunition.
+Open the installed launcher directly and expand **Cheats** before pressing **PLAY**. Select **God mode**, **Infinite weapon durability**, **Unlimited ammo**, **Unlock Zones 1-100**, **Modify attributes**, or **Lock karma** independently. God mode lets you take damage and react to hits, but keeps you at 1 HP when a hit would kill you. You can still heal normally. Karma can stay at its starting value or at a level you set from 0 to 100 (50 is neutral). Unlimited ammo keeps a loaded weapon from spending rounds. Load an empty gun first. Durability prevents wear on equipped weapons without repairing damage or adding ammunition.
+
+**Unlock Zones 1-100 (experimental)** expands the Zone Select menu for one launch. It does not mark zones complete. **Back up your saves before playing later zones.** The game can autosave after you enter one. This option does not guarantee co-op access.
 
 **Modify attributes** sets individual base stats from 1 to 25. Leave a slider at 0 for normal progression. Equipment can still change the displayed totals. **Back up Saves first.** The game saves changed attributes. Turning the cheat off does not restore previous values.
 

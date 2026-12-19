@@ -483,7 +483,7 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 	return exe;
 }
 static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
-static bool g_third_person, g_ammo, g_modify_stats;
+static bool g_third_person, g_zones, g_ammo, g_modify_stats;
 static int g_stats[6];
 static const char *const stat_keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
                                        "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};
@@ -505,6 +505,7 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
     if (fs::exists(game / "session.log", e2)) fs::rename(game / "session.log", game / "session.prev.log", e2);
 	if (g_god_mode) env.push_back({"SH_GOD_MODE", "1"});
 	if (g_third_person) env.push_back({"SH_THIRD_PERSON", "1"});
+	if (g_zones) env.push_back({"SH_UNLOCK_ZONES", "1"});
 	if (g_ammo) env.push_back({"SH_UNLIMITED_AMMO", "1"});
 	if (g_modify_stats) {
 		for (int i = 0; i < 6; ++i)
@@ -515,7 +516,7 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 	g_game = plat::start_game(S(game / exe), args, S(game), env, S(game / "session.log"), err);
 	if (g_game) {
 		g_god_mode = g_durability = g_lock_karma = g_custom_karma = false;
-		g_ammo = g_modify_stats = false;
+		g_zones = g_ammo = g_modify_stats = false;
 		for (int &stat : g_stats) stat = 0;
 		g_karma_level = 50;
 	}
@@ -1054,6 +1055,8 @@ static void page_play() {
 		ImGui::Checkbox("God mode (1 HP minimum)", &g_god_mode);
 		ImGui::Checkbox("Infinite weapon durability", &g_durability);
 		ImGui::Checkbox("Unlimited ammo", &g_ammo);
+		ImGui::Checkbox("Unlock Zones 1-100 (experimental)", &g_zones);
+		if (g_zones) dim("Back up Saves first. Playing later zones may change saved progress.");
 		ImGui::Checkbox("Modify attributes", &g_modify_stats);
 		if (g_modify_stats) {
 			static const char *const names[] = {"Strength", "Dexterity", "Vitality", "Agility", "Mind", "Intelligence"};
