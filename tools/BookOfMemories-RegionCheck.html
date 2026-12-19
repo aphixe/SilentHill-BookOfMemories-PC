@@ -82,17 +82,34 @@ async function check(files){
     return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,"0")).join("");
   };
   const matches=(key,hash)=>Object.keys(known).filter(v=>known[v][key]===hash).join(" / ");
-  const exe=map.get("eboot.bin.elf") || map.get("eboot.bin");
+  const kind=async file=>{
+    if(!file || file.size<4)return "unknown";
+    const magic=new DataView(await file.slice(0,4).arrayBuffer()).getUint32(0);
+    return ({0x7f454c46:"ELF",0x53434500:"SCE",0x504f4435:"POD5"})[magic] || "unknown";
+  };
+  const separate=map.get("eboot.bin.elf");
+  const exe=await kind(separate)==="ELF" ? separate : map.get("eboot.bin");
   if(!exe)throw Error();
-  const elf=new DataView(await exe.slice(0,4).arrayBuffer()).getUint32(0)===0x7f454c46;
-  const ref=matches(elf?"eboot.bin.elf":"eboot.bin",await digest(exe));
-  lines.push(elf ? (ref ? "Executable matches US "+ref : "Executable differs from both US builds. Separate code mapping needed.")
-                 : (ref ? "Container matches US "+ref : "Container differs. Executable match unknown."));
-  for(const key of ["language.pod","sce_module/libc.suprx","sce_module/libfios2.suprx","sce_module/libult.suprx"]){
-    const path=map.has(key+".elf")?key+".elf":key, file=map.get(path);
-    const result=file && matches(path,await digest(file));
-    lines.push(key+" · "+(!file?"unavailable":result?"matches US "+result:"different bytes"));
+  const format=await kind(exe);
+  lines.push("Program · "+exe.size+" bytes · "+format);
+  if(format==="ELF" || format==="SCE"){
+    const ref=matches(format==="ELF"?"eboot.bin.elf":"eboot.bin",await digest(exe));
+    if(format==="ELF")lines.push(ref ? "Executable matches US "+ref : "Executable differs from both US builds. Layout unverified.");
+    else lines.push(ref ? "Container matches US "+ref : "Container differs. Executable match unknown.");
+  }else{
+    lines.push("Executable match unknown. This may be a raw backup. No comparable ELF or SCE header found.");
   }
+  for(const key of ["language.pod","sce_module/libc.suprx","sce_module/libfios2.suprx","sce_module/libult.suprx"]){
+    const pod=key==="language.pod", extra=map.get(key+".elf");
+    const file=!pod && await kind(extra)==="ELF" ? extra : map.get(key);
+    if(!file){lines.push(key+" · unavailable");continue}
+    const type=await kind(file);
+    const comparable=pod ? type==="POD5" : type==="SCE" || type==="ELF";
+    const ref=comparable && matches(type==="ELF"?key+".elf":key,await digest(file));
+    lines.push(key+" · "+file.size+" bytes · "+type+" · "+
+      (!comparable?"format not comparable":ref?"matches US "+ref:"different bytes"));
+  }
+  if(format!=="ELF")lines.push("If you already have a matching folder with eboot.bin.elf and sce_sys, check that folder separately. Otherwise, share this summary as is.");
   return lines.join("\n");
 }
 const folder=document.querySelector("#folder"), report=document.querySelector("#report"), copy=document.querySelector("#copy");
