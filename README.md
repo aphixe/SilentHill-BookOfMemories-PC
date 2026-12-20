@@ -7,7 +7,9 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.22** — [Invert the right stick Y axis and use L3/R3 for the camera](#experimental-third-person-camera). The launcher also includes an experimental [Unlock Zones 1–100 cheat](#music-and-optional-cheats). **Back up your Saves folder before using it.**
+**New in v0.3.23** — [European v1.00 installation](#installing-the-european-edition).
+
+**Also available** — [Invert the right stick Y axis and use L3/R3 for the camera](#experimental-third-person-camera). The launcher also includes an experimental [Unlock Zones 1–100 cheat](#music-and-optional-cheats). **Back up your Saves folder before using it.**
 
 Try the [experimental third-person camera](#experimental-third-person-camera). Press **F3** to switch views. The original overhead camera remains the default.
 
@@ -36,7 +38,7 @@ Known problems:
 
 ## Update 1.01 and DLC support
 
-Setup always needs your US base game (`PCSE00011` v1.00). Starting with [v0.3.12](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.12), you can also select your v1.01 update and Expansion Pack in **Update and Expansion Pack**.
+Europe supports v1.00 only. The update and Expansion Pack require your US base game (`PCSE00011` v1.00). Starting with [v0.3.12](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.12), you can also select your v1.01 update and Expansion Pack in **Update and Expansion Pack**.
 
 | To play | US update v1.01 | Expansion Pack |
 |---|---|---|
@@ -54,12 +56,18 @@ Follow [issue #5](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/
 
 - 64-bit Windows 10 or 11, or 64-bit Linux such as SteamOS, and a GPU with Vulkan drivers
 - About 5 GB of free disk space during setup for the base game or 8 GB with the update
-- **Your copy of the game**: the US release, title ID `PCSE00011`, version 1.00, as a folder copied from `ux0:app/PCSE00011`
-  on your Vita. Its folder holds `eboot.bin`. Setup checks the base executable and any selected update against the
-  [supported US versions](packs/PCSE00011/pack.toml).
+- **Your copy of the game** in a folder with `eboot.bin` and `sce_sys/param.sfo`. Setup verifies the executable against the [US](packs/PCSE00011/pack.toml) or [European](packs/PCSB00115/pack.toml) pack.
 - **Sony's Vita firmware**, either of:
   - the firmware update file (`PSP2UPDAT.PUP` or `PSVUPDAT.PUP`) from Sony's PS Vita system software update page
   - a [Vita3K](https://github.com/Vita3K/Vita3K) folder with the firmware installed
+
+## Installing the European edition
+
+1. Use a Setup build that lists Europe (`PCSB00115`) under **Your game**. Choose a separate install folder to keep US saves and settings separate.
+2. Select your Vita firmware file or the Vita3K folder containing `os0` and `vs0`.
+3. Under **Your game**, select your extracted `ux0/app/PCSB00115` base folder or an existing Project Nativ `dump/decrypted/PCSB00115/app0` folder. Confirm **Europe PCSB00115 v1.00**. A package file, update or DLC folder cannot serve as the base game.
+4. You do not need Project Nativ or a separate ELF. For Vita3K, keep the matching license under `ux0/license/app/PCSB00115` or select your own .rif or work.bin under **Base game license**. Never post license files in an issue.
+5. Leave the update, Expansion Pack and license fields empty. Click **Install**, wait for compilation to finish, then click **PLAY**.
 
 ## Install
 
@@ -115,7 +123,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.22 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.22). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.23 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.23). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -159,17 +167,17 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 ## Game language
 
-1. Back up **Saves**, then rebuild with the [v0.3.22 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.22) and your US game backup. Reselect any update and DLC you use.
+1. Back up **Saves**, then rebuild with the [v0.3.23 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.23) and your game backup. Reselect any update and DLC you use.
 2. Start the game, press **F10** and open **Game → Language**. Choose **French**, **Spanish**, **Portuguese (Brazil)**, **German**, **Italian** or **Japanese**.
 3. Quit and relaunch the game to apply the saved choice. Choose **Automatic (English)** and restart to switch back.
 
 **Japanese** needs a font with Japanese characters. On Windows, the game detects Noto Sans JP if installed as NotoSansJP-VF.ttf in Windows Fonts. On either platform, you can put a Noto Sans JP TrueType font in the Game folder as **NotoSansJP-Regular.ttf**. Restart the game for the option to appear.
 
-These options use the translations in your US backup (PCSE00011). Some prompts may remain in English. Voice language follows the game’s own selection. The launcher and F10 menu stay in English. The European edition is currently unsupported.
+These options use the translations in your game backup. Some prompts may remain in English. Voice language follows the game’s own selection. The launcher and F10 menu stay in English.
 
 ### European compatibility check
 
-Owners of the European edition (PCSB00115) can help investigate compatibility without a US copy. This offline check compares local files with known US builds. It does not enable EU play.
+For normal play, follow the [European installation instructions](#installing-the-european-edition). If Setup rejects your copy, this optional offline checker can help identify a different build.
 
 1. Open the [checker on GitHub](https://github.com/aphixe/SilentHill-BookOfMemories-PC/blob/main/tools/BookOfMemories-RegionCheck.html) and click **Download raw file** (down arrow). Open the saved HTML file in Chrome or Edge on your computer.
 2. Choose the **PCSB00115** folder from your Vita3K installation containing **eboot.bin**, **language.pod** and **sce_sys**. The browser may label this step “Upload”. The checker runs locally and sends nothing over the network.

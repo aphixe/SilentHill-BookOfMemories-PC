@@ -1,4 +1,4 @@
-"""Validate the player's US backups and import them into setup's private build folder."""
+"""Validate the player's US or European backups and import them into setup's private build folder."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -14,6 +14,8 @@ import packs
 from vitadecrypt.game import convert_game
 
 TITLE = "PCSE00011"
+EU = "PCSB00115"
+EU_GAME_ID = "EP0101-PCSB00115_00-SILENTHILLBOOKOM"
 GAME_ID = "UP0101-PCSE00011_00-SILENTHILLBOOKOM"
 ADDON = "SILENTHILLBOOKD1"
 DLC_ID = "UP0101-PCSE00011_00-" + ADDON
@@ -70,7 +72,7 @@ def prepare_text(app, fs):
     index, _, names_size = struct.unpack_from("<III", data, 264)
     names = index + 28 * count
     if index < 276 or names + names_size != len(data):
-        raise ValueError("Unexpected US language.pod directory")
+        raise ValueError("Unexpected language.pod directory")
     entries = {}
     for pos in range(index, names, 28):
         name, size, start = struct.unpack_from("<III", data, pos)
@@ -105,12 +107,16 @@ def find_copy(folder, kind):
         label = "US Expansion Pack (SILENTHILLBOOKD1)"
     else:
         paths = [root, root / TITLE]
-        label = "US base game v1.00" if kind == "game" else "US update v1.01"
+        if kind == "game":
+            paths.append(root / EU)
+        label = "US or European base game v1.00" if kind == "game" else "US update v1.01"
     for path in paths:
         info = packs.folder_identity(str(path))
         if not info:
             continue
         category, title, version, _, content = info
+        if kind == category == "game" and title == EU and version == "1.00" and content == EU_GAME_ID and (path / "eboot.bin").is_file():
+            return path
         if category != kind or title != TITLE:
             continue
         if kind == "addon":
@@ -119,7 +125,7 @@ def find_copy(folder, kind):
         elif (version == ("1.00" if kind == "game" else "1.01") and content == GAME_ID
               and (path / "eboot.bin").is_file()):
             return path
-    raise ValueError(f"Choose the {label} folder for {TITLE}, including sce_sys/param.sfo.")
+    raise ValueError(f"Choose the {label} folder, including sce_sys/param.sfo.")
 
 
 def dlc_license(folder, explicit=None):
@@ -145,6 +151,8 @@ def select(game, patch=None, dlc=None, license_file=None):
     if license_file and not dlc:
         raise ValueError("Select the Expansion Pack folder or clear the DLC license.")
     base = find_copy(game, "game")
+    if packs.folder_identity(str(base))[1] == EU and (patch or dlc or license_file):
+        raise ValueError("Europe v1.00 requires empty update and DLC fields.")
     update = find_copy(patch, "update") if patch else None
     addon = find_copy(dlc, "addon") if dlc else None
     return base, update, addon, dlc_license(addon, license_file) if addon else None
@@ -160,33 +168,66 @@ def prepare_dlc(folder, license_file, destination):
         destination.write_bytes(data)
 
 
-def install(game, patch=None, dlc=None, license_file=None):
+def eu_base_license(base, explicit=None):
+    if explicit:
+        candidates = [Path(explicit)]
+    else:
+        candidates = [base / "sce_sys/package/work.bin"]
+        if base.name.lower() == "app0":
+            candidates.append(base.parent / "license.rif")
+        if base.parent.name.lower() == "app":
+            candidates.extend((base.parents[1] / "license/app" / EU).glob("*.rif"))
+    for path in candidates:
+        if path.is_file() and packs.licence_content_id(str(path)) == EU_GAME_ID:
+            return path
+    if explicit:
+        raise ValueError("Choose a matching PCSB00115 base game license.")
+
+
+def install(game, patch=None, dlc=None, license_file=None, base_license=None):
     base, update, addon, license_path = select(game, patch, dlc, license_file)
-    work = Path(vr.DUMP) / "decrypted" / TITLE
+    title = packs.folder_identity(str(base))[1]
+    if base_license and title != EU:
+        raise ValueError("The base license field is for PCSB00115.")
+    eu_license = eu_base_license(base, base_license) if title == EU else None
+    work = Path(vr.DUMP) / "decrypted" / title
+    if work.resolve().is_relative_to(base) or base.is_relative_to(work.resolve()):
+        raise ValueError("Select an installation folder separate from the source game.")
     work.mkdir(parents=True, exist_ok=True)
     marker = work / "expansion.dat"
     marker.unlink(missing_ok=True)
     if addon:
         prepare_dlc(addon, license_path, marker)
-    versions = vr.packconf.read(str(ROOT / "packs" / TITLE / "pack.toml"))[1]
+    versions = vr.packconf.read(str(ROOT / "packs" / title / "pack.toml"))[1]
     for folder, mount, version in [(base, "app0", "1.00"), (update, "patch0", "1.01")]:
         if not folder:
             # A retry can reuse setup's temporary library after a failed build.
             vr.rmtree(str(work / mount))
             continue
-        vr.run(vr.SELF + ["add", str(folder), "--no-build"])
+        if title == EU and (folder / "eboot.bin.elf").is_file():
+            # Existing Project Nativ app0. Work on a private copy for packaging.
+            if vr.sha256(str(folder / "eboot.bin.elf")) != versions[version]["sha256"]:
+                raise ValueError("Unexpected European executable. Choose PCSB00115 v1.00.")
+            vr.rmtree(str(work / mount))
+            shutil.copytree(folder, work / mount)
+        else:
+            args = vr.SELF + ["add", str(folder), "--no-build"]
+            if eu_license:
+                args += ["--license", str(eu_license)]
+            vr.run(args)
         if vr.sha256(str(work / mount / "eboot.bin.elf")) != versions[version]["sha256"]:
-            raise ValueError(f"Unexpected executable for {TITLE} v{version}. Check your backup.")
-    vr.run(vr.SELF + ["import", TITLE])
+            raise ValueError(f"Unexpected executable for {title} v{version}. Check your backup.")
+    vr.run(vr.SELF + ["import", title])
     expected = "1.01" if update else "1.00"
     if (work / "version").read_text().strip() != expected:
         raise ValueError(f"Import did not select the requested game version {expected}.")
-    print(f"Selected {TITLE} v{expected}, Expansion Pack {'enabled' if addon else 'off'}.")
+    print(f"Selected {title} v{expected}, Expansion Pack {'enabled' if addon else 'off'}.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game")
+    parser.add_argument("--base-license")
     parser.add_argument("--patch")
     parser.add_argument("--dlc")
     parser.add_argument("--dlc-license", dest="license_file")

@@ -22,6 +22,7 @@
 #include <vector>
 #include <zlib.h>
 #include "imgui.h"
+#include "region_check.h"
 #include "platform.h"
 
 namespace fs = std::filesystem;
@@ -40,7 +41,7 @@ extern const char *const APP_TITLE = "Silent Hill: Book of Memories";
 #ifndef APP_VERSION
 #define APP_VERSION "dev"
 #endif
-static const char *const TITLE_ID = "PCSE00011";
+static const char *const US_ID = "PCSE00011", *const EU_ID = "PCSB00115";
 #ifdef _WIN32
 static const char *const LAUNCHER_NAME = "Silent Hill Book of Memories.exe";
 #else
@@ -278,27 +279,44 @@ static Check check_firmware(const std::string &s) {
 	if (fs::is_directory(p / "os0" / "us", ec) && fs::is_directory(p / "vs0" / "sys" / "external", ec)) return {true, "Vita3K folder with firmware"};
 	return {false, "That folder has no os0 and vs0 folders. In Vita3K, install the firmware first, then choose the folder holding them."};
 }
-static std::string game_root(const std::string &s) {   // the folder holding eboot.bin: the one chosen, or the PCSE00011 inside it
+static std::string game_root(const std::string &s) {
+	if (s.empty()) return {};
 	std::error_code ec;
 	fs::path p = P(s);
 	if (fs::is_regular_file(p / "eboot.bin", ec)) return s;
-	if (fs::is_regular_file(p / TITLE_ID / "eboot.bin", ec)) return S(p / TITLE_ID);
-	return "";
+	std::string found;
+	for (auto id : {US_ID, EU_ID}) for (auto dir : {p / id, p / id / "app0"}) {
+		if (!fs::is_regular_file(dir / "eboot.bin", ec)) continue;
+		if (!found.empty()) return {};
+		found = S(dir);
+	}
+	if (found.empty() && fs::is_regular_file(p / "app0/eboot.bin", ec)) return S(p / "app0");
+	return found;
+}
+static std::string base_title(const std::string &s) {
+	auto r = game_root(s);
+	if (r.empty()) return {};
+	region::Header h(P(r) / "sce_sys" / "param.sfo", 65536);
+	auto id = h.field("TITLE_ID"), ver = h.field("APP_VER");
+	if ((id != US_ID && id != EU_ID) || h.field("CATEGORY") != "gd" ||
+	    (ver != "01.00" && ver != "1.00") ||
+	    h.field("CONTENT_ID") != std::string(id == US_ID ? "UP0101-" : "EP0101-") + id + "_00-SILENTHILLBOOKOM") return {};
+	return id;
 }
 static Check check_game(const std::string &s) {
-	if (s.empty()) return {false, "Choose your copy of the game: the PCSE00011 folder from ux0:app, which holds eboot.bin."};
-	std::string r = game_root(s);
-	if (r.empty()) return {false, "That folder has no eboot.bin. Choose the PCSE00011 folder from ux0:app."};
-	std::vector<unsigned char> sfo;
-	if (read_all(P(r) / "sce_sys" / "param.sfo", &sfo) && std::search(sfo.begin(), sfo.end(), TITLE_ID, TITLE_ID + strlen(TITLE_ID)) == sfo.end())
-		return {false, "That is a different game. This port needs the US release, PCSE00011."};
-	return {true, "Silent Hill: Book of Memories (PCSE00011)"};
+	auto id = base_title(s);
+	if (id.empty()) return {false, "Choose one v1.00 base folder containing eboot.bin and sce_sys: US PCSE00011 or Europe PCSB00115."};
+	std::error_code ec;
+	if (id == EU_ID && fs::file_size(P(game_root(s)) / "eboot.bin", ec) != 3807536)
+		return {false, "Unexpected EU executable size. Choose the original PCSB00115 v1.00 folder."};
+	return {true, id == EU_ID ? "Europe PCSB00115 v1.00" : "US PCSE00011 v1.00"};
 }
 static bool installed_at(const fs::path &root) { std::error_code ec; return fs::is_regular_file(root / "Game" / "launch.cfg", ec); }
 
 struct Extras {
-	std::string patch, dlc, license;
-	Check check() const {
+	std::string patch, dlc, license, base_license;
+	Check check(bool eu) const {
+		if (eu) return patch.empty() && dlc.empty() && license.empty() ? Check{true, "Europe v1.00 base game"} : Check{false, "Clear the update, DLC and license fields for Europe v1.00."};
 		std::error_code ec;
 		if (!dlc.empty() && patch.empty()) return {false, "The Expansion Pack requires the US v1.01 update. Choose a patch or clear the DLC field."};
 		if (!license.empty() && dlc.empty()) return {false, "Choose the Expansion Pack folder or clear the license field."};
@@ -431,19 +449,21 @@ static void install_thread(Job *jp, Footer f) {
 	else if (!tool({py, S(work / "releases" / "vita3k_firmware.py"), j.firmware, S(work / "dump")}, "Reading the firmware")) return;
 
 	step(S_DECRYPT);
+	const auto title = base_title(j.game);
 	std::vector<std::string> content{py, S(work / "releases" / "game_content.py"), game_root(j.game)};
+	if (!j.extras.base_license.empty()) content.insert(content.end(), {"--base-license", j.extras.base_license});
 	if (!j.extras.patch.empty()) content.insert(content.end(), {"--patch", j.extras.patch});
 	if (!j.extras.dlc.empty()) content.insert(content.end(), {"--dlc", j.extras.dlc});
 	if (!j.extras.license.empty()) content.insert(content.end(), {"--dlc-license", j.extras.license});
 	if (!tool(content, "Importing your game and selected content")) return;
 	step(S_RECOMPILE);
-	if (!tool({py, driver, "analyze", TITLE_ID}, "Analyzing the game's code")) return;
-	if (!tool({py, driver, "recompile", TITLE_ID}, "Recompiling the game's code")) return;
+	if (!tool({py, driver, "analyze", title}, "Analyzing the game's code")) return;
+	if (!tool({py, driver, "recompile", title}, "Recompiling the game's code")) return;
 	step(S_COMPILE);
 	j.part = 0;
-	if (!tool({py, driver, "build", TITLE_ID}, "Compiling the game")) return;
+	if (!tool({py, driver, "build", title}, "Compiling the game")) return;
 	step(S_FINISH);
-	if (!tool({py, S(work / "releases" / "make_portable.py"), S(j.target)}, "Making the portable folder")) return;
+	if (!tool({py, S(work / "releases" / "make_portable.py"), S(j.target), title}, "Making the portable folder")) return;
 
 	// the launcher: this program without the payload, with the icon from the player's own copy
 	fs::path launcher = j.target / P(LAUNCHER_NAME);
@@ -528,6 +548,13 @@ static std::string g_pre_target, g_pre_firmware, g_pre_game;   // (without --ins
 static Extras g_pre_extras;
 static bool g_auto_play;   // --play: straight into the game, for a shortcut or a Steam entry
 int app_command_line(int argc, char **argv) {
+	if (argc >= 2 && std::string(argv[1]) == "--check-compatibility") {
+		if (argc != 3) return 2;
+		auto result = region::inspect(P(argv[2]));
+		fprintf(stdout, "%s\nInstaller base selection: %s\n", result.report.c_str(),
+		        check_game(argv[2]).ok ? "accepted" : "unavailable");
+		return result.identified ? 0 : 2;
+	}
 #ifdef BOM_ROOM_QA
     if(argc==5 && std::string(argv[1])=="--room-test"){
         const auto root=P(argv[2]);
@@ -559,10 +586,10 @@ int app_command_line(int argc, char **argv) {
 		else if (a == "--target") target = next();
 		else if (a == "--firmware") firmware = next();
 		else if (a == "--game") game = next();
-		else if (a == "--patch" || a == "--dlc" || a == "--dlc-license") {
+		else if (a == "--patch" || a == "--dlc" || a == "--dlc-license" || a == "--base-license") {
 			std::string value = next();
 			if (value.empty() || value.rfind("--", 0) == 0) return 2;
-			(a == "--patch" ? extras.patch : a == "--dlc" ? extras.dlc : extras.license) = value;
+			(a == "--patch" ? extras.patch : a == "--dlc" ? extras.dlc : a == "--base-license" ? extras.base_license : extras.license) = value;
 		}
 		else if (a == "--no-shortcut") shortcut = false;
 		else if (a == "--export") export_to = next();
@@ -586,7 +613,7 @@ int app_command_line(int argc, char **argv) {
 	if (install) {
 		Footer f;
 		if (!read_footer(exe, &f) || !check_firmware(firmware).ok || !check_game(game).ok || target.empty()) return 2;
-		Check c = extras.check();
+		Check c = extras.check(base_title(game) == EU_ID);
 		if (!c.ok) { fprintf(stderr, "%s\n", c.text.c_str()); return 2; }
 		start_install(P(target), firmware, game, extras, shortcut, f);
 		g_job->thread.join();
@@ -608,7 +635,7 @@ static fs::path g_root;
 static Footer g_footer;
 static bool g_has_payload;
 static char g_target[1024], g_firmware[1024], g_game_path[1024];
-static char g_patch[1024], g_dlc[1024], g_license[1024];
+static char g_patch[1024], g_dlc[1024], g_license[1024], g_base_license[1024];
 static bool g_shortcut = true;
 static std::string g_status;
 static bool g_status_bad;
@@ -684,6 +711,7 @@ void app_init() {
 	if (!g_pre_target.empty()) snprintf(g_target, sizeof g_target, "%s", g_pre_target.c_str());
 	snprintf(g_firmware, sizeof g_firmware, "%s", g_pre_firmware.c_str());
 	snprintf(g_game_path, sizeof g_game_path, "%s", g_pre_game.c_str());
+	snprintf(g_base_license, sizeof g_base_license, "%s", g_pre_extras.base_license.c_str());
 	snprintf(g_patch, sizeof g_patch, "%s", g_pre_extras.patch.c_str());
 	snprintf(g_dlc, sizeof g_dlc, "%s", g_pre_extras.dlc.c_str());
 	snprintf(g_license, sizeof g_license, "%s", g_pre_extras.license.c_str());
@@ -781,7 +809,7 @@ static void extra_row(const char *label, char (&path)[1024], const char *prompt,
 	path_row("##path", path, sizeof path, 2, width);
 	ImGui::SameLine();
 	if (ImGui::Button("Browse...", ImVec2(width, 0))) {
-		std::string s = file ? plat::pick_file(prompt, "DLC license", "*.*") : plat::pick_folder(prompt);
+		std::string s = file ? plat::pick_file(prompt, "Game license", "*.*") : plat::pick_folder(prompt);
 		if (!s.empty()) snprintf(path, sizeof path, "%s", s.c_str());
 	}
 	ImGui::SameLine();
@@ -832,25 +860,42 @@ static void page_setup() {
 	{
 		begin_card("game");
 		heading("3.  Your game");
+		static std::string report;
+		bool selected_folder = false;
 		path_row("##game", g_game_path, sizeof g_game_path, 1, bw);
+		if (ImGui::IsItemEdited()) report.clear();
 		ImGui::SameLine();
 		if (ImGui::Button("Browse...##g", ImVec2(bw, 0))) {
-			std::string s = plat::pick_folder("Choose your PCSE00011 folder, the one holding eboot.bin");
-			if (!s.empty()) snprintf(g_game_path, sizeof g_game_path, "%s", s.c_str());
+			std::string s = plat::pick_folder("Choose the game folder (US or Europe v1.00)");
+			if (!s.empty()) {
+				snprintf(g_game_path, sizeof g_game_path, "%s", s.c_str());
+				report.clear();
+				selected_folder = true;
+			}
 		}
 		Check c = check_game(g_game_path);
-		if (g_game_path[0]) dot_text(c.ok ? GOOD : BAD, c.text); else dim(c.text.c_str());
+		if (ImGui::Button("Check compatibility") || (selected_folder && !c.ok))
+			report = region::inspect(P(g_game_path)).report;
+		if (!report.empty()) {
+			if (ImGui::Button("Copy report")) ImGui::SetClipboardText(report.c_str());
+			ImGui::TextWrapped("%s", report.c_str());
+		}
+		if (g_game_path[0]) dot_text(c.ok ? GOOD : BAD, c.text);
+		else if (!g_game_path[0]) dim(c.text.c_str());
+		if (base_title(g_game_path) == EU_ID)
+			extra_row("Base game license (auto-detect if blank)", g_base_license, "Choose your European base game .rif or work.bin", true);
 		end_card();
 	}
 	begin_card("extras");
 	heading("4.  Update and Expansion Pack (optional)");
-	dim("Leave these blank for the base game. The Expansion Pack requires the v1.01 update.");
-	extra_row("US update v1.01", g_patch, "Choose the patch/PCSE00011 folder");
-	extra_row("Expansion Pack", g_dlc, "Choose your DLC backup or SILENTHILLBOOKD1 folder");
+	bool eu = base_title(g_game_path) == EU_ID;
+	dim(eu ? "Europe supports the base game only. Leave these fields blank." : "Leave these blank for the base game. The Expansion Pack requires the v1.01 update.");
+	if (!eu || g_patch[0]) extra_row("US update v1.01", g_patch, "Choose the patch/PCSE00011 folder");
+	if (!eu || g_dlc[0]) extra_row("Expansion Pack", g_dlc, "Choose your DLC backup or SILENTHILLBOOKD1 folder");
 	if (g_dlc[0] || g_license[0])
 		extra_row("DLC license (leave blank to detect automatically)", g_license, "Choose your Expansion Pack .rif or work.bin", true);
-	Extras extras{g_patch, g_dlc, g_license};
-	Check selected = extras.check();
+	Extras extras{g_patch, g_dlc, g_license, eu ? g_base_license : ""};
+	Check selected = extras.check(eu);
 	dot_text(selected.ok ? GOOD : BAD, selected.text);
 	end_card();
 	ImGui::Spacing();

@@ -1,0 +1,20 @@
+# Silent Hill: Book of Memories (PCSB00115, EU)
+NAME = "Silent Hill: Book of Memories"
+REGION = "EU"
+# F10 > Game offers these alongside the default English on EU builds.
+LANGUAGES = "french spanish portuguese_br german italian japanese"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libult libscemp4"
+# Warm recorded variants from shaders.txt and local play. Predicting every
+# unrelated fragment program can build thousands of pipelines during the intro.
+# The full-size linear F16 G-buffer contains packed color bytes.
+RUN_ENV = "RECOMP_IO_OPEN_DELAY_MS=30 RECOMP_SHADER_PREDICT=0 RECOMP_GPU_PACKED_F16=960x544"
+TEST_ENV = "RECOMP_CLOCK=fixed RECOMP_STALL_PROF=2000"
+TEST_INPUT = "2400-2405:4000,2490-2495:4000,2580-2585:4000,2670-2675:4000,2760-2765:4000,2850-2855:4000,2940-2945:4000,3030-3035:4000,3120-3125:4000,3210-3215:4000,3300-3305:4000,3390-3395:4000,3480-3485:4000,3570-3575:4000,3660-3665:4000,3750-3755:4000,3840-3845:4000,3930-3935:4000,4020-4025:4000,4110-4115:4000,4200-4205:4000,4290-4295:4000,4380-4385:4000,4470-4475:4000,4560-4565:4000,4650-4655:4000,4740-4745:4000,4830-4835:4000,4920-4925:4000,5010-5015:4000,5100-5105:4000,5190-5195:4000,5280-5285:4000,5370-5375:4000,5460-5465:4000,5550-5555:4000,5640-5645:4000,5730-5735:4000,5820-5825:4000,5910-5915:4000,6000-6005:4000,6090-6095:4000,6180-6185:4000,6270-6275:4000,6360-6365:4000,6450-6455:4000,6540-6545:4000,6630-6635:4000,6720-6725:4000,6810-6815:4000,6900-6905:4000,6990-6995:4000,7080-7085:4000,7170-7175:4000,7260-7265:4000,7350-7355:4000,7440-7445:4000,7530-7535:4000,7620-7625:4000,7710-7715:4000,7800-7805:4000,7890-7895:4000,7980-7985:4000,8070-8075:4000,8160-8165:4000,8250-8255:4000,8340-8345:4000,8430-8435:4000,8520-8525:4000,8610-8615:4000,8700-8705:4000,8790-8795:4000,8880-8885:4000,8970-8975:4000"
+TEST_FRAMES = 900
+
+[versions."1.00"]
+sha256 = "8bed0839970fedc848357026374463e425a111355c8e02ece859d93176dec62d"
+status = "supported"
+HOOKS = "0x8119744c:sh_logo_thread 0x81274f08:sh_render_gate 0x8127569e:sh_render_gate 0x812742ac:sh_render_gate 0x81274382:sh_render_gate 0x81275082:sh_render_gate 0x81279234:sh_render_gate 0x811975ca:sh_loading_end 0x8123e01a:sh_t_cache 0x8123db86:sh_t_uncache 0x811970ce:sh_t_prep 0x81197636:sh_t_start 0x811969f2:sh_t_thread 0x81320fc6:sh_type_compare"
+IHOOKS = "0x8107564a:sh_health 0x81157b68:sh_zones 0x8112eed2:sh_ammo 0x811a6954:sh_view 0x81369ee8:sh_solver_entries 0x8112e0f0:sh_wear 0x8112ed6e:sh_wear 0x8112ee60:sh_wear 0x811975c0:sh_logo_done 0x81274cf6:sh_vertex_reserve 0x81274e66:sh_fragment_reserve 0x81274d36:sh_vertex_param_base 0x81274e96:sh_fragment_param 0x81274c08:sh_fragment_cache 0x81274c18:sh_fragment_bind 0x81279094:sh_batch_count 0x8127945a:sh_draw_gate 0x81279466:sh_draw_enabled"
+GAME_ADDRS = "optional_query_lr=0x813cef9b optional_query_bad_target=0x7ef80000 type_query_lr=0x8132104f object_cleanup_callback_lr=0x8112f3a1 local_player=0x81f8e8d8 attributes=0x18650 attribute_targets=0x816a9c88 hands=0x1787c condition=0x67c karma=0x17948 hud=0x81beeba0 karma_display=0x811ab1f4 health=0x1792c music_fn=0x8134e0ae music_name=0x815b3220 audio_manager=0x816b208c logo_active=0x8178f214 render_depth=0x816aba2c render_owner=0x81d224e8 loading_texture=0x81beb77c loading_stop=0x816aad24 gfx_context=0x816b0f3c vertex_slot=0x81d8a8cc fragment_slot=0x81d8a8d0"

@@ -13,7 +13,9 @@ sys.path.insert(0, HERE)
 from pathlib import Path
 from game_content import prepare_text, ADDON, DLC_HASH, sha256  # noqa: E402
 
-TITLE = "PCSE00011"
+TITLE = sys.argv[2] if len(sys.argv) > 2 else "PCSE00011"
+if TITLE not in ("PCSE00011", "PCSB00115"):
+    sys.exit("Unsupported game region")
 target = os.path.abspath(sys.argv[1])
 g = vitarecomp.Game(TITLE, "run")
 patched = g.VERSION == "1.01"

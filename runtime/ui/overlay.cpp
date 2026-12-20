@@ -283,7 +283,7 @@ static const char *const g_shortcuts[][3] = {
 };
 static bool is_book_of_memories() {
 	const char *title = std::getenv("RECOMP_TITLE");
-	return title && !std::strcmp(title, "PCSE00011");
+	return title && (!std::strcmp(title, "PCSE00011") || !std::strcmp(title, "PCSB00115"));
 }
 extern "C" float window_book_stick_sensitivity(void);
 static void book_camera_option(const char *label, const char *key) {

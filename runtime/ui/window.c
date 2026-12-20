@@ -125,7 +125,7 @@ extern int display_pstv_active(void);
 static volatile int cursor_lock;
 static int book_controls(void) {
 	const char *title = getenv("RECOMP_TITLE");
-	return title && !strcmp(title, "PCSE00011");
+	return title && (!strcmp(title, "PCSE00011") || !strcmp(title, "PCSB00115"));
 }
 static volatile int cur_mode;              /* 0 off, 1 front (LB held), 2 rear (RB held) */
 static volatile int cur_down, cur_x[2] = {960, 960}, cur_y[2] = {544, (REAR_Y0 + REAR_Y1) / 2};

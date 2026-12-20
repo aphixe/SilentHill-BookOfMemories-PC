@@ -22,7 +22,7 @@ extern "C"
 int book_text_available(const char *key);
 static inline int game_language_allowed(const char *key) {
 	const char *title = getenv("RECOMP_TITLE");
-	if (title && !strcmp(title, "PCSE00011") && !book_text_available(key)) return 0;
+	if (title && (!strcmp(title, "PCSE00011") || !strcmp(title, "PCSB00115")) && !book_text_available(key)) return 0;
 	const char *l = getenv("RECOMP_GAME_LANGUAGES"); size_t n = strlen(key);
 	for (const char *p = l; p && *p; ) { const char *e = strchr(p, ','); size_t m = e ? (size_t)(e - p) : strlen(p); if (m == n && !strncmp(p, key, n)) return 1; p = e ? e + 1 : p + m; }
 	return 0;
