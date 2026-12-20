@@ -19,8 +19,12 @@ Try the [experimental third-person camera](#experimental-third-person-camera). P
 
 ## Status
 
-This is an early port. Windows is tested on one PC. Linux has run only in a test setup, not yet on a real Steam Deck. The game runs from the menus into gameplay, with sound, saves, controller
+This is an early port. Windows testing covered one PC. The game runs from the menus into gameplay, with sound, saves, controller
 support and keyboard and mouse controls. Expect bugs and possible crashes, and keep a copy of your saves.
+
+**Linux testing (Ubuntu under WSL 2)** — The [v0.3.24 Linux installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.24) successfully installed the European v1.01 update and Expansion Pack DLC (PCSB00115). The game opened the DLC data, loaded a copied save and reached Zone 1. The test ran for 7,800 frames without crashing.
+
+WSL used llvmpipe for software Vulkan rendering. Hardware-accelerated Linux performance and Steam Deck gameplay remain unverified.
 
 | Works | Details |
 |---|---|
