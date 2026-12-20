@@ -92,6 +92,8 @@ void book_text_init(void) {
 	if (title && (!strcmp(title,"PCSE00011") || !strcmp(title,"PCSB00115"))) {
 		const char *options = getenv("SH_EARLY_REWARDS");
 		if (options) reward_mask = atoi(options) & 15;
+		const char *free_shop = getenv("SH_FREE_SHOP");
+		if (free_shop && !strcmp(free_shop, "1")) reward_mask |= 16;
 	}
 	if (!title || strcmp(title, "PCSE00011")) return;
 	const char *font = "NotoSansJP-Regular.ttf";

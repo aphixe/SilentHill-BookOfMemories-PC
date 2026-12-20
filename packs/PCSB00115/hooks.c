@@ -207,9 +207,11 @@ void recomp_ihook_sh_view(Cpu *c, int reg) {
 	memcpy(G(view + 0x1c), rotation, sizeof rotation);
 }
 
+#include "book_shop.h"
 extern void sh_room_poll(Cpu *c);
 static void sh_player_poll(Cpu *c) {
 	if (!c->stop) sh_room_poll(c);
+	shop_poll(cheats.player);
 	if (cheats.attributes && cheats.targets) sh_apply_attributes();
 	if (cheats.lock) sh_lock_karma(c);
 	if (!c->stop) sh_music_poll(c);
@@ -226,6 +228,7 @@ __attribute__((constructor)) static void sh_init_addresses(void) {
 	const char *wear = getenv("SH_INFINITE_DURABILITY");
 	const char *karma = getenv("SH_LOCK_KARMA");
 	cheats.player = game_addr("local_player");
+	shop_init();
 	const char *ammo = getenv("SH_UNLIMITED_AMMO");
 	static const char *keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
 	                             "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};

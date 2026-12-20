@@ -49,12 +49,20 @@ static int reward_equipment(char *data, unsigned mask) {
 		unsigned type = !strncmp(fields[6], "\"weapon\",", 9) ? 1 :
 		                !strncmp(fields[6], "\"artifact\",", 11) ? 2 :
 		                !strncmp(fields[6], "\"item\",", 7) ? 4 : 0;
-		if (!(type & mask)) continue;
+		int edits = 0;
+		if (mask & 16) {
+			char *price = fields[n-13], *end_price = fields[n-12]-1;
+			if (end_price-price >= 2 && *price == '"' && end_price[-1] == '"') { price++; end_price--; }
+			if (end_price > price && price+strspn(price,"0123456789") == end_price && *price != '0') {
+				memset(price, '0', end_price-price);
+				edits++;
+			}
+		}
+		if (!(type & mask)) { changed += edits; continue; }
 		/* Expansion rows have two additional columns before these fields. */
 		char *floor = fields[n-14], *end = fields[n-13]-1;
 		char *shop = fields[n-9], *stop = fields[n-8]-1;
 		if (stop-shop>=2 && *shop=='"' && stop[-1]=='"') { shop++; stop--; }
-		int edits = 0;
 		if (end > floor && end-floor <= 4 && floor+strspn(floor,"0123456789") == end && atoi(floor)>1) {
 			memset(floor, '0', end-floor);
 			end[-1] = '1';
@@ -97,7 +105,7 @@ static void reward_load(int fd, const char *name, RewardTable **head) {
 			if (!leaf) continue;
 			leaf++;
 			int accessory=!strcasecmp(leaf,"accessories.csv") || !strcasecmp(leaf,"accessories1.csv");
-			if (accessory ? !(reward_mask&8) : (!(reward_mask&7) ||
+			if (accessory ? !(reward_mask&8) : (!(reward_mask&23) ||
 			    (strcasecmp(leaf,"generated_weapon_data.csv") && strcasecmp(leaf,"generated_weapon_data1.csv")))) continue;
 			RewardTable *t=malloc(sizeof *t+size+1);
 			if (!t) break;

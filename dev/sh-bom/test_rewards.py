@@ -1,4 +1,4 @@
-"""Exercise all 16 reward combinations against user-supplied app0 folders."""
+"""Exercise all 32 reward and price combinations against user-supplied app0 folders."""
 import csv
 import io
 import os
@@ -30,7 +30,7 @@ static ssize_t pread(int fd, void *buf, size_t n, off_t off) {
 int main(int argc, char **argv) {
     int fd=open(argv[1],O_RDONLY|O_BINARY);
     if (fd<0) return 1;
-    for (reward_mask=0; reward_mask<16; reward_mask++) {
+    for (reward_mask=0; reward_mask<32; reward_mask++) {
         memset(reward_cache,0,sizeof reward_cache);
         reward_open(fd,argv[2]);
         RewardTable *first = reward_fd[fd];
@@ -77,7 +77,7 @@ def check(exe, pod, tmp):
             f.seek(start)
             raw = f.read(size)
             original = rows(raw)
-            for mask in range(16):
+            for mask in range(32):
                 file = tmp / f"{mask}-{start}"
                 actual = rows(file.read_bytes() if file.exists() else raw)
                 if file.exists():
@@ -96,9 +96,11 @@ def check(exe, pod, tmp):
                         if before[-9][:1].isdigit() and before[-9][0] != "0" and not before[-9].startswith("10000"):
                             expected[-9] = "1+"
                             after[-9] = after[-9].lstrip("0")
+                    if mask & 16 and leaf.startswith(b"generated_") and before[-13].isdigit():
+                        expected[-13] = "0" * len(before[-13])
                     assert after == expected, (pod, mask, before[0], [(x,y) for x,y in zip(after,expected) if x!=y])
         assert found == 2, pod
-        print(pod, "passed all 16 combinations")
+        print(pod, "passed all 32 combinations")
 
 if len(sys.argv)<2:
     raise SystemExit("Supply one or more installed app0 paths")

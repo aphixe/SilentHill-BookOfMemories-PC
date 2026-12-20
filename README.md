@@ -7,7 +7,9 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.29** - [CRT and cartoon shaders](#display-effects) under **F10 > Display**. Use either effect or stack both together.
+**New in v0.3.30** - [Instant reward unlocks, unlimited money and free shop purchases](#music-and-optional-cheats) are separate launcher options. Back up **Saves** before using them.
+
+**Added in v0.3.29** - [CRT and cartoon shaders](#display-effects) under **F10 > Display**. Use either effect or stack both together.
 
 **Fixed in v0.3.28** - [Stage 13 audio crash fix](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.28). Back up **Saves** and rebuild with the new installer.
 
@@ -139,7 +141,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.29 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.29). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.30 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.30). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -183,7 +185,7 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 ## Game language
 
-1. Back up **Saves**, then rebuild with the [v0.3.29 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.29) and your game backup. Reselect any update and DLC you use.
+1. Back up **Saves**, then rebuild with the [v0.3.30 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.30) and your game backup. Reselect any update and DLC you use.
 2. Start the game, press **F10** and open **Game → Language**. Choose **French**, **Spanish**, **Portuguese (Brazil)**, **German**, **Italian** or **Japanese**.
 3. Quit and relaunch the game to apply the saved choice. Choose **Automatic (English)** and restart to switch back.
 
@@ -206,6 +208,12 @@ For normal play, follow the [European installation instructions](#installing-the
 Press **F10 â†’ Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
 
 Open the installed launcher directly and expand **Cheats** before pressing **PLAY**. Select **God mode**, **Infinite weapon durability**, **Unlimited ammo**, **Unlock Zones 1-100**, **Modify attributes**, or **Lock karma** independently. God mode lets you take damage and react to hits, but keeps you at 1 HP when a hit would kill you. You can still heal normally. Karma can stay at its starting value or at a level you set from 0 to 100 (50 is neutral). Unlimited ammo keeps a loaded weapon from spending rounds. Load an empty gun first. Durability prevents wear on equipped weapons without repairing damage or adding ammunition.
+
+**Shop and reward cheats** work independently or together. Each switch resets after launch. **Back up Saves first.** The game can autosave your balance, items and upgrades. Switching a cheat off does not restore your previous save.
+
+- **Instant reward unlocks** gives the highest backpack tier, unlocks seven power attacks, and grants one of each missing artifact from your installed content. It preserves existing copies and equipped gear. It includes the early reward options below, so shop accessories are available and eligible weapons can appear from Zone 1. Weapons still need to be picked up or bought. The cheat does not mark missions complete.
+- **Unlimited money** refills Memory Residue (MR) to 999,999 when the balance drops below that amount. Normal prices still appear unless you also enable free purchases.
+- **Free shop purchases** sets buy prices to zero. Choose items and confirm checkout as usual. Sell prices, inventory limits and stock restrictions still apply.
 
 **Early rewards** are separate, off by default, and reset after launch. **Early weapons** and **Early artifacts** lower the first eligible zone for drops and shop stock. **Early backpacks and power attacks** makes upgrades eligible for sale from Zone 1. Prices, stock rotation, random drops and other prerequisites still apply. **Unlock character accessories** makes shop hats and face accessories available by default. The installed character classes already start available. DLC content still requires the DLC. Back up **Saves** first. Items acquired or equipped during play may persist.
 

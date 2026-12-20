@@ -528,7 +528,7 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
 static bool g_third_person, g_zones, g_ammo, g_modify_stats;
 static bool g_teleport;
-static bool g_reward[4];
+static bool g_reward[4], g_instant, g_money, g_free_shop;
 static int g_destination = 1;
 static int g_stats[6];
 static const char *const stat_keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
@@ -554,7 +554,14 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 	if (g_teleport && (!session || !session->invite.empty()))
 		env.push_back({"SH_TELEPORT_ZONE", std::to_string(g_destination)});
 	else if (g_zones) env.push_back({"SH_UNLOCK_ZONES", "1"});
-	unsigned rewards = 0;
+	if (g_instant) {
+		env.push_back({"SH_INSTANT_REWARDS", "1"});
+		if (fs::is_regular_file(game / "fs/addcont0/SILENTHILLBOOKD1/data.dat", ec))
+			env.push_back({"SH_REWARD_EXPANSION", "1"});
+	}
+	if (g_money) env.push_back({"SH_UNLIMITED_MONEY", "1"});
+	if (g_free_shop) env.push_back({"SH_FREE_SHOP", "1"});
+	unsigned rewards = g_instant ? 15 : 0;
 	for (int i = 0; i < 4; ++i) if (g_reward[i]) rewards |= 1u << i;
 	env.push_back({"SH_EARLY_REWARDS", std::to_string(rewards)});
 	if (g_ammo) env.push_back({"SH_UNLIMITED_AMMO", "1"});
@@ -568,6 +575,7 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 	if (g_game) {
 		g_god_mode = g_durability = g_lock_karma = g_custom_karma = false;
 		g_zones = g_ammo = g_modify_stats = false;
+		g_instant = g_money = g_free_shop = false;
 		g_teleport = false;
 		for (bool &option : g_reward) option = false;
 		g_destination = 1;
@@ -1134,11 +1142,18 @@ static void page_play() {
 		ImGui::Checkbox("God mode (1 HP minimum)", &g_god_mode);
 		ImGui::Checkbox("Infinite weapon durability", &g_durability);
 		ImGui::Checkbox("Unlimited ammo", &g_ammo);
+		ImGui::Checkbox("Instant reward unlocks", &g_instant);
+		if (g_instant) dim("Max backpack, power attacks, artifacts and shop accessories. Includes all early rewards.");
+		ImGui::Checkbox("Unlimited money", &g_money);
+		ImGui::Checkbox("Free shop purchases", &g_free_shop);
+		if (g_instant || g_money) dim("Back up Saves first. Upgrades and money can persist.");
+		ImGui::BeginDisabled(g_instant);
 		ImGui::Checkbox("Early weapons", &g_reward[0]);
 		ImGui::Checkbox("Early artifacts", &g_reward[1]);
 		ImGui::Checkbox("Early backpacks and power attacks", &g_reward[2]);
 		ImGui::Checkbox("Unlock character accessories", &g_reward[3]);
-		if (g_reward[0] || g_reward[1] || g_reward[2])
+		ImGui::EndDisabled();
+		if (!g_free_shop && !g_instant && (g_reward[0] || g_reward[1] || g_reward[2]))
 			dim("Available from Zone 1. Shop prices and random drops still apply.");
 		if (g_reward[0] || g_reward[1] || g_reward[2] || g_reward[3])
 			dim("Back up Saves first. Items you obtain may stay on your save.");
