@@ -41,6 +41,17 @@ int main(void) {
               [13] = 0x60450fc0, [14] = 0x813cddbb}};
     uint32_t lr = game_addr("optional_query_lr");
     check(c, c.r[2], lr != c.r[14]);
+    Cpu room = {{0xc0fbb6d2, 0x60650fc0, 0xc0fbb6d2, 0, 0, 0, 0xc0fbb6d2,
+                 [13] = 0x60650fc0, [14] = 0x813cddbb}};
+    check(room, room.r[2], lr != room.r[14]);
+    room.r[14] = lr;
+    check(room, room.r[2], 0);
+    room.r[6]++; check(room, room.r[2], 1); room.r[6]--;
+    room.r[0]++; check(room, room.r[2], 1); room.r[0]--;
+    room.r[1]++; check(room, room.r[2], 1); room.r[1]--;
+    room.r[14]++; check(room, room.r[2], 1); room.r[14]--;
+    room.r[0] = room.r[2] = room.r[6] = 0x1236c930;
+    check(room, room.r[2], 1);
     c.r[14] = lr;
     check(c, c.r[2], 0);
     check(c, c.r[2]+1, 1);

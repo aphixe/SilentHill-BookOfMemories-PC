@@ -7,7 +7,9 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.27** - [Early rewards and zone travel](#music-and-optional-cheats). Choose individual reward categories or a destination from the launcher before playing.
+**New in v0.3.28** - [Stage 13 audio crash fix](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.28). Back up **Saves** and rebuild with the new installer.
+
+**Added in v0.3.27** - [Early rewards and zone travel](#music-and-optional-cheats). Choose individual reward categories or a destination from the launcher before playing.
 
 **Added in v0.3.26** - [Butcher crash fixes for Zone 5 and Stage 9](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.26). Back up **Saves** and rebuild with the new installer.
 
@@ -135,7 +137,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.27 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.27). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.28 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.28). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -179,7 +181,7 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 ## Game language
 
-1. Back up **Saves**, then rebuild with the [v0.3.27 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.27) and your game backup. Reselect any update and DLC you use.
+1. Back up **Saves**, then rebuild with the [v0.3.28 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.28) and your game backup. Reselect any update and DLC you use.
 2. Start the game, press **F10** and open **Game → Language**. Choose **French**, **Spanish**, **Portuguese (Brazil)**, **German**, **Italian** or **Japanese**.
 3. Quit and relaunch the game to apply the saved choice. Choose **Automatic (English)** and restart to switch back.
 

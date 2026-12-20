@@ -459,7 +459,7 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 				fprintf(stderr, "    entry predicate: no object after type lookup, continuing iteration\n");
 			return; /* r0 already holds zero */
 		}
-		/* PCSE00011 #6, #9, #15. The audio query initializes its stack result
+		/* PCSE00011 #6, #9, #10, #15. The audio query initializes its stack result
 		 * to zero, passes &result in r1, then reloads it after BLX r2. With a
 		 * null receiver in r0 the guest vtable reads can still yield a nonzero
 		 * target (0xc2b402 in #15). Keep the default for that missing receiver.
@@ -467,7 +467,12 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 		if (addr == c->r[2] && c->r[1] == c->r[13] && c->r[14] &&
 		    c->r[14] == game_addr("optional_query_lr")) {
 			if (!addr) return;
-			if (!c->r[0] || addr == game_addr("optional_query_bad_target")) {
+			/* Stage 13 (#10): the receiver, method and r6
+			 * all contain the same unaligned word. It cannot be a valid
+			 * object with a word-aligned vtable pointer. Only handle this
+			 * after normal code and import lookup have both failed. */
+			int invalid_self = (addr & 3u) && c->r[0] == addr && c->r[6] == addr;
+			if (!c->r[0] || invalid_self || addr == game_addr("optional_query_bad_target")) {
 				static int logged;
 				if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
 					fprintf(stderr, "    optional query: unresolved method %#x, keeping default result\n", addr);
