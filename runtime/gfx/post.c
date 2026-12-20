@@ -4,6 +4,7 @@
  * pixels -- then AMD's Contrast Adaptive Sharpening at the window's output resolution, after the
  * downscale, to give back the crispness a supersampled image loses on the way down.
  *
+ *   Vulkan applies optional Book CRT and cartoon effects after sharpening.
  *   settings "post_aa"  0 | 1 (default 1)    FXAA          (RECOMP_POST_AA wins)
  *   settings "sharpen"  0..1  (default 0.35) CAS strength  (RECOMP_SHARPEN wins; 0 = off)
  *
@@ -14,6 +15,8 @@
  */
 #include <SDL3/SDL.h>
 #include "vk_shaders.h"   /* the post shaders' SPIR-V twins, for Vulkan */
+#include "book_display.h"
+#include "book_display.spv.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -147,15 +150,41 @@ static SDL_GPUTexture *ensure(SDL_GPUDevice *gpu, SDL_GPUTexture **t, uint32_t *
 	*t = SDL_CreateGPUTexture(gpu, &ci); *tw = w; *th = h; if (tl) *tl = levels;
 	return *t;
 }
+typedef struct {
+	float rect[4], mode[4], tube[4], roll[4], ink[4], light[4];
+} DisplayU;
+static SDL_GPUGraphicsPipeline *display_pipeline(SDL_GPUDevice *gpu, SDL_GPUTextureFormat fmt) {
+	static SDL_GPUGraphicsPipeline *effect;
+	static SDL_GPUTextureFormat current = SDL_GPU_TEXTUREFORMAT_INVALID;
+	if (current == fmt) return effect;
+	if (effect) SDL_ReleaseGPUGraphicsPipeline(gpu, effect);
+	current = fmt;
+	SDL_GPUShaderCreateInfo ci = {
+		.code = (const Uint8 *)book_display_spv, .code_size = sizeof book_display_spv,
+		.entrypoint = "main", .format = SDL_GPU_SHADERFORMAT_SPIRV,
+		.stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 1, .num_uniform_buffers = 1
+	};
+	SDL_GPUShader *fs = SDL_CreateGPUShader(gpu, &ci);
+	effect = fs ? pipeline(gpu, fs, fmt) : NULL;
+	if (fs) SDL_ReleaseGPUShader(gpu, fs);
+	if (!effect) SDL_Log("Display effects unavailable: %s", SDL_GetError());
+	return effect;
+}
+static float control(int i) {
+	const BookControl *opt = &book_controls[i];
+	float v = (float)settings_float(opt->key, opt->initial);
+	return v >= opt->low && v <= opt->high ? v : opt->initial;
+}
 static void pass(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *dst, SDL_GPULoadOp load, SDL_GPUGraphicsPipeline *p, SDL_GPUTexture *src,
-                 float vx, float vy, float vw, float vh, float sharp) {
+                 float vx, float vy, float vw, float vh, float sharp, const DisplayU *display) {
 	SDL_GPUColorTargetInfo ct = { .texture = dst, .load_op = load, .store_op = SDL_GPU_STOREOP_STORE, .clear_color = { 0, 0, 0, 1 } };
 	SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &ct, 1, NULL);
 	SDL_GPUViewport v = { vx, vy, vw, vh, 0.0f, 1.0f }; SDL_SetGPUViewport(rp, &v);
 	SDL_BindGPUGraphicsPipeline(rp, p);
 	SDL_GPUTextureSamplerBinding b = { .texture = src, .sampler = smp }; SDL_BindGPUFragmentSamplers(rp, 0, &b, 1);
 	PostU u = { { 1.0f / vw, 1.0f / vh }, { vx, vy }, { sharp, 0, 0, 0 } };
-	SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
+	if (display) SDL_PushGPUFragmentUniformData(cmd, 0, display, sizeof *display);
+	else SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
 	SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
 	SDL_EndGPURenderPass(rp);
 }
@@ -218,17 +247,20 @@ int post_present(SDL_GPUDevice *gpu, SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *
 	int aa = e ? atoi(e) != 0 : settings_int("post_aa", 1) != 0 && !gfx_gpu_fsr_active();   /* (FSR anti-aliases the 3D frame itself: FXAA over it would only blur) */
 	float sharp = k ? (float)atof(k) : (float)settings_float("sharpen", 0.35);
 	if (sharp < 0) sharp = 0; if (sharp > 1) sharp = 1;
-	if ((!aa && sharp <= 0) || !src || dw < 1 || dh < 1 || !setup(gpu, swap_fmt)) return 0;
+	int crt = settings_int("book_crt", 0) != 0, toon = settings_int("book_toon", 0) != 0;
+	int use_display = (crt || toon) && (SDL_GetGPUShaderFormats(gpu) & SDL_GPU_SHADERFORMAT_SPIRV);
+	if ((!aa && sharp <= 0 && !use_display) || !src || dw < 1 || dh < 1 || !setup(gpu, swap_fmt)) return 0;
 	SDL_GPUTexture *cur = src;
 	if (aa) {   /* FXAA at the frame's own resolution, into a copy with the same mip levels (rebuilt from it) */
 		if (!ensure(gpu, &aa_tex, &aa_w, &aa_h, &aa_l, sw, sh, levels)) return 0;
-		pass(cmd, aa_tex, SDL_GPU_LOADOP_DONT_CARE, p_fxaa, src, 0, 0, (float)sw, (float)sh, 0);
+		pass(cmd, aa_tex, SDL_GPU_LOADOP_DONT_CARE, p_fxaa, src, 0, 0, (float)sw, (float)sh, 0, NULL);
 		if (levels > 1) SDL_GenerateMipmapsForGPUTexture(cmd, aa_tex);
 		cur = aa_tex;
 	}
 	uint32_t lv = 0;   /* the smallest level still at least the size it is drawn at (as window.c's own blit) */
 	while (lv + 1 < levels && ph / (float)(2u << lv) >= dh && pw / (float)(2u << lv) >= dw) lv++;
-	if (sharp <= 0) {   /* AA only: the scaled blit straight into the swapchain */
+	SDL_GPUGraphicsPipeline *effect = use_display ? display_pipeline(gpu, swap_fmt) : NULL;
+	if (sharp <= 0 && !effect) {   /* AA only: the scaled blit straight into the swapchain */
 		SDL_GPUBlitInfo bl = { .source = { .texture = cur, .mip_level = lv, .x = (Uint32)px >> lv, .y = (Uint32)py >> lv, .w = (Uint32)pw >> lv, .h = (Uint32)ph >> lv },
 			.destination = { .texture = swap, .x = (Uint32)dx, .y = (Uint32)dy, .w = (Uint32)dw, .h = (Uint32)dh },
 			.load_op = SDL_GPU_LOADOP_CLEAR, .clear_color = { 0, 0, 0, 1 }, .filter = SDL_GPU_FILTER_LINEAR };
@@ -241,6 +273,37 @@ int post_present(SDL_GPUDevice *gpu, SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *
 	SDL_GPUBlitInfo bl = { .source = { .texture = cur, .mip_level = lv, .x = (Uint32)px >> lv, .y = (Uint32)py >> lv, .w = (Uint32)pw >> lv, .h = (Uint32)ph >> lv },
 		.destination = { .texture = out_tex, .w = ow, .h = oh }, .load_op = SDL_GPU_LOADOP_DONT_CARE, .filter = SDL_GPU_FILTER_LINEAR };
 	SDL_BlitGPUTexture(cmd, &bl);
-	pass(cmd, swap, SDL_GPU_LOADOP_CLEAR, p_cas, out_tex, dx, dy, (float)ow, (float)oh, sharp);
+	SDL_GPUTexture *image = out_tex;
+	if (effect && sharp > 0) {
+		static SDL_GPUTexture *filtered;
+		static uint32_t fw, fh;
+		static SDL_GPUGraphicsPipeline *cas_copy;
+		if (!cas_copy) cas_copy = pipeline(gpu, fs_cas, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+		if (cas_copy && ensure(gpu, &filtered, &fw, &fh, NULL, ow, oh, 1)) {
+			pass(cmd, filtered, SDL_GPU_LOADOP_DONT_CARE, cas_copy, out_tex, 0, 0, ow, oh, sharp, NULL);
+			image = filtered;
+		} else effect = NULL;
+	}
+	if (!effect) {
+		pass(cmd, swap, SDL_GPU_LOADOP_CLEAR, p_cas, out_tex, dx, dy, ow, oh, sharp, NULL);
+		return 1;
+	}
+	static Uint64 previous;
+	static double phase;
+	int rolling = crt && settings_int("book_rolling", 0);
+	Uint64 now = SDL_GetTicksNS();
+	if (rolling && previous) {
+		phase += (now - previous) * (control(16) / 60000000000.0);
+		phase -= SDL_floor(phase);
+	}
+	previous = rolling ? now : 0;
+	DisplayU u = {
+		{1.f/ow, 1.f/oh, dx, dy}, {crt, toon, rolling, (float)phase},
+		{control(0)*.01f, control(1)*.01f, control(2)*.0018f, control(3)*.01f},
+		{control(4)*.01f, control(5)*.01f, control(6), control(7)},
+		{SDL_roundf(control(8)), control(9), control(10)*.01f, control(11)*.01f},
+		{control(12)*.01f, control(13), control(14)*.017453293f, control(15)*.01f}
+	};
+	pass(cmd, swap, SDL_GPU_LOADOP_CLEAR, effect, image, dx, dy, ow, oh, 0, &u);
 	return 1;
 }

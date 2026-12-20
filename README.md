@@ -7,7 +7,9 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.28** - [Stage 13 audio crash fix](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.28). Back up **Saves** and rebuild with the new installer.
+**New in v0.3.29** - [CRT and cartoon shaders](#display-effects) under **F10 > Display**. Use either effect or stack both together.
+
+**Fixed in v0.3.28** - [Stage 13 audio crash fix](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.28). Back up **Saves** and rebuild with the new installer.
 
 **Added in v0.3.27** - [Early rewards and zone travel](#music-and-optional-cheats). Choose individual reward categories or a destination from the launcher before playing.
 
@@ -137,7 +139,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.28 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.28). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.29 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.29). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -181,7 +183,7 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 ## Game language
 
-1. Back up **Saves**, then rebuild with the [v0.3.28 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.28) and your game backup. Reselect any update and DLC you use.
+1. Back up **Saves**, then rebuild with the [v0.3.29 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.29) and your game backup. Reselect any update and DLC you use.
 2. Start the game, press **F10** and open **Game → Language**. Choose **French**, **Spanish**, **Portuguese (Brazil)**, **German**, **Italian** or **Japanese**.
 3. Quit and relaunch the game to apply the saved choice. Choose **Automatic (English)** and restart to switch back.
 
@@ -220,6 +222,15 @@ The shortcut uses the game's normal zone transition. To change zones during a ru
 **Modify attributes** sets individual base stats from 1 to 25. Leave a slider at 0 for normal progression. Equipment can still change the displayed totals. **Back up Saves first.** The game saves changed attributes. Turning the cheat off does not restore previous values.
 
 The checkboxes reset after launching. Back up your saves first because the game can save changes such as a custom karma level. Shortcuts that skip the launcher also skip the cheat controls.
+
+## Display effects
+
+Open **F10 > Display** on Vulkan. Both effects start off. Turn either or both on to show their sliders.
+
+- **CRT television** adjusts bloom strength and radius, vignette, curvature, and scanline strength and count. Enable **Rolling band** for a bright line that travels down the screen. Adjust its speed in passes per minute, width and intensity.
+- **Cartoon mode** adjusts shading levels and saturation. Set stroke width, opacity and edge threshold, then tune the rim light intensity, width and angle. Lower stroke opacity if small text gets hard to read.
+
+These effects include the game HUD. Rim lighting follows visible image edges. The F10 menu stays unfiltered. **Reset effects** restores slider defaults and turns off the rolling band while leaving the two main switches as selected.
 
 ## Controls
 

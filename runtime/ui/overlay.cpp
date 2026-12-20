@@ -432,8 +432,50 @@ static void slider_row(const char *id, float *v, float lo, float hi, const char 
 	ImGui::SetNextItemWidth(-FLT_MIN);
 	ImGui::SliderFloat(id, v, lo, hi, fmt, fl);
 }
+#include "../gfx/book_display.h"
+static bool book_switch(const char *key, const char *label, const char *help) {
+	ui::row(label, help);
+	bool on = settings_int(key, 0) != 0;
+	if (ui::toggle(key, &on)) { settings_set_int(key, on); settings_save(); }
+	return on;
+}
+static void book_slider(int i) {
+	const BookControl &opt = book_controls[i];
+	ui::row(opt.label);
+	float value = (float)settings_float(opt.key, opt.initial);
+	ImGui::PushID(opt.key);
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	if (ImGui::SliderFloat("##value", &value, opt.low, opt.high, opt.format, ImGuiSliderFlags_AlwaysClamp))
+		settings_set_float(opt.key, value);
+	if (ImGui::IsItemDeactivatedAfterEdit()) settings_save();
+	ImGui::PopID();
+}
+static void book_display_options() {
+	bool crt = book_switch("book_crt", "CRT television", "Add a curved screen, soft glow and horizontal scanlines.");
+	if (crt) {
+		book_slider(0); book_slider(6); book_slider(1); book_slider(2);
+		book_slider(3); book_slider(7);
+		if (book_switch("book_rolling", "Rolling band", "A soft bright line travels down the screen.")) {
+			book_slider(16); book_slider(5); book_slider(4);
+		}
+	}
+	bool toon = book_switch("book_toon", "Cartoon mode", "Simplify shading and outline edges. Works with CRT television.");
+	if (toon) {
+		book_slider(8); book_slider(15);
+		for (int i = 9; i <= 14; ++i) book_slider(i);
+	}
+	if (crt || toon) {
+		ui::row("Display effects", "Restore the sliders and turn off the rolling band.");
+		if (ImGui::Button("Reset effects")) {
+			for (const BookControl &opt : book_controls) settings_set_float(opt.key, opt.initial);
+			settings_set_int("book_rolling", 0);
+			settings_save();
+		}
+	}
+}
 static void page_display(void) {
 	if (!ui::rows_begin("display")) return;
+	if (is_book_of_memories()) book_display_options();
 	ui::row("Resolution", "The game drawn at a multiple of the Vita's 960 × 544. Higher is sharper; 4× and up want a fast GPU.");
 	{	int rs = gfx_gpu_render_scale_wanted(), mx = gfx_gpu_render_scale_max(), v = rs - 1;   /* (a pick shows at once: it applies at the game's next scene) */
 		static char names[8][16]; const char *labels[8];
