@@ -438,6 +438,16 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 		GuestFn f = guest_lookup(addr & ~1u);
 		if (f) { f(c); return; }
 #ifdef RECOMP_GAME_ADDRS
+		/* Book of Memories #10, Stage 9. This optional BLX r0 is preceded
+		 * by a null check and its return is discarded. Treat only the exact
+		 * NaN target from the report as absent, leaving later callbacks intact. */
+		if (addr == 0x7fc00000u && c->r[0] == addr && c->r[14] &&
+		    c->r[14] == game_addr("optional_render_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    sh: skipped invalid optional callback %#x at lr %#x\n", addr, c->r[14]);
+			return;
+		}
 		/* PCSE00011 v1.01, Zone 5. This loop checks up to four entries.
 		 * The type lookup can return no object, but its caller still invokes
 		 * the predicate at vtable +0x398. A false result advances to the
@@ -449,14 +459,15 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 				fprintf(stderr, "    entry predicate: no object after type lookup, continuing iteration\n");
 			return; /* r0 already holds zero */
 		}
-		/* PCSE00011 #6, #9. The query wrapper initializes its stack result to zero,
-		 * passes &result in r1, then reloads it immediately after BLX r2.
-		 * Preserve that default for a missing method or the exact unresolved
-		 * target seen on the v1.00 audio event thread in Zone 5. */
+		/* PCSE00011 #6, #9, #15. The audio query initializes its stack result
+		 * to zero, passes &result in r1, then reloads it after BLX r2. With a
+		 * null receiver in r0 the guest vtable reads can still yield a nonzero
+		 * target (0xc2b402 in #15). Keep the default for that missing receiver.
+		 * For a live receiver retain the exact v1.00 exception from #9. */
 		if (addr == c->r[2] && c->r[1] == c->r[13] && c->r[14] &&
 		    c->r[14] == game_addr("optional_query_lr")) {
 			if (!addr) return;
-			if (addr == game_addr("optional_query_bad_target")) {
+			if (!c->r[0] || addr == game_addr("optional_query_bad_target")) {
 				static int logged;
 				if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
 					fprintf(stderr, "    optional query: unresolved method %#x, keeping default result\n", addr);
