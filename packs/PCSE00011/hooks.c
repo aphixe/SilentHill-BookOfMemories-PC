@@ -115,11 +115,23 @@ static void sh_lock_karma(Cpu *c) {
 		*c = saved;
 	}
 }
-/* Zone Select loads the highest zero-based index into r5 before allocating
- * the registerZones list. Only expand that local list, never the save record. */
+/* registerZones takes the list size and the initial cursor separately.
+ * r4 is a copy of the current zone after the original has been saved on
+ * the stack for the slot metadata. Never change the player's save marker. */
 void recomp_ihook_sh_zones(Cpu *c, int reg) {
-	const char *opt = getenv("SH_UNLOCK_ZONES");
-	if (reg == 5 && opt && !strcmp(opt, "1") && c->r[5] < 99) c->r[5] = 99;
+	const char *slot = getenv("SH_SLOT");
+	const char *dest = getenv("SH_TELEPORT_ZONE");
+	int zone = 0;
+	if (dest && (!slot || !strcmp(slot, "0"))) {
+		while (*dest >= '0' && *dest <= '9' && zone <= 100)
+			zone = zone * 10 + (*dest++ - '0');
+		if (*dest || zone > 100) zone = 0;
+	}
+	if (reg == 4 && zone) c->r[4] = zone - 1;
+	if (reg == 5 && c->r[5] < 99) {
+		const char *opt = getenv("SH_UNLOCK_ZONES");
+		if (zone || (opt && !strcmp(opt, "1"))) c->r[5] = 99;
+	}
 }
 
 /* Immediately after the firing path subtracts a round, s1 is the

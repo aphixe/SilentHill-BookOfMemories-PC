@@ -86,8 +86,13 @@ int book_text_available(const char *key) {
 	return len > 0 && (size_t)len < sizeof path && access(path, R_OK) == 0;
 }
 
+#include "book_rewards.h"
 void book_text_init(void) {
 	const char *title = getenv("RECOMP_TITLE");
+	if (title && (!strcmp(title,"PCSE00011") || !strcmp(title,"PCSB00115"))) {
+		const char *options = getenv("SH_EARLY_REWARDS");
+		if (options) reward_mask = atoi(options) & 15;
+	}
 	if (!title || strcmp(title, "PCSE00011")) return;
 	const char *font = "NotoSansJP-Regular.ttf";
 	if (access(font, R_OK) == 0) snprintf(book_font, sizeof book_font, "%s", font);
@@ -238,12 +243,14 @@ static void h_io_open(Cpu *c) {   /* (path, SCE_O_* flags, mode) -> fd */
 	if (mode == O_RDONLY) addcont_marker(gp, hp);
 	int fd = open(hp, mode, 0644), e = errno;
 	fprintf(stderr, "    open %s -> %s%s (fd %#x)\n", (char *)G(A0), hp, fd < 0 ? " (not found)" : "", fd < 0 ? 0 : (uint32_t)fd + 0x100);
+	if (mode == O_RDONLY) reward_open(fd, gp);
 	RET(fd < 0 ? sce_err(e) : io_guest_fd(fd));
 }
 static int hfd(uint32_t fd) { const int h = fd >= 0x100 && fd < 0x100 + 4096 ? (int)(fd - 0x100) : -1; return h >= 0 && __atomic_load_n(&owned[h], __ATOMIC_ACQUIRE) ? h : -1; }
 static void h_io_close(Cpu *c) {
 	const int h = hfd(A0);
 	if (h < 0 || !__atomic_exchange_n(&owned[h], 0, __ATOMIC_ACQ_REL)) { fprintf(stderr, "    close fd %#x: not open (closed twice?)\n", A0); RET(SCE_EBADF); return; }   /* (nothing of ours to close) */
+	if (reward_mask) __atomic_store_n(&reward_fd[h], NULL, __ATOMIC_RELEASE);
 	RET(close(h) < 0 ? SCE_EBADF : 0);
 }
 /* the kernel's copy into guest memory doesn't fault on a page the texture watch made read-only, it
@@ -260,11 +267,11 @@ void io_read_stats_take(uint64_t *rd_bytes, uint32_t *rd_calls, uint64_t *rd_us,
 	*ar_bytes = __atomic_exchange_n(&io_ar_bytes, 0, __ATOMIC_RELAXED); *ar_calls = __atomic_exchange_n(&io_ar_calls, 0, __ATOMIC_RELAXED); *ar_us = __atomic_exchange_n(&io_ar_us, 0, __ATOMIC_RELAXED);
 }
 static uint64_t io_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
-static void h_io_read(Cpu *c) { uint64_t t0 = io_now_us(); gwatch_write_begin(A1, A2); ssize_t n = read(hfd(A0), G(A1), A2); int e = errno; gwatch_write_end(A1, A2); io_read_note(n, io_now_us() - t0, 0); RET(n < 0 ? sce_err(e) : (uint32_t)n); }
+static void h_io_read(Cpu *c) { uint64_t t0 = io_now_us(); gwatch_write_begin(A1, A2); ssize_t n = read(hfd(A0), G(A1), A2); int e = errno; if (reward_mask) reward_read(hfd(A0), G(A1), n, -1); gwatch_write_end(A1, A2); io_read_note(n, io_now_us() - t0, 0); RET(n < 0 ? sce_err(e) : (uint32_t)n); }
 static void h_io_write(Cpu *c) { gwatch_read_open(A1, A2); ssize_t n = write(hfd(A0), G(A1), A2); RET(n < 0 ? sce_err(errno) : (uint32_t)n); }
 static void h_io_pread(Cpu *c) {   /* (fd, buf, size, SceOff offset: 8-aligned, so on the stack) */
 	uint64_t off = RD64(c->r[13]);
-	uint64_t t0 = io_now_us(); gwatch_write_begin(A1, A2); ssize_t n = pread(hfd(A0), G(A1), A2, (off_t)off); int e = errno; gwatch_write_end(A1, A2); io_read_note(n, io_now_us() - t0, 0); RET(n < 0 ? sce_err(e) : (uint32_t)n);
+	uint64_t t0 = io_now_us(); gwatch_write_begin(A1, A2); ssize_t n = pread(hfd(A0), G(A1), A2, (off_t)off); int e = errno; if (reward_mask) reward_read(hfd(A0), G(A1), n, off); gwatch_write_end(A1, A2); io_read_note(n, io_now_us() - t0, 0); RET(n < 0 ? sce_err(e) : (uint32_t)n);
 }
 static void h_io_pwrite(Cpu *c) { gwatch_read_open(A1, A2); ssize_t n = pwrite(hfd(A0), G(A1), A2, (off_t)RD64(c->r[13])); RET(n < 0 ? sce_err(errno) : (uint32_t)n); }   /* as pread */
 static void h_io_lseek(Cpu *c) {   /* (fd, SceOff offset in r2:r3, whence on the stack) -> SceOff */

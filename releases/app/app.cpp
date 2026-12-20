@@ -527,6 +527,9 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 }
 static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
 static bool g_third_person, g_zones, g_ammo, g_modify_stats;
+static bool g_teleport;
+static bool g_reward[4];
+static int g_destination = 1;
 static int g_stats[6];
 static const char *const stat_keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
                                        "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};
@@ -548,7 +551,12 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
     if (fs::exists(game / "session.log", e2)) fs::rename(game / "session.log", game / "session.prev.log", e2);
 	if (g_god_mode) env.push_back({"SH_GOD_MODE", "1"});
 	if (g_third_person) env.push_back({"SH_THIRD_PERSON", "1"});
-	if (g_zones) env.push_back({"SH_UNLOCK_ZONES", "1"});
+	if (g_teleport && (!session || !session->invite.empty()))
+		env.push_back({"SH_TELEPORT_ZONE", std::to_string(g_destination)});
+	else if (g_zones) env.push_back({"SH_UNLOCK_ZONES", "1"});
+	unsigned rewards = 0;
+	for (int i = 0; i < 4; ++i) if (g_reward[i]) rewards |= 1u << i;
+	env.push_back({"SH_EARLY_REWARDS", std::to_string(rewards)});
 	if (g_ammo) env.push_back({"SH_UNLIMITED_AMMO", "1"});
 	if (g_modify_stats) {
 		for (int i = 0; i < 6; ++i)
@@ -560,6 +568,9 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 	if (g_game) {
 		g_god_mode = g_durability = g_lock_karma = g_custom_karma = false;
 		g_zones = g_ammo = g_modify_stats = false;
+		g_teleport = false;
+		for (bool &option : g_reward) option = false;
+		g_destination = 1;
 		for (int &stat : g_stats) stat = 0;
 		g_karma_level = 50;
 	}
@@ -1123,8 +1134,22 @@ static void page_play() {
 		ImGui::Checkbox("God mode (1 HP minimum)", &g_god_mode);
 		ImGui::Checkbox("Infinite weapon durability", &g_durability);
 		ImGui::Checkbox("Unlimited ammo", &g_ammo);
-		ImGui::Checkbox("Unlock Zones 1-100 (experimental)", &g_zones);
-		if (g_zones) dim("Back up Saves first. Playing later zones may change saved progress.");
+		ImGui::Checkbox("Early weapons", &g_reward[0]);
+		ImGui::Checkbox("Early artifacts", &g_reward[1]);
+		ImGui::Checkbox("Early backpacks and power attacks", &g_reward[2]);
+		ImGui::Checkbox("Unlock character accessories", &g_reward[3]);
+		if (g_reward[0] || g_reward[1] || g_reward[2])
+			dim("Available from Zone 1. Shop prices and random drops still apply.");
+		if (g_reward[0] || g_reward[1] || g_reward[2] || g_reward[3])
+			dim("Back up Saves first. Items you obtain may stay on your save.");
+		ImGui::Checkbox("Teleport to zone (solo or co-op host)", &g_teleport);
+		if (g_teleport) {
+			ImGui::SetNextItemWidth(-130);
+			ImGui::SliderInt("Destination", &g_destination, 1, 100, "Zone %d", ImGuiSliderFlags_AlwaysClamp);
+			dim("Confirm the highlighted zone in Zone Select. Guests follow the host.");
+			dim("Current Save may label the destination instead of your saved zone.");
+		} else ImGui::Checkbox("Unlock Zones 1-100 (experimental)", &g_zones);
+		if (g_zones || g_teleport) dim("Back up Saves first. Playing later zones may change saved progress.");
 		ImGui::Checkbox("Modify attributes", &g_modify_stats);
 		if (g_modify_stats) {
 			static const char *const names[] = {"Strength", "Dexterity", "Vitality", "Agility", "Mind", "Intelligence"};

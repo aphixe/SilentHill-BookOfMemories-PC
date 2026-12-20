@@ -7,7 +7,9 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.26** - [Butcher crash fixes for Zone 5 and Stage 9](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.26). Back up **Saves** and rebuild with the new installer.
+**New in v0.3.27** - [Early rewards and zone travel](#music-and-optional-cheats). Choose individual reward categories or a destination from the launcher before playing.
+
+**Added in v0.3.26** - [Butcher crash fixes for Zone 5 and Stage 9](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.26). Back up **Saves** and rebuild with the new installer.
 
 **Added in v0.3.25** — [Quick heal](#controller) with L1 + R1, F11 to release the mouse, and conflict warnings when remapping keyboard and controller inputs under **F10 → Controls**.
 
@@ -133,7 +135,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.26 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.26). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.27 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.27). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -177,7 +179,7 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 ## Game language
 
-1. Back up **Saves**, then rebuild with the [v0.3.26 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.26) and your game backup. Reselect any update and DLC you use.
+1. Back up **Saves**, then rebuild with the [v0.3.27 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.27) and your game backup. Reselect any update and DLC you use.
 2. Start the game, press **F10** and open **Game → Language**. Choose **French**, **Spanish**, **Portuguese (Brazil)**, **German**, **Italian** or **Japanese**.
 3. Quit and relaunch the game to apply the saved choice. Choose **Automatic (English)** and restart to switch back.
 
@@ -201,7 +203,17 @@ Press **F10 â†’ Game** to adjust **Music volume** separately from master vo
 
 Open the installed launcher directly and expand **Cheats** before pressing **PLAY**. Select **God mode**, **Infinite weapon durability**, **Unlimited ammo**, **Unlock Zones 1-100**, **Modify attributes**, or **Lock karma** independently. God mode lets you take damage and react to hits, but keeps you at 1 HP when a hit would kill you. You can still heal normally. Karma can stay at its starting value or at a level you set from 0 to 100 (50 is neutral). Unlimited ammo keeps a loaded weapon from spending rounds. Load an empty gun first. Durability prevents wear on equipped weapons without repairing damage or adding ammunition.
 
-**Unlock Zones 1-100 (experimental)** expands the Zone Select menu for one launch. It does not mark zones complete. **Back up your saves before playing later zones.** The game can autosave after you enter one. This option does not guarantee co-op access.
+**Early rewards** are separate, off by default, and reset after launch. **Early weapons** and **Early artifacts** lower the first eligible zone for drops and shop stock. **Early backpacks and power attacks** makes upgrades eligible for sale from Zone 1. Prices, stock rotation, random drops and other prerequisites still apply. **Unlock character accessories** makes shop hats and face accessories available by default. The installed character classes already start available. DLC content still requires the DLC. Back up **Saves** first. Items acquired or equipped during play may persist.
+
+**Teleport to zone (solo or co-op host)** opens Zone Select at your chosen destination for one launch. **Back up each player's Saves folder first.** Entering a zone can trigger an autosave.
+
+1. In the launcher, expand **Cheats**, enable **Teleport to zone**, and choose **Zone 1–100**.
+2. For solo play, press **PLAY** and open Zone Select. For co-op, set the destination **before** clicking **Host game**, then choose **Multiplayer → Ad Hoc Game → Host Ad Hoc Game**. Guests join normally and leave the cheat off.
+3. Check the highlighted zone and confirm **Yes**. In co-op, check the room's **Current Zone** and wait for the full roster before pressing **Start**.
+
+The shortcut uses the game's normal zone transition. To change zones during a run, return to Zone Select. You can scroll to another zone before confirming. While teleport is enabled, **Current Save** can label the chosen destination even before you enter it. The cheat does not mark zones complete.
+
+**Unlock Zones 1-100 (experimental)** is also available when teleport is off. It expands the same list without changing the starting selection.
 
 **Modify attributes** sets individual base stats from 1 to 25. Leave a slider at 0 for normal progression. Equipment can still change the displayed totals. **Back up Saves first.** The game saves changed attributes. Turning the cheat off does not restore previous values.
 
