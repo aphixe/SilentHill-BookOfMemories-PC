@@ -9,4 +9,10 @@ Setup now supports the European **PCSB00115** update and Expansion Pack. The bas
 
 No separate Project Nativ run is required. Use matching regions and keep your original files separate. The DLC requires v1.01. US support remains available.
 
-Windows and Linux installers are included. Linux gameplay and a full playthrough have not been verified.
+Windows and Linux installers are included.
+
+### Linux testing under WSL 2
+
+The Linux installer built European v1.01 with the Expansion Pack on Ubuntu under WSL 2. The game recognized the DLC, opened its data file, loaded a copied save and reached Zone 1. The headless test completed 7,800 frames at 960×544 without crashing.
+
+WSL used llvmpipe for software Vulkan rendering. Hardware-accelerated Linux performance, Steam Deck gameplay and a full playthrough remain unverified.
