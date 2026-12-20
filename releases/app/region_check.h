@@ -40,14 +40,15 @@ inline std::string layout(const Header &f, const std::string &version, bool eu) 
 	    f.u16(h+18)!=40 || f.u16(h+42)!=32) return unknown;
 	size_t count=f.u16(h+44);
 	if (!count || count>32 || table<h+52 || table+32*count>f.b.size()) return unknown;
-	const uint32_t reference[3][2][4]={
+	const uint32_t reference[4][2][4]={
+		{{0x81000000,7120388,7120944,5},{0x816cb000,207684,13068204,6}},
 		{{0x81000000,6981500,6982056,5},{0x816a9000,206948,12974332,6}},
 		{{0x81000000,6975580,6976136,5},{0x816a8000,206948,12974268,6}},
 		{{0x81000000,7120492,7121048,5},{0x816cb000,207684,13068284,6}}
 	};
 	bool patch=version=="1.01";
 	auto entry=f.u32(h+24);
-	bool match=entry==(eu?0x569308:patch?0x5851ec:0x567d64);
+	bool match=entry==(eu?(patch?0x5851ac:0x569308):patch?0x5851ec:0x567d64);
 	std::ostringstream out;
 	out<<"Entry 0x"<<std::hex<<entry<<"\n";
 	size_t loads=0;
@@ -56,12 +57,12 @@ inline std::string layout(const Header &f, const std::string &version, bool eu) 
 		if (f.u32(p)!=1) continue;
 		uint32_t row[]={f.u32(p+8),f.u32(p+16),f.u32(p+20),f.u32(p+24)};
 		if (row[1]>row[2] || uint64_t(row[0])+row[2]>0x100000000ULL) return unknown;
-		if (loads>=2 || !std::equal(row,row+4,reference[eu ? 0 : 1 + patch][loads])) match=false;
+		if (loads>=2 || !std::equal(row,row+4,reference[eu ? !patch : 2 + patch][loads])) match=false;
 		++loads;
 		out<<"Load 0x"<<std::hex<<row[0]<<std::dec<<" file "<<row[1]<<" memory "<<row[2]<<" flags "<<row[3]<<"\n";
 	}
 	if (!loads) return unknown;
-	if (eu) out<<(version!="1.00" ? "No EU reference for this version" : match && loads==2 ? "Matches EU header" : "Differs from EU header")<<"\n";
+	if (eu) out<<(version!="1.00" && !patch ? "No EU reference for this version" : match && loads==2 ? "Matches EU header" : "Differs from EU header")<<"\n";
 	else out<<(version!="1.00" && !patch ? "No US reference" : match && loads==2 ? "Matches US header" : "Differs from US header")<<"\n";
 	return out.str();
 }
@@ -154,7 +155,7 @@ inline Result inspect_single(const fs::path &folder) {
 	bool eu=id=="PCSB00115";
 	std::ostringstream out;
 	out<<"Book of Memories | "<<(eu?"EU ":"US ")<<id<<" | "<<(cat=="gp"?"patch ":"base ")<<ver<<"\n";
-	if (eu) out << (cat=="gd" && ver=="1.00" ? "EU base game. Setup verifies the executable during installation.\n" : "EU installation requires the v1.00 base game.\n");
+	if (eu) out << (cat=="gd" && ver=="1.00" ? "EU base game. Setup verifies the executable during installation.\n" : "Select the v1.00 base game first, then add v1.01 under Update and Expansion Pack.\n");
 	out<<"Header check only. Game code and gameplay untested.\n";
 	bool complete=true, knownEU=eu && cat=="gd" && ver=="1.00";
 	for (auto file : {"eboot.bin","language.pod","common.pod"}) {

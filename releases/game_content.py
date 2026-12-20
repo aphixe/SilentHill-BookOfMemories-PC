@@ -19,6 +19,7 @@ EU_GAME_ID = "EP0101-PCSB00115_00-SILENTHILLBOOKOM"
 GAME_ID = "UP0101-PCSE00011_00-SILENTHILLBOOKOM"
 ADDON = "SILENTHILLBOOKD1"
 DLC_ID = "UP0101-PCSE00011_00-" + ADDON
+EU_DLC_ID = "EP0101-PCSB00115_00-" + ADDON
 DLC_HASH = "06a0d3a765df8dbd2106d709cfe9e19a01cd318b02fd5235c43d19da0c36b582"
 
 
@@ -99,17 +100,17 @@ def prepare_text(app, fs):
         _remove_duplicate_english(app, data[start:start + size])
 
 
-def find_copy(folder, kind):
+def find_copy(folder, kind, region=TITLE):
     root = Path(folder).resolve()
     if kind == "addon":
-        paths = [root, root / ADDON, root / TITLE / ADDON]
-        paths += [root / sub / TITLE / ADDON for sub in ("dlc", "addcont", "ux0/addcont")]
-        label = "US Expansion Pack (SILENTHILLBOOKD1)"
+        paths = [root, root / ADDON, root / region / ADDON]
+        paths += [root / sub / region / ADDON for sub in ("dlc", "addcont", "ux0/addcont")]
+        label = "Expansion Pack (SILENTHILLBOOKD1)"
     else:
-        paths = [root, root / TITLE]
+        paths = [root, root / region]
         if kind == "game":
             paths.append(root / EU)
-        label = "US or European base game v1.00" if kind == "game" else "US update v1.01"
+        label = "US or European base game v1.00" if kind == "game" else "matching update v1.01"
     for path in paths:
         info = packs.folder_identity(str(path))
         if not info:
@@ -117,54 +118,64 @@ def find_copy(folder, kind):
         category, title, version, _, content = info
         if kind == category == "game" and title == EU and version == "1.00" and content == EU_GAME_ID and (path / "eboot.bin").is_file():
             return path
-        if category != kind or title != TITLE:
+        if category != kind or title != region:
             continue
         if kind == "addon":
-            if content == DLC_ID and (path / "data.dat").is_file():
+            if content == (EU_DLC_ID if region == EU else DLC_ID) and (path / "data.dat").is_file():
                 return path
-        elif (version == ("1.00" if kind == "game" else "1.01") and content == GAME_ID
+        elif (version == ("1.00" if kind == "game" else "1.01") and content == (EU_GAME_ID if region == EU else GAME_ID)
               and (path / "eboot.bin").is_file()):
             return path
     raise ValueError(f"Choose the {label} folder, including sce_sys/param.sfo.")
 
 
-def dlc_license(folder, explicit=None):
+def dlc_license(folder, explicit=None, region=TITLE):
     if explicit:
         choices = [Path(explicit)]
     else:
         choices = [folder / "sce_sys/package/work.bin"]
         choices.extend(folder.glob("*.rif"))
         # The add-on and license trees can be siblings in a Vita backup.
-        if folder.parent.name == TITLE and folder.parent.parent.name.lower() in ("dlc", "addcont"):
+        if folder.parent.name == region and folder.parent.parent.name.lower() in ("dlc", "addcont"):
             backup = folder.parents[2]
             for sub in ("license/addcont", "nodrm/addcont", "nonpdrm/license/addcont"):
-                choices.extend((backup / sub / TITLE / ADDON).glob("*.rif"))
+                choices.extend((backup / sub / region / ADDON).glob("*.rif"))
     for file in choices:
-        if file.is_file() and packs.licence_content_id(str(file)) == DLC_ID:
+        if file.is_file() and packs.licence_content_id(str(file)) == (EU_DLC_ID if region == EU else DLC_ID):
             return file.resolve()
     raise ValueError("Select your matching Expansion Pack license (.rif or work.bin).")
 
 
 def select(game, patch=None, dlc=None, license_file=None):
     if dlc and not patch:
-        raise ValueError("The Expansion Pack requires the US v1.01 update. Select the patch or clear DLC.")
+        raise ValueError("The Expansion Pack requires the matching v1.01 update. Select the patch or clear DLC.")
     if license_file and not dlc:
         raise ValueError("Select the Expansion Pack folder or clear the DLC license.")
     base = find_copy(game, "game")
-    if packs.folder_identity(str(base))[1] == EU and (patch or dlc or license_file):
-        raise ValueError("Europe v1.00 requires empty update and DLC fields.")
-    update = find_copy(patch, "update") if patch else None
-    addon = find_copy(dlc, "addon") if dlc else None
-    return base, update, addon, dlc_license(addon, license_file) if addon else None
+    region = packs.folder_identity(str(base))[1]
+    update = find_copy(patch, "update", region) if patch else None
+    addon = find_copy(dlc, "addon", region) if dlc else None
+    license_path = None
+    if addon and (license_file or region != EU or not verified_dlc(addon / "data.dat")):
+        license_path = dlc_license(addon, license_file, region)
+    return base, update, addon, license_path
+
+
+def verified_dlc(path):
+    return path.stat().st_size == 13 and sha256(path.read_bytes()).hexdigest() == DLC_HASH
 
 
 def prepare_dlc(folder, license_file, destination):
+    eu = packs.folder_identity(str(folder))[1] == EU
+    if eu and verified_dlc(folder / "data.dat"):
+        shutil.copyfile(folder / "data.dat", destination)
+        return
     # Only the player's verified data file belongs in the portable mount.
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         info = convert_game(str(folder), tmp, license_path=str(license_file))
         data = (Path(tmp) / "data.dat").read_bytes()
-        if info.content_id != DLC_ID or sha256(data).hexdigest() != DLC_HASH:
-            raise ValueError("Expansion Pack data did not match the US release. Check your backup.")
+        if info.content_id != (EU_DLC_ID if eu else DLC_ID) or sha256(data).hexdigest() != DLC_HASH:
+            raise ValueError("Expansion Pack data did not match this release. Check your backup.")
         destination.write_bytes(data)
 
 

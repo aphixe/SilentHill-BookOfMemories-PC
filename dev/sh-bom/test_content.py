@@ -29,6 +29,37 @@ class ContentTest(unittest.TestCase):
         }))
         (folder / ("data.dat" if kind == "ac" else "eboot.bin")).touch()
 
+    def test_european_content(self):
+        base = self.root / "app" / content.EU
+        update = self.root / "patch" / content.EU
+        addon = self.root / "addcont" / content.EU / content.ADDON
+        for folder, category, version, cid in [
+            (base, "gd", "01.00", content.EU_GAME_ID),
+            (update, "gp", "01.01", content.EU_GAME_ID),
+            (addon, "ac", "", content.EU_DLC_ID),
+        ]:
+            (folder / "sce_sys").mkdir(parents=True)
+            (folder / "sce_sys/param.sfo").write_bytes(content.packs.SFO.build_sfo({
+                "APP_VER": version, "CATEGORY": category, "TITLE_ID": content.EU, "CONTENT_ID": cid,
+            }))
+            (folder / ("data.dat" if category == "ac" else "eboot.bin")).touch()
+        self.assertEqual(content.select(base, update), (base, update, None, None))
+        for args in [(base, self.update), (self.base, update), (base, None, addon),
+                     (base, update, self.pack), (self.base, self.update, addon), (base, update, addon)]:
+            with self.assertRaises(ValueError):
+                content.select(*args)
+        data = b"test contents"
+        (addon / "data.dat").write_bytes(data)
+        with patch.object(content, "DLC_HASH", content.sha256(data).hexdigest()):
+            self.assertEqual(content.select(base, update, addon), (base, update, addon, None))
+            content.prepare_dlc(addon, None, self.root / "marker")
+            self.assertEqual((self.root / "marker").read_bytes(), data)
+        lic = self.root / "license/app" / content.EU / "test.rif"
+        lic.parent.mkdir(parents=True)
+        lic.touch()
+        with patch.object(content.packs, "licence_content_id", return_value=content.EU_GAME_ID):
+            self.assertEqual(content.eu_base_license(base), lic)
+
     def test_optional_patch(self):
         self.assertEqual(content.select(self.base.parent), (self.base, None, None, None))
         self.assertEqual(content.select(self.base, self.update.parent), (self.base, self.update, None, None))

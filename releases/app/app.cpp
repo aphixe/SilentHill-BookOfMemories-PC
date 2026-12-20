@@ -316,13 +316,36 @@ static bool installed_at(const fs::path &root) { std::error_code ec; return fs::
 struct Extras {
 	std::string patch, dlc, license, base_license;
 	Check check(bool eu) const {
-		if (eu) return patch.empty() && dlc.empty() && license.empty() ? Check{true, "Europe v1.00 base game"} : Check{false, "Clear the update, DLC and license fields for Europe v1.00."};
 		std::error_code ec;
-		if (!dlc.empty() && patch.empty()) return {false, "The Expansion Pack requires the US v1.01 update. Choose a patch or clear the DLC field."};
+		if (!dlc.empty() && patch.empty()) return {false, "The Expansion Pack requires the matching v1.01 update. Choose a patch or clear the DLC field."};
 		if (!license.empty() && dlc.empty()) return {false, "Choose the Expansion Pack folder or clear the license field."};
-		if (!patch.empty() && game_root(patch).empty()) return {false, "Choose the v1.01 patch folder containing PCSE00011 or its eboot.bin."};
-		if (!dlc.empty() && !fs::is_directory(P(dlc), ec)) return {false, "Choose your Expansion Pack backup folder."};
+		if (!patch.empty()) {
+			auto root = game_root(patch);
+			if (root.empty()) return {false, "Select the v1.01 update folder containing eboot.bin."};
+			region::Header h(P(root) / "sce_sys/param.sfo", 65536);
+			if (h.field("TITLE_ID") != (eu ? EU_ID : US_ID) || h.field("CATEGORY") != "gp" ||
+			    (h.field("APP_VER") != "01.01" && h.field("APP_VER") != "1.01"))
+				return {false, eu ? "Select the European PCSB00115 v1.01 update." : "Select the US PCSE00011 v1.01 update."};
+		}
+		if (!dlc.empty()) {
+			const auto id = eu ? EU_ID : US_ID;
+			const std::string content = std::string(eu ? "EP0101-" : "UP0101-") + id + "_00-SILENTHILLBOOKD1";
+			bool found = false;
+			auto base = P(dlc);
+			for (auto dir : {base, base / "SILENTHILLBOOKD1", base / id / "SILENTHILLBOOKD1",
+			                 base / "dlc" / id / "SILENTHILLBOOKD1", base / "addcont" / id / "SILENTHILLBOOKD1",
+			                 base / "ux0/addcont" / id / "SILENTHILLBOOKD1"}) {
+				if (!fs::is_regular_file(dir / "data.dat", ec)) continue;
+				region::Header h(dir / "sce_sys/param.sfo", 65536);
+				if (h.field("TITLE_ID") == id && h.field("CATEGORY") == "ac" && h.field("CONTENT_ID") == content) {
+					found = true;
+					break;
+				}
+			}
+			if (!found) return {false, eu ? "Choose the European PCSB00115 Expansion Pack folder." : "Choose the US PCSE00011 Expansion Pack folder."};
+		}
 		if (!license.empty() && !fs::is_regular_file(P(license), ec)) return {false, "Choose a DLC license file or clear the field for automatic detection."};
+		if (eu) return {true, patch.empty() ? "Europe v1.00 base game" : dlc.empty() ? "Europe v1.01 without DLC" : "Europe v1.01 with the Expansion Pack"};
 		return {true, patch.empty() ? "US v1.00 base game" : dlc.empty() ? "US v1.01 without DLC" : "US v1.01 with the Expansion Pack"};
 	}
 };
@@ -889,9 +912,9 @@ static void page_setup() {
 	begin_card("extras");
 	heading("4.  Update and Expansion Pack (optional)");
 	bool eu = base_title(g_game_path) == EU_ID;
-	dim(eu ? "Europe supports the base game only. Leave these fields blank." : "Leave these blank for the base game. The Expansion Pack requires the v1.01 update.");
-	if (!eu || g_patch[0]) extra_row("US update v1.01", g_patch, "Choose the patch/PCSE00011 folder");
-	if (!eu || g_dlc[0]) extra_row("Expansion Pack", g_dlc, "Choose your DLC backup or SILENTHILLBOOKD1 folder");
+	dim(eu ? "Use PCSB00115 files only. The European Expansion Pack requires the European v1.01 update." : "Leave these blank for the base game. The Expansion Pack requires the v1.01 update.");
+	extra_row(eu ? "Europe update v1.01" : "US update v1.01", g_patch, eu ? "Choose the patch/PCSB00115 folder" : "Choose the patch/PCSE00011 folder");
+	extra_row("Expansion Pack", g_dlc, "Choose your DLC backup or SILENTHILLBOOKD1 folder");
 	if (g_dlc[0] || g_license[0])
 		extra_row("DLC license (leave blank to detect automatically)", g_license, "Choose your Expansion Pack .rif or work.bin", true);
 	Extras extras{g_patch, g_dlc, g_license, eu ? g_base_license : ""};

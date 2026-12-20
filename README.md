@@ -7,7 +7,7 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.23** — [European v1.00 installation](#installing-the-european-edition).
+**New in v0.3.24** — [European v1.01 and Expansion Pack installation](#installing-the-european-edition).
 
 **Also available** — [Invert the right stick Y axis and use L3/R3 for the camera](#experimental-third-person-camera). The launcher also includes an experimental [Unlock Zones 1–100 cheat](#music-and-optional-cheats). **Back up your Saves folder before using it.**
 
@@ -38,15 +38,15 @@ Known problems:
 
 ## Update 1.01 and DLC support
 
-Europe supports v1.00 only. The update and Expansion Pack require your US base game (`PCSE00011` v1.00). Starting with [v0.3.12](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.12), you can also select your v1.01 update and Expansion Pack in **Update and Expansion Pack**.
+Start with the v1.00 base game. Use the same title ID for all folders. The US edition uses `PCSE00011` and Europe uses `PCSB00115`.
 
-| To play | US update v1.01 | Expansion Pack |
+| To play | Update v1.01 | Expansion Pack |
 |---|---|---|
 | Original v1.00 | Leave blank | Leave blank |
-| Updated v1.01 | Choose your `patch/PCSE00011` folder | Leave blank |
-| v1.01 with the Expansion Pack | Choose your `patch/PCSE00011` folder | Choose your `addcont/PCSE00011/SILENTHILLBOOKD1` folder |
+| Updated v1.01 | Choose `patch/<title ID>` | Leave blank |
+| v1.01 with the Expansion Pack | Choose `patch/<title ID>` | Choose `addcont/<title ID>/SILENTHILLBOOKD1` |
 
-The Expansion Pack requires both v1.01 and your matching DLC license. Setup can find the license in a matching backup tree or you can choose the file under **DLC license**. Keep the update separate from the original game folder. When rebuilding, select the optional content you want to keep. Back up saves before changing versions. Use a separate install folder to keep your original game and saves intact.
+The Expansion Pack requires v1.01. Setup recognizes an already extracted European DLC folder by its metadata and data checksum. For a backup requiring a license, use the matching DLC license under **DLC license** if automatic detection fails. Keep the update separate from the original game folder. When rebuilding, select the optional content you want to keep. Back up saves before changing versions. Use a separate install folder to keep your original game and saves intact.
 
 For command-line setup, add `--patch <folder>` and optionally `--dlc <folder>` and `--dlc-license <file>` to the regular install command. Setup rejects a DLC selection without the patch.
 
@@ -67,7 +67,9 @@ Follow [issue #5](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/
 2. Select your Vita firmware file or the Vita3K folder containing `os0` and `vs0`.
 3. Under **Your game**, select your extracted `ux0/app/PCSB00115` base folder or an existing Project Nativ `dump/decrypted/PCSB00115/app0` folder. Confirm **Europe PCSB00115 v1.00**. A package file, update or DLC folder cannot serve as the base game.
 4. You do not need Project Nativ or a separate ELF. For Vita3K, keep the matching license under `ux0/license/app/PCSB00115` or select your own .rif or work.bin under **Base game license**. Never post license files in an issue.
-5. Leave the update, Expansion Pack and license fields empty. Click **Install**, wait for compilation to finish, then click **PLAY**.
+5. For v1.01, choose `ux0/patch/PCSB00115` under **Europe update v1.01**. For the original game, leave both optional folders empty.
+6. For the Expansion Pack, also select `ux0/addcont/PCSB00115/SILENTHILLBOOKD1`. Leave the DLC license field blank for an already extracted, verified copy.
+7. Confirm the version and DLC selection, click **Install**, wait for compilation to finish, then click **PLAY**.
 
 ## Install
 
@@ -123,7 +125,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.23 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.23). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.24 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.24). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -167,7 +169,7 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 ## Game language
 
-1. Back up **Saves**, then rebuild with the [v0.3.23 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.23) and your game backup. Reselect any update and DLC you use.
+1. Back up **Saves**, then rebuild with the [v0.3.24 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.24) and your game backup. Reselect any update and DLC you use.
 2. Start the game, press **F10** and open **Game → Language**. Choose **French**, **Spanish**, **Portuguese (Brazil)**, **German**, **Italian** or **Japanese**.
 3. Quit and relaunch the game to apply the saved choice. Choose **Automatic (English)** and restart to switch back.
 
