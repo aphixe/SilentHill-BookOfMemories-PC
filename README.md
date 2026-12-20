@@ -7,7 +7,9 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
-**New in v0.3.24** — [European v1.01 and Expansion Pack installation](#installing-the-european-edition).
+**New in v0.3.25** — [Quick heal](#controller) with L1 + R1, F11 to release the mouse, and conflict warnings when remapping keyboard and controller inputs under **F10 → Controls**.
+
+**Added in v0.3.24** — [European v1.01 and Expansion Pack installation](#installing-the-european-edition).
 
 **Also available** — [Invert the right stick Y axis and use L3/R3 for the camera](#experimental-third-person-camera). The launcher also includes an experimental [Unlock Zones 1–100 cheat](#music-and-optional-cheats). **Back up your Saves folder before using it.**
 
@@ -129,7 +131,7 @@ Two to four people can play through the game’s **Ad Hoc Game** menu. One playe
 
 ### Choose a network
 
-Everyone should back up their **Saves** folder and rebuild with the [v0.3.24 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.24). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
+Everyone should back up their **Saves** folder and rebuild with the [v0.3.25 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.25). Use matching game versions and installed content. The four-player test used US v1.01 with the Expansion Pack.
 
 - **Host on LAN** is the default. Use a trusted home Wi-Fi or Ethernet network with all players on the same private IPv4 subnet. No Tailscale account, internet connection or IP entry is needed for this mode. LAN traffic is unencrypted. Avoid public Wi-Fi and guest networks that isolate devices.
 - **Host on Tailscale** is for players who can reach each other over Tailscale. All players need Tailscale running for this mode.
@@ -173,7 +175,7 @@ Select **Third-person camera** before pressing **PLAY**, or press **F3** during 
 
 ## Game language
 
-1. Back up **Saves**, then rebuild with the [v0.3.24 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.24) and your game backup. Reselect any update and DLC you use.
+1. Back up **Saves**, then rebuild with the [v0.3.25 installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.25) and your game backup. Reselect any update and DLC you use.
 2. Start the game, press **F10** and open **Game → Language**. Choose **French**, **Spanish**, **Portuguese (Brazil)**, **German**, **Italian** or **Japanese**.
 3. Quit and relaunch the game to apply the saved choice. Choose **Automatic (English)** and restart to switch back.
 
@@ -208,6 +210,12 @@ The checkboxes reset after launching. Back up your saves first because the game 
 ### Controller
 
 With the default bindings, you can use the sticks and buttons for touch prompts.
+
+**Quick heal is on by default.** With the backpack open during gameplay, press **L1 + R1** (Xbox **LB + RB**) to tap the health pack. Release both buttons before using another pack. If you remap the front and rear touch modifiers, use those two buttons together. Exit locked cursor mode first.
+
+You can turn **Quick heal** off or back on under **F10 → Controls**. The game remembers your choice between launches.
+
+Under **F10 → Controls → Buttons**, find **Quick heal** and select **Change** in either column. The keyboard shortcut starts unassigned. A custom gamepad button replaces the combo. Choose **Restore Quick heal combo** to use the two touch buttons again without resetting other bindings.
 
 | Action | Controller |
 |---|---|
@@ -250,8 +258,15 @@ In menus, the arrow keys move, Enter is Cross and Esc is Start. When the game as
 | Alt+Enter | Toggle fullscreen |
 | `-` and `=` (also keypad `-` and `+`) | Volume down and up. The level is remembered. |
 | F10 | In-game menu: settings and key bindings |
+| F11 | Toggle mouse look during play. Turn it off to move or resize the window freely. Left and right clicks then act as front and rear touch. |
 | F1 | Performance display |
 | F2 | Change render scale |
+
+To remap **F11**, open **F10 → Controls** and find **Toggle mouse look**. Choose **Change** in the keyboard or controller column and press the key or button you want. The controller shortcut starts unassigned.
+
+If a key or button is already assigned, the menu names the current action. Choose **Cancel** to keep the existing binding or **Reassign** to move it. Reserved shortcuts require a different key.
+
+The mouse look setting is saved between launches. You can also change it under **F10 → Controls**. Hold **Alt** to release the cursor temporarily. If you bind F11 to a game action, that binding takes priority.
 
 ## Building from source
 

@@ -157,9 +157,15 @@ void overlay_shutdown(void) {
 static int g_rebind = -1;     /* the Controls page's Rebind: the next key pressed goes to this action */
 static int g_prebind = -1;    /* the same for the controller: the next button (or trigger) goes to this action (padbind.h's) */
 static int g_prebind_end;     /* frames until a controller rebind lets go: the press that set it is still down in ImGui's gamepad navigation */
-static char g_bind_note[96];  /* what the last controller rebind took from another action */
+static struct {
+	int action = -1;
+	bool pad, blocked;
+	SDL_Keycode input;
+	char message[384];
+} conflict;
 int overlay_is_open(void) { return g_ctx && g_open; }
 int overlay_cancel_rebind(void) {   /* Escape: a rebind in progress stops, the menu stays (window.c) */
+	if (conflict.action >= 0) { conflict.action = -1; return 1; }
 	if (g_rebind < 0 && g_prebind < 0) return 0;
 	g_rebind = g_prebind = -1; g_prebind_end = 0; return 1;
 }
@@ -177,7 +183,7 @@ void overlay_close(void) {   /* closing the menu resumes: a Game > Pause doesn't
 	if (g_layout_card) { g_layout_card = false; g_layout_ask = 0; g_layout_answer = 1; }   /* (Escape on the layout card: touch, the default) */
 	intro_end();
 	if (g_prep_card) { g_prep_card = false; gfx_gpu_shader_prep_skip(); }   /* (the card closed before the builds were done: Skip) */
-	g_quit_card = false; g_rebind = g_prebind = -1; g_prebind_end = 0;
+	conflict.action = -1; g_quit_card = false; g_rebind = g_prebind = -1; g_prebind_end = 0;
 	g_open = false; g_paused = false; apply_pause();
 }
 void overlay_toggle(void) { if (g_open) overlay_close(); else overlay_open(); }
@@ -193,19 +199,98 @@ int overlay_quit_confirm(void) {   /* (window.c, on a request to close the windo
 static const char *quit_label(void) { return std::getenv("ATIV_LAUNCHER") ? "Back to the library" : "Quit game"; }
 int overlay_wants_capture(void) { return g_want_capture.exchange(false); }
 
-extern "C" { int window_kb_count(void); const char *window_kb_label(int i); const char *window_kb_key_name(int i);
+extern "C" { int window_key_action(SDL_Keycode); int window_kb_count(void); const char *window_kb_label(int i); const char *window_kb_key_name(int i);
              void window_kb_bind(int i, SDL_Keycode k); void window_kb_reset(void); int window_kbm_active(void);
              int window_pad_count(void); int window_pad_input(int a); int window_pad_bind(int a, int input); void window_pad_reset(void);
              int window_binds_own(void); void window_binds_set_own(int on); void window_set_pad_labeller(const char *(*f)(int input)); }
 static const char *pad_input_label(int in);   /* (below, with pad_names) */
 /* the Controls page's name for a controller action: the keyboard table's own words, then the four a keyboard has no use for */
 static const char *pad_action_label(int a) {
-	static const char *const extra[4] = {"Front touch cursor (PS TV: L2)", "Rear touch cursor (PS TV: R2)", "PS TV: L3", "PS TV: R3 (also recentres the gyro)"};
+	static const char *const extra[6] = {"Front touch cursor (PS TV: L2)", "Rear touch cursor (PS TV: R2)", "PS TV: L3", "PS TV: R3 (also recentres the gyro)", "Toggle mouse look", "Quick heal"};
 	return a >= PBA_L2 ? extra[a - PBA_L2] : window_kb_label(a + 4);
+}
+static bool is_book_of_memories();
+static const char *fixed_shortcut(SDL_Keycode key) {
+	switch (key) {
+	case SDLK_F1: return "performance display";
+	case SDLK_F2: return "render scale";
+	case SDLK_F4: return "anti-aliasing";
+	case SDLK_F5: return "log marker";
+	case SDLK_F7: return "camera lamp";
+	case SDLK_F8: return "mouse aim";
+	case SDLK_F12: return "frame capture";
+	case SDLK_LALT: case SDLK_RALT: return "temporary cursor release";
+	case SDLK_MINUS: case SDLK_EQUALS: case SDLK_KP_PLUS: case SDLK_KP_MINUS: return "volume";
+	default: return nullptr;
+	}
+}
+static void request_binding(bool pad, int action, SDL_Keycode input) {
+	int other = -1;
+	const char *reserved = pad ? nullptr : fixed_shortcut(input);
+	if (pad) {
+		for (int a = 0; a < window_pad_count(); ++a)
+			if (window_pad_input(a) == (int)input) { other = a; break; }
+	} else other = window_key_action(input);
+	if (other == action) return;
+	const char *fallback = nullptr;
+	if (!pad && other < 0 && is_book_of_memories()) {
+		switch (input) {
+		case SDLK_F3: fallback = "camera switching"; break;
+		case SDLK_HOME: fallback = "camera reset"; break;
+		case SDLK_I: case SDLK_J: case SDLK_K: case SDLK_L: fallback = "camera movement"; break;
+		case SDLK_UP: case SDLK_DOWN: case SDLK_LEFT: case SDLK_RIGHT: case SDLK_RETURN:
+			if (settings_int("menu_keys", 0)) fallback = "menu navigation";
+			break;
+		default: break;
+		}
+	}
+	if (other < 0 && !reserved && !fallback) {
+		if (pad) window_pad_bind(action, input); else window_kb_bind(action, input);
+		return;
+	}
+	conflict.action = action;
+	conflict.input = input;
+	conflict.pad = pad;
+	conflict.blocked = reserved != nullptr;
+	const char *name = pad ? pad_input_label(input) : SDL_GetKeyName(input);
+	if (reserved) std::snprintf(conflict.message, sizeof conflict.message, "%s is reserved for %s. Choose another key.", name, reserved);
+	else {
+		const char *old = fallback ? fallback : pad ? pad_action_label(other) : window_kb_label(other);
+		const char *note = "";
+		if (pad && (other == PBA_L2 || other == PBA_R2) && window_pad_input(PBA_QUICK_HEAL) == PBI_NONE)
+			note = " The Quick heal combo needs both touch buttons assigned.";
+		if (pad && other == PBA_QUICK_HEAL) note = " Quick heal will use the two touch buttons again.";
+		std::snprintf(conflict.message, sizeof conflict.message, "%s is used by %s. Move it to %s?%s",
+			name, old, pad ? pad_action_label(action) : window_kb_label(action), note);
+	}
+}
+static void binding_popup() {
+	const char *id = "Control conflict";
+	if (conflict.action >= 0 && !ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
+	if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+	ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22);
+	ImGui::TextUnformatted(conflict.message);
+	ImGui::PopTextWrapPos();
+	if (conflict.action < 0 || ImGui::Button(conflict.blocked ? "OK" : "Cancel")) {
+		conflict.action = -1;
+		ImGui::CloseCurrentPopup();
+	} else {
+		ImGui::SetItemDefaultFocus();
+		if (!conflict.blocked) {
+			ImGui::SameLine();
+			if (ImGui::Button("Reassign")) {
+				if (conflict.pad) window_pad_bind(conflict.action, conflict.input);
+				else window_kb_bind(conflict.action, conflict.input);
+				conflict.action = -1;
+				ImGui::CloseCurrentPopup();
+			}
+		}
+	}
+	ImGui::EndPopup();
 }
 void overlay_process_event(const SDL_Event *event) {
 	if (!g_ctx || !g_has_window) return;
-	if (g_rebind >= 0 && event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) { window_kb_bind(g_rebind, event->key.key); g_rebind = -1; return; }   /* (Escape cancels, F10 closes the menu: window.c) */
+	if (g_rebind >= 0 && event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) { request_binding(false, g_rebind, event->key.key); g_rebind = -1; return; }   /* (Escape cancels, F10 closes the menu: window.c) */
 	if (g_prebind >= 0 && g_prebind_end == 0) {   /* (Guide opens and closes the menu before it gets here, and has no input in padbind.h) */
 		int in = -9;
 		if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) in = event->gbutton.button;
@@ -213,9 +298,8 @@ void overlay_process_event(const SDL_Event *event) {
 			if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) in = PBI_LTRIG; else if (event->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) in = PBI_RTRIG;
 		}
 		if (in != -9 && pb_input_valid(in)) {
-			const int other = window_pad_bind(g_prebind, in); g_prebind_end = 2;
-			if (other >= 0) std::snprintf(g_bind_note, sizeof g_bind_note, "%s was on that button and is now unbound.", pad_action_label(other));
-			else g_bind_note[0] = 0;
+			request_binding(true, g_prebind, in);
+			g_prebind_end = 2;
 			return;
 		}
 		if (in != -9) return;   /* (a button that can't be bound: nothing) */
@@ -286,12 +370,26 @@ static bool is_book_of_memories() {
 	return title && (!std::strcmp(title, "PCSE00011") || !std::strcmp(title, "PCSB00115"));
 }
 extern "C" float window_book_stick_sensitivity(void);
-static void book_camera_option(const char *label, const char *key) {
-	bool enabled = settings_int(key, 0) != 0;
+static void book_camera_option(const char *label, const char *key, int default_value = 0) {
+	bool enabled = settings_int(key, default_value) != 0;
 	if (ImGui::Checkbox(label, &enabled)) {
 		settings_set_int(key, enabled);
 		settings_save();
 	}
+}
+static const char *heal_pad_label() {
+	int input = window_pad_input(PBA_QUICK_HEAL);
+	if (input != PBI_NONE) return pad_input_label(input);
+	int left = window_pad_input(PBA_L2), right = window_pad_input(PBA_R2);
+	if (left < 0 || right < 0) return "Missing touch button";
+	static char combo[80];
+	snprintf(combo, sizeof combo, "%s + %s", pad_input_label(left), pad_input_label(right));
+	return combo;
+}
+static void book_quick_heal_option(void) {
+	char label[128];
+	snprintf(label, sizeof label, "Quick heal (%s)###book_quick_heal", heal_pad_label());
+	book_camera_option(label, "book_quick_heal", 1);
 }
 static void book_stick_slider(float width) {
 	float speed = window_book_stick_sensitivity();
@@ -527,7 +625,10 @@ static void page_controls(void) {
 			int v = 0; for (int i = 0; i < 3; i++) if (!strcmp(cur, ids[i])) v = i;
 			if (ui::segmented(names, 3, &v)) { settings_set_str("input_mode", ids[v]); settings_save(); }
 		}
-		ui::row("Mouse look", "The mouse turns the camera and aims; left button R, right button L.");
+		if (is_book_of_memories())
+			ui::row("Mouse look", "Turn off to free the cursor for resizing. Left and right clicks then use front and rear touch.");
+		else
+			ui::row("Mouse look", "The mouse turns the camera and aims; left button R, right button L.");
 		{ bool look = settings_int("mouse_look", 1) != 0; if (ui::toggle("ml", &look)) { settings_set_int("mouse_look", look ? 1 : 0); settings_save(); } }
 		ui::row("Mouse aim", "Direct: the game turns exactly as far as the mouse moves (games with direct aim; the others use Stick by themselves). Stick: the mouse moves the right stick. F8 switches.");
 		{ static const char *const names[2] = {"Direct##ma", "Stick##ma"}; int v = window_raw_look() ? 0 : 1; if (ui::segmented(names, 2, &v)) window_set_raw_look(v == 0); }
@@ -547,6 +648,8 @@ static void page_controls(void) {
 			book_stick_slider(-FLT_MIN);
 			ui::row("Invert Y", "Flip vertical right-stick movement in third-person view.");
 			book_camera_option("Invert right stick Y", "book_invert_y");
+			ui::row("Quick heal", "Tap the health pack in the open backpack. Change the shortcut below under Buttons.");
+			book_quick_heal_option();
 			ui::row("Camera shortcuts", "L3 switches cameras. R3 resets the view. Hold LB with L3 or RB with R3 to lock touch cursors.");
 			book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
 		}
@@ -581,20 +684,24 @@ static void page_controls(void) {
 		ImGui::TableSetupColumn("Controller"); ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::PushStyleColor(ImGuiCol_Text, ui::muted); ImGui::TableHeadersRow(); ImGui::PopStyleColor();
 		const int nk = window_kb_count(), na = window_pad_count();
-		for (int i = 0; i < nk + (na - (nk - 4)); i++) {   // (the keys' rows; the pad's, from Cross on, share them; then the pad-only ones)
-			const int kb = i < nk, a = i < 4 ? -1 : i - 4;
-			ImGui::TableNextRow(); ImGui::PushID(i);
+		for (int row = 0; row < na + 4; row++) {
+			const int a = row < 4 ? -1 : row - 4;
+			const bool shortcut = a >= PBA_MOUSE_LOOK;
+			if (shortcut && !is_book_of_memories()) continue;
+			const int kb = a < PBA_L2 || shortcut;
+			const int i = shortcut ? nk - (na - a) : row;
+			ImGui::TableNextRow(); ImGui::PushID(row);
 			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(kb ? window_kb_label(i) : pad_action_label(a));
 			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding();
 			if (kb) { const char *k = window_kb_key_name(i); if (g_rebind == i) ImGui::TextColored(ui::accent, "Press a key…"); else ui::chip(k && *k ? k : "none", ui::text); }
 			ImGui::TableNextColumn();
 			if (kb && ImGui::Button("Change")) { g_rebind = i; g_prebind = -1; g_prebind_end = 0; }
 			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding();
-			if (a >= 0) { const int in = window_pad_input(a); if (g_prebind == a) ImGui::TextColored(ui::accent, "Press a button…"); else ui::chip(pad_input_label(in), in < 0 ? ui::muted : ui::text); }
+			if (a >= 0) { const int in = window_pad_input(a); if (g_prebind == a) ImGui::TextColored(ui::accent, "Press a button…"); else if (a == PBA_QUICK_HEAL) ui::chip(heal_pad_label(), ui::text); else ui::chip(pad_input_label(in), in < 0 ? ui::muted : ui::text); }
 			ImGui::TableNextColumn();
 			if (a >= 0) {
 				ImGui::BeginDisabled(g_prebind >= 0);   // (disabled while one waits: the press that ends it must not click this again)
-				if (ImGui::Button("Change##p")) { g_prebind = a; g_prebind_end = 0; g_rebind = -1; g_bind_note[0] = 0; }
+				if (ImGui::Button("Change##p")) { g_prebind = a; g_prebind_end = 0; g_rebind = -1; }
 				ImGui::EndDisabled();
 			}
 			ImGui::PopID();
@@ -602,9 +709,11 @@ static void page_controls(void) {
 		ImGui::EndTable();
 	}
 	if (g_rebind >= 0 || g_prebind >= 0) ImGui::TextDisabled("Esc cancels. The menu's own F10 and Guide can't be bound.");
-	else if (g_bind_note[0]) ImGui::TextDisabled("%s", g_bind_note);
+	binding_popup();
+	if (is_book_of_memories() && window_pad_input(PBA_QUICK_HEAL) != PBI_NONE &&
+	    ImGui::Button("Restore Quick heal combo")) window_pad_bind(PBA_QUICK_HEAL, PBI_NONE);
 	if (ImGui::Button("Reset keys to the defaults")) { window_kb_reset(); g_rebind = -1; }
-	ImGui::SameLine(); if (ImGui::Button("Reset controller buttons")) { window_pad_reset(); g_prebind = -1; g_prebind_end = 0; g_bind_note[0] = 0; }
+	ImGui::SameLine(); if (ImGui::Button("Reset controller buttons")) { window_pad_reset(); g_prebind = -1; g_prebind_end = 0; }
 	if (ui::rows_begin("bindscope")) {
 		ui::row("Different buttons for this game", "Off: every game uses the same keys and controller buttons. On: this game keeps its own, starting from the ones now.");
 		{ bool own = window_binds_own() != 0; if (ui::toggle("bo", &own)) window_binds_set_own(own ? 1 : 0); }
@@ -796,6 +905,12 @@ static void menu_controls(void) {
 		book_stick_slider(170);
 		book_camera_option("Invert right stick Y", "book_invert_y");
 		book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
+		book_quick_heal_option();
+		bool look = settings_int("mouse_look", 1) != 0;
+		if (ImGui::Checkbox("Mouse look", &look)) {
+			settings_set_int("mouse_look", look);
+			settings_save();
+		}
 		ImGui::Separator();
 	}
 	ImGui::TextDisabled("Touch cursor speed (hold L1/R1, either stick)");

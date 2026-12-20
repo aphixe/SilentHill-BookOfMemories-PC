@@ -201,8 +201,10 @@ static KbBind kb_binds[] = {
 	{"bind_start", "Start", "Return", START}, {"bind_select", "Select", "Tab", SELECT},
 	{"bind_up", "D-pad up", "Up", UP}, {"bind_down", "D-pad down", "Down", DOWN},
 	{"bind_left", "D-pad left", "Left", LEFT}, {"bind_right", "D-pad right", "Right", RIGHT},
+	{"bind_mouse_look", "Toggle mouse look", "F11", 0},
+	{"bind_quick_heal", "Quick heal", "none", 0},
 };
-enum { KB_N = (int)(sizeof kb_binds / sizeof kb_binds[0]) };
+enum { KB_N = (int)(sizeof kb_binds / sizeof kb_binds[0]), KB_MOUSE_LOOK = KB_N - 2, KB_QUICK_HEAL = KB_N - 1 };
 static void tilt_section_update(void) {
 	uint64_t t = __atomic_load_n(&tilt_tick_ns, __ATOMIC_RELAXED);
 	int on = t && SDL_GetTicksNS() - t < 250000000ull;
@@ -225,9 +227,13 @@ static void bind_put(const char *key, const char *v) { if (binds_own()) settings
 static void kb_reload(void) {   /* the bindings from settings (at start, and when the menu closes: a rebind may have changed them) */
 	for (int i = 0; i < KB_N; i++) {
 		char b[48]; const char *name = settings_str(kb_binds[i].key, kb_binds[i].def, b, sizeof b);
+		if (!strcmp(name, "none")) { kb_binds[i].kc = SDLK_UNKNOWN; continue; }
 		SDL_Keycode k = SDL_GetKeyFromName(name);
 		kb_binds[i].kc = k != SDLK_UNKNOWN ? k : SDL_GetKeyFromName(kb_binds[i].def);
 	}
+	/* Preserve existing F11 bindings when upgrading. */
+	for (int i = 0; i < KB_MOUSE_LOOK; i++)
+		if (kb_binds[i].kc == kb_binds[KB_MOUSE_LOOK].kc) kb_binds[KB_MOUSE_LOOK].kc = SDLK_UNKNOWN;
 	mouse_lmb_bit = mouse_bit_named("mouse_left", RTRIG); mouse_rmb_bit = mouse_bit_named("mouse_right", LTRIG);
 	char sb[16]; shoulders_swapped = !strcmp(settings_str("shoulder_buttons", "triggers", sb, sizeof sb), "bumpers");
 	char pb[32]; pb_resolve(&pbind, pb_get, pb, shoulders_swapped); pb_loaded = 1;
@@ -237,7 +243,7 @@ const char *window_kb_label(int i) { return i >= 0 && i < KB_N ? kb_binds[i].lab
 const char *window_kb_key_name(int i) { return i >= 0 && i < KB_N ? SDL_GetKeyName(kb_binds[i].kc) : ""; }
 void window_kb_bind(int i, SDL_Keycode k) {   /* the menu's Rebind: that action now on that key (a key another action had is taken from it) */
 	if (i < 0 || i >= KB_N || k == SDLK_UNKNOWN || k == SDLK_F10 || k == SDLK_ESCAPE) return;   /* (the menu's own keys stay the menu's) */
-	for (int j = 0; j < KB_N; j++) if (j != i && kb_binds[j].kc == k) { kb_binds[j].kc = SDLK_UNKNOWN; bind_put(kb_binds[j].key, ""); }
+	for (int j = 0; j < KB_N; j++) if (j != i && kb_binds[j].kc == k) { kb_binds[j].kc = SDLK_UNKNOWN; bind_put(kb_binds[j].key, "none"); }
 	kb_binds[i].kc = k; bind_put(kb_binds[i].key, SDL_GetKeyName(k)); settings_save();
 }
 void window_kb_reset(void) { for (int i = 0; i < KB_N; i++) bind_put(kb_binds[i].key, kb_binds[i].def); settings_save(); kb_reload(); }
@@ -248,6 +254,12 @@ int window_pad_input(int a) { if (!pb_loaded) kb_reload(); return a >= 0 && a < 
 static void pad_store(int a) { char k[24]; bind_put(pb_key(a, k, sizeof k), pb_input_name(pbind.in[a])); }
 int window_pad_bind(int a, int input) {   /* the action that lost the input to it, -1 none */
 	if (!pb_loaded) kb_reload();
+	if (a == PBA_QUICK_HEAL && input == PBI_NONE) {
+		pbind.in[a] = PBI_NONE;
+		pad_store(a);
+		settings_save();
+		return -1;
+	}
 	PadBinds was = pbind; const int other = pb_set(&pbind, a, input);
 	if (memcmp(&was, &pbind, sizeof pbind)) { pad_store(a); if (other >= 0) pad_store(other); settings_save(); }
 	return other;
@@ -264,7 +276,7 @@ void window_binds_set_own(int on) {
 	if (on) {
 		if (!pb_loaded) kb_reload();
 		settings_set_own("bindings_own", "1");
-		for (int i = 0; i < KB_N; i++) settings_set_own(kb_binds[i].key, SDL_GetKeyName(kb_binds[i].kc));
+		for (int i = 0; i < KB_N; i++) settings_set_own(kb_binds[i].key, kb_binds[i].kc ? SDL_GetKeyName(kb_binds[i].kc) : "none");
 		for (int a = 0; a < PBA_N; a++) pad_store(a);
 	} else {
 		for (int i = 0; i < KB_N; i++) settings_clear_own(kb_binds[i].key);
@@ -315,7 +327,7 @@ static void raw_look_toggle(void) {
 	window_set_raw_look(!window_raw_look());
 	overlay_toast_titled("Mouse aim", raw_look ? "Direct: the game turns as far as the mouse moves [F8]" : "Stick: the mouse drives the right stick [F8]", 3.0);
 }
-static int kb_find(SDL_Keycode k) { for (int i = 0; i < KB_N; i++) if (kb_binds[i].kc == k && k != SDLK_UNKNOWN) return i; return -1; }
+int window_key_action(SDL_Keycode k) { for (int i = 0; i < KB_N; i++) if (kb_binds[i].kc == k && k != SDLK_UNKNOWN) return i; return -1; }
 
 /* ---- aspect modes (the overlay's Display page, settings key "aspect"): how the Vita's 960x544
  * picture meets a window of any other shape. fit (today's default): letterbox, the whole picture
@@ -508,6 +520,14 @@ static int cursor_panel_y(int port, int y) {
 	if (!port || !book_controls()) return y;
 	return REAR_Y0 + y * (REAR_Y1 - REAR_Y0 + 1) / 1088;
 }
+/* A health pack is a normal front-panel tap. Only accept the chord while
+ * the game has recently updated the local player's gameplay camera. */
+static uint64_t book_view_frame, book_heal_frame;
+static int book_heal_held;
+static int book_in_play(uint64_t frame) {
+	uint64_t seen = __atomic_load_n(&book_view_frame, __ATOMIC_RELAXED);
+	return seen && frame - seen <= 4 && !overlay_is_open() && !overlay_dialog_active();
+}
 static int last_touch_key[2];   /* the input behind each panel's latest contact (window_last_touch_key) */
 int window_last_touch_key(int port) { return last_touch_key[port & 1]; }
 int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
@@ -521,6 +541,14 @@ int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
 	if (port == 0 && twist_down) { ADD(5, twist_x[0], twist_y[0]); ADD(6, twist_x[1], twist_y[1]); }   /* (a twist's two fingers: keys 5, 6) */
 	for (int i = 0; i < TP_FINGERS; i++) if (tp_down[i] && tp_port[i] == port) { ADD(10 + i, tp_x[i], tp_y[i]); if (hold_due(&hold_tp[i])) tp_down[i] = 0; }
 	for (int i = 0; i < ST_FINGERS; i++) if (st_down[i] && st_port[i] == port) { ADD(20 + i, st_x[i], st_y[i]); if (hold_due(&hold_st[i])) st_down[i] = 0; }   /* (a touchscreen's fingers: keys 20+) */
+	if (port == 0) {
+		uint64_t start = __atomic_load_n(&book_heal_frame, __ATOMIC_RELAXED);
+		if (start) {
+			uint64_t frame = display_frames();
+			if (!n && frame - start < 5 && book_in_play(frame)) { ADD(7, 1550, 995); }
+			else __atomic_compare_exchange_n(&book_heal_frame, &start, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+		}
+	}
 	#undef ADD
 	if (n && port >= 0 && port < 2) last_touch_key[port] = keys[0];
 	return n;
@@ -529,6 +557,8 @@ static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v;
 static int touchpad_active(void) { for (int i = 0; i < TP_FINGERS; i++) if (tp_down[i]) return 1; return 0; }
 /* everything gamepad touch holds, let go: the menu opened, or the pad went away */
 static void gamepad_touch_release(void) {
+	book_heal_held = 0;
+	__atomic_store_n(&book_heal_frame, 0, __ATOMIC_RELAXED);
 	motion_pause();   /* (and the gyro: the next sample starts a fresh interval) */
 	for (int i = 0; i < TP_FINGERS; i++) tp_down[i] = 0;
 	cursor_lock = cur_down = 0; cur_mode = 0; lb_held = rb_held = 0; ltrig_on = rtrig_on = 0; ptrig[0] = ptrig[1] = 0;
@@ -1029,7 +1059,7 @@ static void book_look_key(SDL_Keycode k, SDL_Scancode scan, int down, int repeat
                     scan == SDL_SCANCODE_I ? 4 : scan == SDL_SCANCODE_K ? 8 : 0;
     if (!bit) return;
     if (!down) __atomic_fetch_and(&book_camera_keys, ~bit, __ATOMIC_RELAXED);
-    else if (!repeat && kb_find(k) < 0 && !overlay_is_open() && !overlay_dialog_active())
+    else if (!repeat && window_key_action(k) < 0 && !overlay_is_open() && !overlay_dialog_active())
         __atomic_fetch_or(&book_camera_keys, bit, __ATOMIC_RELAXED);
 }
 float window_book_stick_sensitivity(void) {
@@ -1037,6 +1067,7 @@ float window_book_stick_sensitivity(void) {
 	return value >= 0.1f && value <= 5.f ? value : 1.f;
 }
 int window_book_camera(float *dx, float *dy, float *ax, float *ay, int *reset) {
+	__atomic_store_n(&book_view_frame, display_frames(), __ATOMIC_RELAXED);
 	if (!book_camera_on()) return 0;
 	int keys = __atomic_load_n(&book_camera_keys, __ATOMIC_RELAXED);
 	*reset = (keys & 16) | __atomic_exchange_n(&book_reset_pending, 0, __ATOMIC_RELAXED);
@@ -1099,9 +1130,20 @@ static void pad_main(SDL_Gamepad *pad, int k, int dn) {
 	else if (!dn && *on) { *on = 0; buttons &= ~bit; cur_trig[k] = trig_touch[k] = 0; }
 	cur_down = cur_mode && (cur_cross || cur_trig[0] || cur_trig[1]);
 }
+static int book_quick_heal(void) {
+	if (!book_controls() || display_pstv_active() || cur_down || cursor_lock || ltrig_on ||
+	    rtrig_on || touch_down || mouse_rear_down || !settings_int("book_quick_heal", 1)) return 0;
+	uint64_t frame = display_frames();
+	if (!book_in_play(frame)) return 0;
+	__atomic_store_n(&book_heal_frame, frame, __ATOMIC_RELAXED);
+	return 1;
+}
 static void pad_second(SDL_Gamepad *pad, int k, int dn) {
 	if (display_pstv_active()) { const uint32_t bit = k ? PAD_R2 : PAD_L2; if (dn) buttons |= bit; else buttons &= ~bit; return; }
 	if (k) rb_held = dn; else lb_held = dn;
+	if (!lb_held && !rb_held) book_heal_held = 0;
+	if (dn && lb_held && rb_held && !book_heal_held && pbind.in[PBA_QUICK_HEAL] == PBI_NONE)
+		book_heal_held = book_quick_heal();
 	/* While aiming Karma, hold the front bumper to select a power.
 	 * Releasing it returns to the same rear target without carrying a press across. */
 	if (dn && !k && cursor_lock == 2) {
@@ -1128,10 +1170,26 @@ static void kbm_used(void) {
 	overlay_toast_titled("Controller layout", "The PS TV layout is for a controller: keyboard and mouse don't play the game in it. For them, choose touch controls when the game starts (or [F10] > Game > Controller layout).", 10.0);
 }
 /* a controller input pressed or let go (a button's id, or a trigger past its press point): whatever it is bound to */
+static void toggle_mouse_look(void) {
+	if (!book_controls() || overlay_is_open() || overlay_dialog_active()) return;
+	int look = !settings_int("mouse_look", 1);
+	settings_set_int("mouse_look", look);
+	settings_save();
+	overlay_toast_titled("Mouse look", look ? "On" : "Off - cursor released", 1.5);
+}
+static int book_shortcut(SDL_Keycode key, int repeat) {
+	if (!book_controls()) return 0;
+	int action = window_key_action(key);
+	if (action == KB_MOUSE_LOOK) { if (!repeat) toggle_mouse_look(); return 1; }
+	if (action == KB_QUICK_HEAL) { if (!repeat) book_quick_heal(); return 1; }
+	return 0;
+}
 static void pad_input(SDL_Gamepad *pad, int in, int dn) {
 	if (!pb_loaded) kb_reload();
 	const int a = pb_find(&pbind, in);
 	if (a < 0) return;
+	if (a == PBA_QUICK_HEAL) { if (dn) book_quick_heal(); return; }
+	if (a == PBA_MOUSE_LOOK) { if (dn) toggle_mouse_look(); return; }
 	if (a == PBA_L || a == PBA_R) pad_main(pad, a == PBA_R, dn);
 	else if (a == PBA_L2 || a == PBA_R2) pad_second(pad, a == PBA_R2, dn);
 	else if ((a == PBA_L3 || a == PBA_R3) && book_controls() && !display_pstv_active()) {
@@ -1324,6 +1382,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 			 * the input to keyboard + mouse */
 			if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) { screen_finger(&e); continue; }
 			if ((e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID) || ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.which == SDL_TOUCH_MOUSEID)) continue;
+			if (e.type == SDL_EVENT_KEY_DOWN && !(e.key.key == SDLK_RETURN && (SDL_GetModState() & SDL_KMOD_ALT)) &&
+			    book_shortcut(e.key.key, e.key.repeat)) continue;
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_RETURN && (SDL_GetModState() & SDL_KMOD_ALT)) window_set_fullscreen(!window_get_fullscreen());
 			if (e.type == SDL_EVENT_KEY_DOWN && !overlay_is_open() && (e.key.key == SDLK_MINUS || e.key.key == SDLK_KP_MINUS || e.key.key == SDLK_EQUALS || e.key.key == SDLK_KP_PLUS)) {
 				/* the master volume in 5% steps: - and = beside Backspace, - and + on the keypad */
@@ -1353,14 +1413,14 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && book_controls()) {
 				SDL_Keycode k = e.key.key;
 				int down = e.type == SDL_EVENT_KEY_DOWN;
-				if (down && !e.key.repeat && k == SDLK_F3 && kb_find(k) < 0 && !overlay_is_open() && !overlay_dialog_active()) {
+				if (down && !e.key.repeat && k == SDLK_F3 && window_key_action(k) < 0 && !overlay_is_open() && !overlay_dialog_active()) {
 					book_switch_camera();
 				}
                 book_look_key(k, e.key.scancode, down, e.key.repeat);
 			}
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F2) { extern void gfx_gpu_render_scale_cycle(void); gfx_gpu_render_scale_cycle(); }   /* the GPU backend's internal resolution, 1x -> 2x -> ... -> 6x, from the next frame */
 			if ((e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) || e.type == SDL_EVENT_KEY_UP) {   /* the bound keys (kb_binds) */
-				int i = kb_find(e.key.key), dn = e.type == SDL_EVENT_KEY_DOWN;
+				int i = window_key_action(e.key.key), dn = e.type == SDL_EVENT_KEY_DOWN;
 				if (e.key.key == SDLK_RETURN && dn && (SDL_GetModState() & SDL_KMOD_ALT)) continue;   /* (Alt+Enter is the fullscreen toggle, not a button) */
 				/* settings "menu_keys" 1: with the D-pad and Cross bound elsewhere, the keys every PC menu answers to still work:
 				 * the arrows the D-pad, Enter Cross, Escape Start (the menu closed) */
@@ -1476,7 +1536,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if (on && pstv) { kbm_used(); on = 0; }
 			static int said;
 			if (on != kbm_on) { extern uint64_t display_frames(void); fprintf(stderr, "    input: %s (%s%s, frame %llu)\n", on ? "keyboard and mouse" : "the controller", strcmp(mode, "auto") ? "Play with: " : "", strcmp(mode, "auto") ? mode : kbm_why[0] ? kbm_why : "start", (unsigned long long)display_frames()); }
-			if (on && !kbm_on && !said) { said = 1; overlay_toast_titled("Keyboard & mouse", "The mouse looks and aims -- hold [Alt] for the cursor\nControls: [F10]", 6.0); }
+			if (on && !kbm_on && !said && settings_int("mouse_look", 1)) { said = 1; overlay_toast_titled("Keyboard & mouse", "The mouse looks and aims -- hold [Alt] for the cursor\nControls: [F10]", 6.0); }
 			kbm_on = on;
 			int want = (on || (window_raw_look() && !pstv)) && settings_int("mouse_look", 1) && !overlay_is_open() && !overlay_dialog_active() && win && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) && !(SDL_GetModState() & SDL_KMOD_ALT);
 			/* SDL's own state, not just ours: the system can drop the capture behind our back (a focus change as
@@ -1503,7 +1563,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			}
 			if (want != rel_on && win) {
 				if (!SDL_SetWindowRelativeMouseMode(win, want) && want) fprintf(stderr, "mouse: capture refused: %s\n", SDL_GetError());
-				if (want) rel_since_us = now_us();   /* (the capture's first motion can carry the pointer's jump to the centre: dropped) */
+				if (want) { touch_down = mouse_rear_down = 0; rel_since_us = now_us(); }   /* (the capture's first motion can carry the pointer's jump to the centre: dropped) */
 				if (!want) { if (gesture_drag) { gesture_drag = 0; touch_down = 0; } if (twist_drag) { twist_drag = 0; twist_down = twist_pad; } if (kbm_lmb) buttons &= ~mouse_lmb_bit; if (kbm_rmb) buttons &= ~mouse_rmb_bit; kbm_lmb = kbm_rmb = 0; __atomic_store_n(&mouse_dx_q8, 0, __ATOMIC_RELAXED); __atomic_store_n(&mouse_dy_q8, 0, __ATOMIC_RELAXED); }
 				rel_on = want;
 			}
