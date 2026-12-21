@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <time.h>
 #include "hle.h"
+#include "hooks.h"
 
 /* ---- guest malloc: a size header in front of each block; free keeps nothing (a proof run) */
 static uint32_t g_malloc(uint32_t n) {
@@ -26,7 +27,16 @@ static void h_realloc(Cpu *c) {
 }
 
 /* ---- strings and memory */
-static void h_memset(Cpu *c) { memset(G(A0), A1 & 0xff, A2); RET(A0); }
+/* #10, Stage 13. fn_813d254e already skips the clear for an absent
+ * buffer. Treat the observed NaN in the same slot as absent here too. */
+static int missing_clear_buffer(Cpu *c) {
+	return A0 == 0x7fc00000u && !A1 && c->r[14] &&
+	       c->r[14] == game_addr("optional_clear_lr");
+}
+static void h_memset(Cpu *c) {
+	if (!missing_clear_buffer(c)) memset(G(A0), A1 & 0xff, A2);
+	RET(A0);
+}
 static void h_memcpy(Cpu *c) { memmove(G(A0), G(A1), A2); RET(A0); }
 static void h_memcmp(Cpu *c) { RET(memcmp(G(A0), G(A1), A2)); }
 static void h_memchr(Cpu *c) { uint8_t *p = memchr(G(A0), A1 & 0xff, A2); RET(p ? (uint32_t)(p - recomp_mem) : 0); }

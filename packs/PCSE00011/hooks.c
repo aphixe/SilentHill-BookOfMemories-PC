@@ -11,6 +11,67 @@
 #include "hooks.h"
 #include <unistd.h>
 
+/* #10, US 1.00. The Zone 18 stop landed halfway through a MOVT.
+ * Check only the selected halfword after each bounds check in the
+ * command loop. Offsets are relative to the TBH table, in halfwords.
+ * Preserve every other destination, including unrelated failures. */
+static void sh_check_dispatch(uint32_t base, uint32_t index, const uint16_t *offsets, unsigned count) {
+	if (index >= count) return;
+	uint32_t slot = base + 2 * index;
+	uint16_t value = RD16(slot);
+	if (base + 2u * value != 0x813c2e52u) return;
+	WR16(slot, offsets[index]);
+	fprintf(stderr, "    command table %#x[%u]: restored target %#x\n",
+	        base, index, base + 2u * offsets[index]);
+}
+
+void recomp_ihook_sh_command_table(Cpu *c, int reg) {
+	static const uint16_t offsets[] = {
+		0x26, 0x6f0, 0x164, 0x14d, 0x1bf, 0x128, 0x115, 0x2d5,
+		0x4a9, 0x1bf, 0x13c, 0x474, 0x102, 0x2c3, 0x467, 0x1bf,
+		0x45f, 0x1c3, 0x446, 0x439, 0x419, 0x40d, 0x2b3, 0x1bf,
+		0x397, 0x227, 0x2ef, 0x1d3, 0x455, 0x2f9, 0x5cc, 0x42c,
+		0x29f, 0x425, 0x52f, 0x54, 0x1bf, 0x259
+	};
+	sh_check_dispatch(0x813aa8ae, c->r[0], offsets, sizeof offsets / sizeof *offsets);
+}
+
+void recomp_ihook_sh_subcommand_table(Cpu *c, int reg) {
+	static const uint16_t offsets[] = {0x7, 0x15f, 0x156, 0x12e, 0x148, 0x143, 0x151};
+	sh_check_dispatch(0x813aad0c, c->r[3], offsets, sizeof offsets / sizeof *offsets);
+}
+
+/* Zone 18, US 1.00. A child in the recursive bounds calculation can
+ * lack the transform getter used by both 81435962 and 814363c6.
+ * Use the inactive-child path, which returns four zero floats. Only
+ * change the loaded flag, leaving the object's active byte intact. */
+void recomp_ihook_sh_bounds_active(Cpu *c, int reg) {
+	if (!c->r[1] || !c->r[5]) return;
+	uint32_t table = RD32(c->r[5]);
+	if (table && RD32(table + 0xd4)) return;
+	c->r[1] = 0;
+	static unsigned logged;
+	if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+		fprintf(stderr, "    sh: skipped bounds for child without transform getter\n");
+}
+
+/* US 1.00, after loading body->callback and before the null test.
+ * Zone 18 supplied 0x812d4243 as a body, reading 0x5eed880b from
+ * instruction bytes. A body has word-aligned float fields. Skip its
+ * optional callback and output stores via 81368cfc, keeping body indices
+ * intact. Thumb callbacks themselves may legitimately be odd. */
+void recomp_ihook_sh_body_callback(Cpu *c, int reg) {
+	uint32_t body = c->r[6];
+	if (body && !(body & 3)) return;
+	if (c->r[1]) {
+		static unsigned logged;
+		if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+			fprintf(stderr, "    sh: skipped physics callback %#x for invalid body %#x\n",
+			        c->r[1], body);
+		c->r[1] = 0;
+	}
+}
+
 /* Resolve the selected executable's globals once, before guest threads start.
  * The loading flags are adjacent on both supported versions. */
 static struct {

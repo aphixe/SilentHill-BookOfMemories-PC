@@ -488,6 +488,48 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 				fprintf(stderr, "    object cleanup: missing callback (lr %#x); continuing cleanup\n", c->r[14]);
 			return;
 		}
+		/* PCSE00011 #10, Zone 14. The transform update passes a position
+		 * and basis from its stack to vtable slot 0x6c. With no method
+		 * in that slot, let the caller finish its epilogue. */
+		if (!addr && !c->r[3] && c->r[0] && c->r[0] == c->r[4] &&
+		    c->r[1] == c->r[13] + 0x18u && c->r[2] == c->r[13] + 0x30u &&
+		    c->r[2] == c->r[5] && c->r[14] &&
+		    c->r[14] == game_addr("object_transform_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    object transform: missing callback (lr %#x)\n", c->r[14]);
+			return;
+		}
+		/* #10, Zone 18. A failed type lookup returned no receiver.
+		 * The loop discards the callback result and advances one slot. */
+		if (!addr && !c->r[0] && c->r[1] && c->r[1] == c->r[4] &&
+		    c->r[3] == c->r[7] && c->r[5] == 4u * c->r[6] &&
+		    c->r[14] && c->r[14] == game_addr("empty_listener_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    sh: skipped empty listener (lr %#x)\n", c->r[14]);
+			return;
+		}
+		/* #10, Zone 16. The hand object's method at +0x1b8 has no
+		 * return value consumed. Continue the owner's cleanup. */
+		if (!addr && !c->r[1] && c->r[0] && c->r[4] && c->r[4] == c->r[6] &&
+		    c->r[14] && c->r[14] == game_addr("hand_release_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    hand release: missing callback (lr %#x)\n", c->r[14]);
+			return;
+		}
+		/* #10, Zone 14 bridge. The pool clears bit 2 of this slot's
+		 * four-bit state before calling the first virtual method. Its
+		 * result is discarded. Resume at the separate bit 3 cleanup. */
+		if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[4] &&
+		    (c->r[5] & 7u) == 6u && c->r[6] == 4u * (c->r[7] & 7u) &&
+		    c->r[14] && c->r[14] == game_addr("pool_cleanup_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    pool cleanup: missing callback (lr %#x)\n", c->r[14]);
+			return;
+		}
 		/* PCSE00011 #8. The type query already treats a null descriptor as
 		 * a failed match. Take that path if its virtual getter is absent. */
 		if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[5] && !c->r[6] &&
