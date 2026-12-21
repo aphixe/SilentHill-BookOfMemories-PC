@@ -29,7 +29,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.environ.get("NATIV_ROOT") or os.path.join(os.path.dirname(HERE), "ProjectNativ")
-UPSTREAM = os.environ.get("NATIV_UPSTREAM") or r"C:\Users\jason\AppData\Local\Temp\claude\895f268953e51da3\bde5fab7-dd9d-46f9-bb9e-9880200ad151\scratchpad\refs\nativ"
+UPSTREAM = os.environ.get("NATIV_UPSTREAM") or os.path.abspath(os.path.join(HERE, os.pardir, os.pardir))
 OUT_DIR = os.path.join(HERE, "replay")
 RT = os.path.join(ROOT, "runtime")
 TC = os.path.join(ROOT, "toolchain")
