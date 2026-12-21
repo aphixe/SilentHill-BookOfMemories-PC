@@ -7,6 +7,8 @@ machine, from your own copy of the game.
 **This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
 the game. Setup never downloads it for you.
 
+**[Player report and tips for Zone 18](#player-report-and-tips-for-zone-18)** — A player finished the game and shared advice for slow traps, Butcher and Schism.
+
 **New in v0.3.30** - [Instant reward unlocks, unlimited money and free shop purchases](#music-and-optional-cheats) are separate launcher options. Back up **Saves** before using them.
 
 **Added in v0.3.29** - [CRT and cartoon shaders](#display-effects) under **F10 > Display**. Use either effect or stack both together.
@@ -51,6 +53,15 @@ Known problems:
 - Small dark patches may appear in some blood decals and shadows.
 - Multiplayer is experimental. Four local Windows sessions entered Zone 1 together. Play between separate PCs, Linux multiplayer and Steam Deck multiplayer still need testing.
 - Long play sessions have had little testing.
+
+### Player report and tips for Zone 18
+
+[Sephira1987 finished the game](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/10#issuecomment-7920689634) and shared these tips after [further crashes involving Butcher and Schism in Zone 18](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/10#issuecomment-7913768329). Crashes can still happen.
+
+- Avoid slow traps. If an enemy gets caught, wait until it leaves the trap before finishing it off.
+- Defeat Butcher variants quickly.
+- Defeat Schism variants quickly.
+- Once you find a save point, return to it every three or four rooms to limit lost progress.
 
 ## Update 1.01 and DLC support
 
