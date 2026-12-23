@@ -29,6 +29,7 @@
  *                           one file each, f_<name>.ppm
  */
 #include <SDL3/SDL.h>
+#include "book_launch_display.h"
 #include "present_pacing.h"
 #include "gpulock.h"   /* every SDL submit/fence call below is the locked one: Homebrew SDL 3.4.16's Metal fence race, see that header */
 #include <pthread.h>
@@ -126,6 +127,15 @@ static volatile int cursor_lock;
 static int book_controls(void) {
 	const char *title = getenv("RECOMP_TITLE");
 	return title && (!strcmp(title, "PCSE00011") || !strcmp(title, "PCSB00115"));
+}
+static int book_launch_display(void) {
+	if (!book_controls()) return BOOK_DISPLAY_GAME;
+	FILE *file = fopen(BOOK_DISPLAY_FILE, "r");
+	if (!file) return BOOK_DISPLAY_GAME;
+	char name[32] = "";
+	fscanf(file, "%31s", name);
+	fclose(file);
+	return book_display_index(name);
 }
 static volatile int cur_mode;              /* 0 off, 1 front (LB held), 2 rear (RB held) */
 static volatile int cur_down, cur_x[2] = {960, 960}, cur_y[2] = {544, (REAR_Y0 + REAR_Y1) / 2};
@@ -1294,7 +1304,20 @@ void window_run(void *(*fn)(void *), void *arg) {
 	}
 	int scale = getenv("RECOMP_SCALE") ? atoi(getenv("RECOMP_SCALE")) : 1;
 	if (scale < 1) scale = 1;
-	{ const char *name = getenv("RECOMP_GAME_NAME"); win = SDL_CreateWindow(name && *name ? name : "Project Nativ", 960 * scale, 544 * scale, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY); }
+	const int launch_display = book_launch_display();
+	const int width = book_displays[launch_display].width, height = book_displays[launch_display].height;
+	const char *name = getenv("RECOMP_GAME_NAME");
+	win = SDL_CreateWindow(name && *name ? name : "Project Nativ",
+	                       width ? width : 960 * scale, height ? height : 544 * scale,
+	                       SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	if (win && width) {
+		float density = SDL_GetWindowPixelDensity(win);
+		if (density > 0 && density != 1.0f)
+			SDL_SetWindowSize(win, (int)lroundf(width / density), (int)lroundf(height / density));
+		int pixels_w, pixels_h;
+		if (SDL_GetWindowSizeInPixels(win, &pixels_w, &pixels_h))
+			fprintf(stderr, "    window: startup resolution %dx%d (requested %dx%d)\n", pixels_w, pixels_h, width, height);
+	}
 	{	/* the app icon (assets/brand): the install's, as vitarecomp run names it (an AppImage's moves on every start), else
 		 * the one the build saw */
 		const char *ip = getenv("RECOMP_ICON");
@@ -1336,8 +1359,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 	 * scripted test that cares what the window looks like */
 	{ char b[16]; settings_str("aspect", "fit", b, sizeof b);
 	  aspect_mode = !strcmp(b, "stretch") ? ASPECT_STRETCH : !strcmp(b, "fill") ? ASPECT_FILL : ASPECT_FIT; }   /* window_set_aspect also saves: read it in directly instead, nothing changed yet */
-	if (settings_int("fullscreen", 0)) SDL_SetWindowFullscreen(win, true);
-	fullscreen_render_scale(settings_int("fullscreen", 0));
+	int fullscreen = launch_display == BOOK_DISPLAY_DESKTOP ||
+	                 (launch_display == BOOK_DISPLAY_GAME && settings_int("fullscreen", 0));
+	if (fullscreen) SDL_SetWindowFullscreen(win, true);
+	fullscreen_render_scale(fullscreen);
 	/* A minimized Vulkan window may have no swapchain until restored.
 	 * ImGui requires a valid target format even before its first frame. */
 	SDL_GPUTextureFormat overlay_fmt = gpu ? SDL_GetGPUSwapchainTextureFormat(gpu, win) : SDL_GPU_TEXTUREFORMAT_INVALID;

@@ -9,6 +9,8 @@ the game. Setup never downloads it for you.
 
 **[Player report and tips for Zone 18](#player-report-and-tips-for-zone-18)** — A player finished the game and shared advice for slow traps, Butcher and Schism.
 
+**New in v0.3.34** — Choose a [saved startup resolution](#startup-resolution) during setup or from the installed launcher.
+
 **New in v0.3.33** — Choose **F10 → Display → Aspect ratio → 16:10** on a 16:10 display. This shows more of the scene above and below while keeping the full horizontal view.
 
 **New in v0.3.30** - [Instant reward unlocks, unlimited money and free shop purchases](#music-and-optional-cheats) are separate launcher options. Back up **Saves** before using them.
@@ -111,6 +113,16 @@ Follow [issue #5](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/
 
 When setup finishes, you can delete the download. Setup builds the game on your PC from your own files, then removes the
 tools, the firmware and everything else it no longer needs.
+
+## Startup resolution
+
+Choose **Game resolution** on the Setup page before installing, or change it from the installed launcher before pressing **PLAY**. The choice is saved per installation and applies each time the game starts.
+
+- **Use game settings** starts the game with its usual window or fullscreen setting.
+- **Desktop resolution (fullscreen)** starts fullscreen at the display's current resolution.
+- **Windowed** presets set the starting window size. The 16:10 presets include **1280×800**, **1920×1200**, and **2560×1600**.
+
+To show more of the scene above and below at 16:10, select **F10 → Display → Aspect ratio → 16:10** in the game. The **Resolution** control in that same menu sets the game's internal render scale.
 
 ## Install on a Steam Deck
 

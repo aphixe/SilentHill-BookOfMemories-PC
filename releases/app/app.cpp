@@ -24,6 +24,7 @@
 #include "imgui.h"
 #include "region_check.h"
 #include "platform.h"
+#include "../../runtime/ui/book_launch_display.h"
 
 namespace fs = std::filesystem;
 #include "rooms.h"
@@ -313,6 +314,29 @@ static Check check_game(const std::string &s) {
 }
 static bool installed_at(const fs::path &root) { std::error_code ec; return fs::is_regular_file(root / "Game" / "launch.cfg", ec); }
 
+static int read_display(const fs::path &root) {
+	std::ifstream in(root / "Game" / BOOK_DISPLAY_FILE);
+	std::string name;
+	in >> name;
+	return book_display_index(name.c_str());
+}
+
+static bool save_display(const fs::path &root, int display) {
+	const fs::path path = root / "Game" / BOOK_DISPLAY_FILE;
+	fs::path temp = path;
+	temp += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp";
+	std::ofstream out(temp, std::ios::trunc);
+	out << book_displays[display].name << '\n';
+	out.close();
+	std::error_code ec;
+	if (out) {
+		fs::rename(temp, path, ec);
+		if (!ec) return true;
+	}
+	fs::remove(temp, ec);
+	return false;
+}
+
 struct Extras {
 	std::string patch, dlc, license, base_license;
 	Check check(bool eu) const {
@@ -368,6 +392,7 @@ struct Job {
 	fs::path target;
 	std::string firmware, game;
 	Extras extras;
+	int display = -1;
 	bool shortcut = true;
 	void say(const std::string &line) {
 		std::lock_guard<std::mutex> g(m);
@@ -491,6 +516,7 @@ static void install_thread(Job *jp, Footer f) {
 	// the launcher: this program without the payload, with the icon from the player's own copy
 	fs::path launcher = j.target / P(LAUNCHER_NAME);
 	if (!plat::install_launcher(S(launcher), f.data_off)) { j.fail("Could not write " + S(launcher)); return; }
+	if (j.display >= 0 && !save_display(j.target, j.display)) { j.fail("Could not save the display resolution."); return; }
 	fs::path icon = j.target / "Game" / "fs" / "app0" / "sce_sys" / "icon0.png";
 	if (!plat::set_exe_icon(S(launcher), S(icon))) j.say("(the launcher keeps the plain icon)");
 	if (j.shortcut && !plat::desktop_shortcut_make(S(launcher))) j.say("(could not make the desktop shortcut)");
@@ -499,11 +525,12 @@ static void install_thread(Job *jp, Footer f) {
 	j.say("Setup finished.");
 	j.done = true;
 }
-static void start_install(const fs::path &target, const std::string &firmware, const std::string &game, const Extras &extras, bool shortcut, const Footer &f) {
+static void start_install(const fs::path &target, const std::string &firmware, const std::string &game, const Extras &extras, bool shortcut, const Footer &f, int display = -1) {
 	std::error_code ec;
 	g_job = new Job;
 	g_job->target = target; g_job->firmware = firmware; g_job->game = game; g_job->shortcut = shortcut;
 	g_job->extras = extras;
+	g_job->display = display;
 	g_job->started = std::chrono::steady_clock::now();
 	fs::create_directories(target, ec);
 	fs::remove(target / "setup.log", ec);
@@ -688,8 +715,15 @@ static std::string g_saves_info;
 static double g_saves_checked = -100;
 static bool g_finished_banner;
 static bool g_play_focused;
+static int g_play_display;
+static fs::path g_setup_display_target;
 
 static void set_status(const std::string &s, bool bad = false) { g_status = s; g_status_bad = bad; }
+static void show_play(const fs::path &root) {
+	g_root = root;
+	g_play_display = read_display(root);
+	g_page = P_PLAY;
+}
 
 void app_set_scale(float s) {
 	g_scale = s;
@@ -747,8 +781,8 @@ void app_init() {
 	g_has_payload = read_footer(exe, &g_footer);
 	fs::path def = dir / P(DEFAULT_FOLDER);
 	snprintf(g_target, sizeof g_target, "%s", S(installed_at(dir) ? dir : def).c_str());
-	if (installed_at(dir)) { g_root = dir; g_page = P_PLAY; }
-	else if (g_has_payload && installed_at(def)) { g_root = def; g_page = P_PLAY; }
+	if (installed_at(dir)) show_play(dir);
+	else if (g_has_payload && installed_at(def)) show_play(def);
 	else g_page = g_has_payload ? P_SETUP : P_BROKEN;
 	if (!g_pre_target.empty()) snprintf(g_target, sizeof g_target, "%s", g_pre_target.c_str());
 	snprintf(g_firmware, sizeof g_firmware, "%s", g_pre_firmware.c_str());
@@ -844,6 +878,20 @@ static void path_row(const char *id, char *buf, size_t n, int buttons, float but
 }
 
 // ---- pages
+static bool display_picker(int &display) {
+	bool changed = false;
+	ImGui::SetNextItemWidth(-1);
+	if (ImGui::BeginCombo("##resolution", book_displays[display].label)) {
+		for (int i = 0; i < BOOK_DISPLAY_COUNT; i++) {
+			const bool selected = i == display;
+			if (ImGui::Selectable(book_displays[i].label, selected)) { display = i; changed = !selected; }
+			if (selected) ImGui::SetItemDefaultFocus();
+		}
+		ImGui::EndCombo();
+	}
+	return changed;
+}
+
 static void extra_row(const char *label, char (&path)[1024], const char *prompt, bool file = false) {
 	ImGui::PushID(label);
 	ImGui::TextUnformatted(label);
@@ -940,10 +988,22 @@ static void page_setup() {
 	Check selected = extras.check(eu);
 	dot_text(selected.ok ? GOOD : BAD, selected.text);
 	end_card();
+	fs::path target = P(g_target);
+	static int display = BOOK_DISPLAY_GAME;
+	static bool display_edited = false;
+	if (target != g_setup_display_target) {
+		g_setup_display_target = target;
+		display = read_display(target);
+		display_edited = false;
+	}
+	begin_card("setup_display");
+	heading("Game resolution");
+	if (display_picker(display)) display_edited = true;
+	dim("Saved for this installation when setup finishes.");
+	end_card();
 	ImGui::Spacing();
 	ImGui::Checkbox("Add a desktop shortcut", &g_shortcut);
 
-	fs::path target = P(g_target);
 	bool update = installed_at(target);
 	uint64_t have = plat::free_bytes(g_target);
 	uint64_t needed = NEEDED_BYTES + (g_patch[0] ? PATCH_BYTES : 0);
@@ -960,12 +1020,12 @@ static void page_setup() {
 	if (accent_button(update ? "Update" : "Install", ImVec2(px(220), px(46)), ready)) {
 		g_root = target;
 		g_finished_banner = false;
-		start_install(target, g_firmware, g_game_path, extras, g_shortcut, g_footer);
+		start_install(target, g_firmware, g_game_path, extras, g_shortcut, g_footer, display_edited ? display : -1);
 		g_page = P_PROGRESS;
 	}
 	if (installed_at(target)) {
 		ImGui::SameLine();
-		if (ImGui::Button("Back", ImVec2(px(100), px(46)))) { g_root = target; g_page = P_PLAY; }
+		if (ImGui::Button("Back", ImVec2(px(100), px(46)))) show_play(target);
 	}
 	ImGui::Spacing();
 	dim("The port is built on this PC from your own files. Nothing is uploaded, and no game or firmware files are included in this program.");
@@ -982,7 +1042,7 @@ static void page_progress() {
 		g_finished_banner = true;
 		g_art_tried = false;
 		g_saves_checked = -100;
-		g_page = P_PLAY;
+		show_play(g_root);
 		return;
 	}
 	float done = 0;
@@ -1133,6 +1193,16 @@ static void page_play() {
 	ImGui::Spacing();
 	ImGui::BeginDisabled(running);
 	multiplayer_panel();
+	begin_card("play_display");
+	heading("Game resolution");
+	int display = g_play_display;
+	if (display_picker(display)) {
+		const bool saved = save_display(g_root, display);
+		if (saved) g_play_display = display;
+		set_status(saved ? "Resolution saved for the next launch." : "Could not save the display resolution.", !saved);
+	}
+	dim("Applies the next time you launch the game.");
+	end_card();
 	ImGui::Checkbox("Third-person camera (experimental)", &g_third_person);
 	if (g_third_person) {
 		dim("Look with the mouse, right stick or I/J/K/L. Home recenters.");
@@ -1241,7 +1311,11 @@ static void page_play() {
 	ImGui::SameLine();
 	ImGui::BeginDisabled(running);
 	if (g_has_payload) {
-		if (ImGui::Button("Reinstall or update...", ImVec2(b2, px(36)))) { snprintf(g_target, sizeof g_target, "%s", S(g_root).c_str()); g_page = P_SETUP; }
+		if (ImGui::Button("Reinstall or update...", ImVec2(b2, px(36)))) {
+			snprintf(g_target, sizeof g_target, "%s", S(g_root).c_str());
+			g_setup_display_target.clear();
+			g_page = P_SETUP;
+		}
 	} else if (plat::can_add_to_steam()) {
 		if (ImGui::Button("Add to Steam", ImVec2(b2, px(36)))) {
 			bool ok = plat::add_to_steam(S(g_root / P(LAUNCHER_NAME)));
