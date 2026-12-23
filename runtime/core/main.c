@@ -449,6 +449,17 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 				fprintf(stderr, "    sh: skipped invalid optional callback %#x at lr %#x\n", addr, c->r[14]);
 			return;
 		}
+		/* US 1.00, Zone 5. The caller already cleared object + 0xdc.
+		 * Its disable notification at vtable + 0xb0 has no return value
+		 * in use. Continue the loop if this specific slot is empty. */
+		if (!addr && c->r[0] && c->r[0] == c->r[10] && !c->r[1] &&
+			!c->r[2] && !c->r[4] && c->r[14] &&
+			c->r[14] == game_addr("disable_notify_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    sh: missing disable notification at lr %#x\n", c->r[14]);
+			return;
+		}
 		/* PCSE00011 v1.01, Zone 5. This loop checks up to four entries.
 		 * The type lookup can return no object, but its caller still invokes
 		 * the predicate at vtable +0x398. A false result advances to the

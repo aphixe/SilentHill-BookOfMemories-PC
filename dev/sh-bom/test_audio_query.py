@@ -137,6 +137,14 @@ int main(void) {
     assert(render_lr != 0);
     check(c, c.r[0], render_lr != c.r[14]);
     /* #15 follow-up, second optional callback after the first was skipped. */
+    Cpu disable = {{0x185e7390, 0, 0, 0x818340d8, 0, 1, 8, 1,
+                    [10] = 0x185e7390, [13] = 0x101039f8, [14] = 0x8122a1b7}};
+    check(disable, 0, !US_100);
+    check(disable, 4, 1);
+    disable.r[1]++; check(disable, 0, 1); disable.r[1]--;
+    disable.r[2]++; check(disable, 0, 1); disable.r[2]--;
+    disable.r[10]++; check(disable, 0, 1); disable.r[10]--;
+    disable.r[14] += 2; check(disable, 0, 1);
     Cpu second = c;
     second.r[1] = second.r[0];
     second.r[14] = 0x8121f919;
