@@ -9,7 +9,7 @@ the game. Setup never downloads it for you.
 
 **[Player report and tips for Zone 18](#player-report-and-tips-for-zone-18)** — A player finished the game and shared advice for slow traps, Butcher and Schism.
 
-**New in v0.3.34** — Choose a [saved startup resolution](#startup-resolution) during setup or from the installed launcher.
+**Use v0.3.35 for rebuilding.** It fixes a build error in v0.3.33 and v0.3.34 and includes the [saved startup resolution](#startup-resolution) picker.
 
 **New in v0.3.33** — Choose **F10 → Display → Aspect ratio → 16:10** on a 16:10 display. This shows more of the scene above and below while keeping the full horizontal view.
 

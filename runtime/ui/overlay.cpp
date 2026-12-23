@@ -67,6 +67,7 @@
 
 extern "C" {
 #include "online/m2.h"   /* (online_status: the Game page's Online now) */
+#include "settings.h"
 int net_online(void); const char *net_online_needs(void);
 /* display.c */
 void display_set_paused(int on);
@@ -95,15 +96,6 @@ int metrics_osd_level(void); void metrics_osd_set(int level); void metrics_osd_c
 double metrics_fps(void);
 unsigned metrics_frame_gen_shown(void);
 int metrics_osd_lines(char (*out)[40], int max);   /* the F1 overlay's text, drawn here as the HUD (overlay_marks) */
-/* settings.c */
-int settings_has(const char *key);
-int settings_int(const char *key, int def);
-double settings_float(const char *key, double def);
-void settings_set_int(const char *key, int v);
-void settings_set_float(const char *key, double v);
-void settings_set_str(const char *key, const char *v);
-const char *settings_str(const char *key, const char *def, char *buf, int bufsize);
-void settings_save(void);
 }
 
 static ImGuiContext *g_ctx;
