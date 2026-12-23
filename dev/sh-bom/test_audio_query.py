@@ -136,6 +136,14 @@ int main(void) {
     uint32_t render_lr = game_addr("optional_render_lr");
     assert(render_lr != 0);
     check(c, c.r[0], render_lr != c.r[14]);
+    /* #15 follow-up, second optional callback after the first was skipped. */
+    Cpu second = c;
+    second.r[1] = second.r[0];
+    second.r[14] = 0x8121f919;
+    check(second, second.r[0], !US_100);
+    check(second, second.r[0]+4, 1);
+    second.r[0]++; check(second, 0x7fc00000, 1); second.r[0]--;
+    second.r[14] += 2; check(second, second.r[0], 1);
     c.r[14] = render_lr;
     check(c, c.r[0], 0);
     check(c, c.r[0]+4, 1);

@@ -438,11 +438,12 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 		GuestFn f = guest_lookup(addr & ~1u);
 		if (f) { f(c); return; }
 #ifdef RECOMP_GAME_ADDRS
-		/* Book of Memories #10, Stage 9. This optional BLX r0 is preceded
+		/* Book of Memories #10 and #15. Each optional BLX r0 is preceded
 		 * by a null check and its return is discarded. Treat only the exact
 		 * NaN target from the report as absent, leaving later callbacks intact. */
 		if (addr == 0x7fc00000u && c->r[0] == addr && c->r[14] &&
-		    c->r[14] == game_addr("optional_render_lr")) {
+		    (c->r[14] == game_addr("optional_render_lr") ||
+		     c->r[14] == game_addr("optional_render_second_lr"))) {
 			static int logged;
 			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
 				fprintf(stderr, "    sh: skipped invalid optional callback %#x at lr %#x\n", addr, c->r[14]);
