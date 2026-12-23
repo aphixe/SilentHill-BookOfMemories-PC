@@ -488,8 +488,19 @@ static void page_display(void) {
 	}
 	ui::row("Picture fit", "How the picture fills the window.");
 	{ int am = window_get_aspect(); if (ui::segmented(g_aspect_names, 3, &am)) window_set_aspect(am); }
-	ui::row("Widescreen", window_aspect_supported() ? "Shows more of the game at the sides." : "This game has no widescreen support yet.");
-	{	static const char *const ids[4] = {"native", "21:9", "32:9", "window"}, *const names[4] = {"Off##ar", "21:9##ar", "32:9##ar", "Window##ar"};
+	if (is_book_of_memories()) {
+		ui::row("Aspect ratio", "16:10 shows more of the scene above and below.");
+		const char *names[] = {"Original##ar", "16:10##ar"};
+		char cur[16];
+		settings_str("aspect_ratio", "native", cur, sizeof cur);
+		int v = !strcmp(cur, "16:10");
+		if (ui::segmented(names, 2, &v)) {
+			settings_set_own("aspect_ratio", v ? "16:10" : "native");
+			settings_save();
+		}
+	} else {
+		ui::row("Widescreen", window_aspect_supported() ? "Shows more of the game at the sides." : "This game has no widescreen support yet.");
+		static const char *const ids[4] = {"native", "21:9", "32:9", "window"}, *const names[4] = {"Off##ar", "21:9##ar", "32:9##ar", "Window##ar"};
 		char cur[16]; settings_str("aspect_ratio", "native", cur, sizeof cur);
 		int v = 0; for (int i = 0; i < 4; i++) if (!strcmp(cur, ids[i])) v = i;
 		ImGui::BeginDisabled(!window_aspect_supported());

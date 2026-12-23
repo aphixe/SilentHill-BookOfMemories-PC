@@ -9,6 +9,8 @@ the game. Setup never downloads it for you.
 
 **[Player report and tips for Zone 18](#player-report-and-tips-for-zone-18)** — A player finished the game and shared advice for slow traps, Butcher and Schism.
 
+**New in v0.3.33** — Choose **F10 → Display → Aspect ratio → 16:10** on a 16:10 display. This shows more of the scene above and below while keeping the full horizontal view.
+
 **New in v0.3.30** - [Instant reward unlocks, unlimited money and free shop purchases](#music-and-optional-cheats) are separate launcher options. Back up **Saves** before using them.
 
 **Added in v0.3.29** - [CRT and cartoon shaders](#display-effects) under **F10 > Display**. Use either effect or stack both together.

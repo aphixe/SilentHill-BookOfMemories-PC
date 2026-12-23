@@ -86,6 +86,18 @@ void widen_aspect_reg(Cpu *c, int reg) {   /* a register holding the 960/544 con
  * pack's own wrapper of widen_aspect_reg, so a new game's widescreen needs no C (dev/hookscan.py finds the sites) */
 void recomp_ihook_aspect(Cpu *c, int reg) { widen_aspect_reg(c, reg); }
 
+/* Book of Memories' scene camera is about to build the projection and frustum.
+ * s0 is the horizontal coefficient, s1 is vertical and s5 is the vertical
+ * offset for a subdivided view. Keep the horizontal view and optical center. */
+void recomp_ihook_book_aspect(Cpu *c, int reg) {
+	(void)reg;
+	extern float window_book_vertical_projection(void);
+	float scale = window_book_vertical_projection();
+	if (scale == 1.0f) return;
+	c->vfp.f[1] *= scale;
+	c->vfp.f[5] *= scale;
+}
+
 /* the callbacks a game's diagnostics plug into (a pack's hooks.c sets them from a constructor): a call-sequence capture
  * to arm (verify.c), a call to address 0 (main.c), a stall of the presented frames (stallprof.c) */
 void (*hook_seq_arm)(const char *);

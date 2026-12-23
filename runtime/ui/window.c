@@ -377,15 +377,33 @@ void window_set_fullscreen(int on) {
  * picture would only be stretched. 1 = native (960:544, 1.765:1). */
 static volatile uint32_t win_pw, win_ph;   /* the swapchain's size in pixels, as the present loop last saw it */
 int window_aspect_supported(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_ASPECT_HOOK"); v = e && *e == '1'; } return v; }
+static void aspect_ratio_setting(char b[16]) {
+	static const char *env = (const char *)-1; if (env == (const char *)-1) env = getenv("RECOMP_ASPECT");   /* (read once: this runs per draw) */
+	if (env) snprintf(b, 16, "%s", env); else settings_str("aspect_ratio", "native", b, 16);
+}
 float window_aspect_widen(void) {
 	if (!window_aspect_supported()) return 1.0f;
-	static const char *env = (const char *)-1; if (env == (const char *)-1) env = getenv("RECOMP_ASPECT");   /* (read once: this runs per draw) */
-	char b[16]; if (env) snprintf(b, sizeof b, "%s", env); else settings_str("aspect_ratio", "native", b, sizeof b);   /* RECOMP_ASPECT wins (headless tests) */
+	char b[16];
+	aspect_ratio_setting(b);
 	const float native = 960.0f / 544.0f;
 	float a = !strcmp(b, "21:9") ? 21.0f / 9.0f : !strcmp(b, "32:9") ? 32.0f / 9.0f : 0;
 	if (!strcmp(b, "window") && win_pw && win_ph) a = (float)win_pw / (float)win_ph;
 	float k = a > 0 ? a / native : 1.0f;
 	return k < 1.02f ? 1.0f : k > 2.5f ? 2.5f : k;   /* narrower than native: native (letterboxed as before) */
+}
+
+/* Book of Memories keeps the horizontal projection and opens the vertical one.
+ * The same ratio compresses the camera's Y in the guest frame and restores
+ * its proportions when that full frame is presented at 16:10. */
+float window_book_vertical_projection(void) {
+	char ratio[16];
+	if (!book_controls()) return 1.0f;
+	aspect_ratio_setting(ratio);
+	return !strcmp(ratio, "16:10") ? (16.0f / 10.0f) / (960.0f / 544.0f) : 1.0f;
+}
+
+static float picture_aspect(void) {
+	return (960.0f / 544.0f) * window_aspect_widen() * window_book_vertical_projection();
 }
 /* the visible source sub-rect (sx,sy,sw,sh: fit/stretch show it all; fill crops it, centred, to the
  * window's own aspect) and where it lands in the window (dx,dy,dw,dh) -- source and window sizes in
@@ -401,14 +419,14 @@ static void present_rect(float ww, float wh, float sw, float sh,
 		*dx = 0; *dy = 0; *dw = ww; *dh = wh;
 		break;
 	case ASPECT_FILL: {
-		float wa = ww / wh, sa = (960.0f / 544.0f) * window_aspect_widen();   /* the picture's shape, whatever the frame's pixel ratio (gfx_gpu.c may render it wider) */
+		float wa = ww / wh, sa = picture_aspect();
 		if (wa > sa) { *sw_out = sw; *sh_out = sh * sa / wa; *sx = 0; *sy = (sh - *sh_out) * 0.5f; }
 		else { *sh_out = sh; *sw_out = sw * wa / sa; *sy = 0; *sx = (sw - *sw_out) * 0.5f; }
 		*dx = 0; *dy = 0; *dw = ww; *dh = wh;
 		break;
 	}
 	default: {   /* ASPECT_FIT: the whole frame, letterboxed, shown window_aspect_widen() times wider than native */
-		float ew = sh * (960.0f / 544.0f) * window_aspect_widen();   /* the picture's width at this height: its shape, not the frame's pixel ratio (gfx_gpu.c may render it wider) */
+		float ew = sh * picture_aspect();
 		float s = ww / ew < wh / sh ? ww / ew : wh / sh;
 		*sx = 0; *sy = 0; *sw_out = sw; *sh_out = sh;
 		*dw = ew * s; *dh = sh * s; *dx = (ww - *dw) * 0.5f; *dy = (wh - *dh) * 0.5f;
