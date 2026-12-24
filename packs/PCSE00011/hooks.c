@@ -371,6 +371,20 @@ void recomp_hook_sh_t_start(Cpu *c) { sh_trace("start(1ba)", c); recomp_hook_sh_
 void recomp_hook_sh_t_stop(Cpu *c) { sh_trace("stop(14e)", c); }
 void recomp_hook_sh_t_thread(Cpu *c) { sh_trace("thread(550)", c); }
 
+/* #17, US 1.01, psp2rend.cpp:673. Only the fragment variant allocation
+ * at libgxm 8901720c is known to handle NULL (returns 805b0021).
+ * After the size reload, r4 holds the allocation and [sp+12] the saved
+ * caller. Take the existing zero-size exit on failure, returning NULL
+ * in r4 via the normal epilogue. The cache and bind hooks below then
+ * leave this variant retryable and suppress the incomplete draw. */
+void recomp_ihook_sh_fragment_alloc(Cpu *c, int reg) {
+	if (c->r[4] || !c->r[0] || RD32(c->r[13] + 12) != 0x89017210u) return;
+	static unsigned logged;
+	if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+		fprintf(stderr, "    sh: fragment variant allocation failed (%u bytes), returning NULL to GXM\n", c->r[0]);
+	c->r[0] = 0;
+}
+
 /* #10: a failed fragment program creation left the output slot null.
  * The game appended the empty entry anyway, then drew with no fragment
  * program (psp2rend.cpp:4874). Keep the old cache length so a later

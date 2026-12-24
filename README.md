@@ -11,7 +11,9 @@ the game. Setup never downloads it for you.
 
 **[Windows VR preview](#windows-vr-preview)** — Try the floating stereo screen on Quest 3 with Virtual Desktop, or test SteamVR with a copy of your save.
 
-**New in v0.3.36** — The game [matches your display by default](#startup-resolution), with saved 16:10 windowed presets and brighter controls in Setup, the launcher, and the F10 menu.
+**New in v0.3.37** — [Two crash fixes for the Butcher encounter](releases/RELEASE-NOTES-v0.3.37.md) on US 1.01.
+
+**v0.3.36** — The game [matches your display by default](#startup-resolution), with saved 16:10 windowed presets and brighter controls in Setup, the launcher, and the F10 menu.
 
 **New in v0.3.30** - [Instant reward unlocks, unlimited money and free shop purchases](#music-and-optional-cheats) are separate launcher options. Back up **Saves** before using them.
 

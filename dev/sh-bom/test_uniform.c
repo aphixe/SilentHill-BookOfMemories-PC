@@ -31,6 +31,8 @@ static uint32_t *test_slot(uint32_t addr) {
 #define WR32(addr, value) (*test_slot(addr) = (value))
 #include "../../packs/PCSE00011/hooks.c"
 uint32_t recomp_cur_tid(void) { return 1; }
+/* Standalone renderer tests have no camera input. */
+int window_book_camera(float *dx, float *dy, float *ax, float *ay, int *reset) { return 0; }
 uint8_t *recomp_mem;
 
 int main(void) {
@@ -38,6 +40,22 @@ int main(void) {
 	sh.vertex_slot = 0x81d898c4u;
 	sh.fragment_slot = 0x81d898c8u;
 	Cpu draw = {0};
+	Cpu allocation = {0};
+	allocation.r[13] = 0x2000;
+	allocation.r[0] = 0xc7;
+	object[3] = 0x89017210;
+	allocation.r[4] = 0x12340000;
+	recomp_ihook_sh_fragment_alloc(&allocation, 0);
+	assert(allocation.r[0] == 0xc7 && allocation.r[4] == 0x12340000);
+	allocation.r[4] = 0;
+	object[3] += 4;
+	recomp_ihook_sh_fragment_alloc(&allocation, 0);
+	assert(allocation.r[0] == 0xc7);
+	object[3] -= 4;
+	recomp_ihook_sh_fragment_alloc(&allocation, 0);
+	assert(!allocation.r[0] && !allocation.r[4]);
+	object[3] = 0;
+	puts("US 1.01 fragment allocation failure and caller isolation passed");
 	context = 0x10514250;
 	draw.r[0] = 0x1000;
 	assert(recomp_hook_guard_sh_packet(&draw));

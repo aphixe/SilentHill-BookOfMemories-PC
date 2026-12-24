@@ -1,4 +1,4 @@
-"""Replay the unresolved audio and rendering calls in #9, #10 and #15."""
+"""Replay the unresolved audio and rendering calls in #9, #10, #15 and #17."""
 import os
 from pathlib import Path
 import subprocess
@@ -52,6 +52,17 @@ static void check(Cpu c, uint32_t addr, int expect_miss) {
     assert(missed == expect_miss && !memcmp(&c, &saved, sizeof c));
 }
 int main(void) {
+    Cpu cleaver = {{[4] = 0xc2ec7caf, [7] = 0x8232d5b0, [13] = 0x60650f70}};
+    for (int release = 0; release <= 1; ++release) {
+        cleaver.r[14] = release ? 0x813c52df : 0x813c52c1;
+        check(cleaver, 0, !US_101);
+        check(cleaver, 4, 1);
+        for (int i = 0; i <= 5; ++i) {
+            if (i == 3 || i == 4) continue;
+            cleaver.r[i]++; check(cleaver, 0, 1); cleaver.r[i]--;
+        }
+        cleaver.r[14] += 2; check(cleaver, 0, 1);
+    }
     Cpu body = {{[0] = 8, [1] = 0x5eed880b, [6] = 0x812d4243, [7] = 0x14}};
     recomp_ihook_sh_body_callback(&body, 1);
     assert(!body.r[1] && body.r[0] == 8 && body.r[6] == 0x812d4243 && body.r[7] == 0x14);
@@ -211,6 +222,9 @@ with tempfile.TemporaryDirectory() as tmp:
                          "0x81436358:sh_bounds_active", "0x81368c7c:sh_body_callback"):
                 assert (hook in config.get("IHOOKS", "").split()) == (title == "PCSE00011" and version == "1.00")
             test = source.replace("CONFIG", '"' + config["GAME_ADDRS"] + '"')
+            us101 = title == "PCSE00011" and version == "1.01"
+            assert ("0x81293e14:sh_fragment_alloc" in config.get("IHOOKS", "").split()) == us101
+            test = test.replace("US_101", str(int(us101)))
             test = test.replace("US_100", str(int(title == "PCSE00011" and version == "1.00")))
             subprocess.run([cc, "-x", "c", "-", "-o", exe], input=test.encode(), check=True)
             subprocess.run([exe], check=True)

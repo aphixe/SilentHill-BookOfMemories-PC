@@ -542,6 +542,19 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 				fprintf(stderr, "    pool cleanup: missing callback (lr %#x)\n", c->r[14]);
 			return;
 		}
+		/* US 1.01 #17. The audio queue has already popped its
+		 * node. With no event in r5, neither dispatch nor release has
+		 * a receiver. Both results are discarded before the loop
+		 * advances. Leave real events and their cleanup untouched. */
+		if (!addr && !c->r[5] && !c->r[0] && !c->r[1] && !c->r[2] &&
+		    c->r[4] && c->r[14] &&
+		    (c->r[14] == game_addr("empty_event_dispatch_lr") ||
+		     c->r[14] == game_addr("empty_event_release_lr"))) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    sh: skipped empty audio event (lr %#x)\n", c->r[14]);
+			return;
+		}
 		/* PCSE00011 #8. The type query already treats a null descriptor as
 		 * a failed match. Take that path if its virtual getter is absent. */
 		if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[5] && !c->r[6] &&
