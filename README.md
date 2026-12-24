@@ -130,7 +130,7 @@ VR is in public testing. The floating stereo screen, grip controls, depth settin
 2. In the Book of Memories launcher, tick **Play in VR**, choose **SteamVR**, and click **Test VR with a copied save**. The test runs muted and writes progress to a separate copy of your save.
 3. Hold either grip to move the floating screen. Press **F10** for game settings or **~** for VR depth and eye separation. Hold **LB** on a mapped gamepad to show the front-touch cursor.
 
-SteamVR should work with compatible headsets. Reports from other Quest models and PC VR headsets are welcome. Include your headset, runtime, GPU, and what happened. [Report a VR issue or share your results](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues)
+SteamVR should work with compatible headsets. Reports from other Quest models and PC VR headsets are welcome. Include your headset, runtime, GPU, and what happened. [Share your results in the VR testing feedback issue](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/18)
 
 ## Startup resolution
 
