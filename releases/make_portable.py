@@ -11,6 +11,7 @@ os.environ.setdefault("PYTHONUTF8", "1")
 import vitarecomp  # noqa: E402
 sys.path.insert(0, HERE)
 from pathlib import Path
+from book_vr_install import install_vr  # noqa: E402
 from game_content import prepare_text, ADDON, DLC_HASH, sha256  # noqa: E402
 
 TITLE = sys.argv[2] if len(sys.argv) > 2 else "PCSE00011"
@@ -76,6 +77,8 @@ with open(os.path.join(game, "launch.cfg"), "w", encoding="utf-8", newline="\n")
     f.write(f"exe={g.EXE}\n")
     for a in (g.BASE + ".img", g.entry(), "100000000000"): f.write(f"arg={a}\n")
     for k, v in env: f.write(f"env={k}={v}\n")
+
+install_vr(Path(ROOT), Path(target), os.name == "nt" and TITLE == "PCSE00011" and patched)
 
 # licences, and what the two folders are
 for name in ("LICENSE", "THIRD_PARTY.md"):

@@ -1547,10 +1547,12 @@ static void build_closed(void) {
  * whether the SDL3 platform backend supplies DisplaySize/DeltaTime/mouse (interactive) or this
  * function sets them itself from the caller's w/h/dt_s (headless: see this file's own header
  * comment on the render paths). A frame that drew nothing (the bar away, no HUD) costs no render pass. */
-static void render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s, bool have_window, void (*build)(void) = build_ui) {
-	if (!g_ctx || !w || !h) return;
+static bool render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s,
+                         bool have_window, void (*build)(void) = build_ui, SDL_GPUTexture *mirror = nullptr) {
+	if (!g_ctx || !w || !h) return false;
 	ImGui::SetCurrentContext(g_ctx);
 	ImGuiIO &io = ImGui::GetIO();
+	io.MouseDrawCursor = mirror && g_open && have_window;
 	/* keyboard and gamepad navigation only while the full menu is up: the bar is pointer-only, and while
 	 * it's closed a game's keys and pad are the game's (window.c forwards only mouse events then) */
 	io.ConfigFlags &= ~(ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad);
@@ -1569,7 +1571,7 @@ static void render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint
 	build();
 	ImGui::Render();
 	ImDrawData *dd = ImGui::GetDrawData();
-	if (g_skip_draw || dd->DisplaySize.x <= 0 || dd->DisplaySize.y <= 0 || dd->TotalVtxCount == 0) return;
+	if (g_skip_draw || dd->DisplaySize.x <= 0 || dd->DisplaySize.y <= 0 || dd->TotalVtxCount == 0) return false;
 	/* RECOMP_OVERLAY_DEBUG=1: what ImGui handed the backend this frame -- per draw command, the vertices it
 	 * indexes: their position box, how many are not finite, the first one's colour (a verification aid
 	 * for the headless dump, where the picture can't be watched being drawn) */
@@ -1605,6 +1607,14 @@ static void render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint
 	SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &ti, 1, nullptr);
 	ImGui_ImplSDLGPU3_RenderDrawData(dd, cmd, rp);
 	SDL_EndGPURenderPass(rp);
+	if (mirror) {
+		ti.texture = mirror;
+		ti.load_op = SDL_GPU_LOADOP_CLEAR;
+		rp = SDL_BeginGPURenderPass(cmd, &ti, 1, nullptr);
+		ImGui_ImplSDLGPU3_RenderDrawData(dd, cmd, rp);
+		SDL_EndGPURenderPass(rp);
+	}
+	return mirror != nullptr;
 }
 /* ---- the touch card (this file's header): the three ways to touch, the device last used highlighted */
 enum { DEV_KBM, DEV_PAD, DEV_TOUCH };
@@ -1940,20 +1950,22 @@ static void build_quit(void) {
 	ImGui::End();
 	ImGui::PopStyleVar();
 }
-void overlay_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s) {
-	if (!overlay_is_open()) return;
-	render_frame(cmd, target, w, h, dt_s, g_has_window, g_quit_card ? build_quit : g_layout_card ? build_layout : g_prep_card ? build_prep : build_ui);
+int overlay_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s, SDL_GPUTexture *mirror) {
+	if (!overlay_is_open()) return 0;
+	return render_frame(cmd, target, w, h, dt_s, g_has_window,
+	                    g_quit_card ? build_quit : g_layout_card ? build_layout : g_prep_card ? build_prep : build_ui, mirror);
 }
-void overlay_marks(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s, const OverlayMark *marks, int n, const float rear_rect[4]) {
-	if (overlay_is_open()) return;   /* the menu has its own fps line (page_performance) */
+int overlay_marks(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s,
+                  const OverlayMark *marks, int n, const float rear_rect[4], SDL_GPUTexture *mirror) {
+	if (overlay_is_open()) return 0;   /* the menu has its own fps line (page_performance) */
 	g_nosd = metrics_osd_lines(g_osd, 7);
 	/* headless (the dump's HUD check): only with something to show. Windowed: every present -- the bar's
 	 * hover and timers, the cursor and the capture flag live in this frame (a frame that draws nothing is
 	 * a few microseconds of CPU and no render pass: render_frame) */
-	if (!g_has_window && !n && !g_nosd && !(rear_rect && rear_rect[2] > 0)) return;
+	if (!g_has_window && !n && !g_nosd && !(rear_rect && rear_rect[2] > 0)) return 0;
 	g_marks = marks; g_nmarks = n;
 	for (int i = 0; i < 4; i++) g_rear[i] = rear_rect ? rear_rect[i] : 0;
-	render_frame(cmd, target, w, h, dt_s, g_has_window, build_closed);
+	return render_frame(cmd, target, w, h, dt_s, g_has_window, build_closed, mirror);
 }
 /* RECOMP_OVERLAY_DUMP (window.c): deliberately bypasses overlay_is_open() -- this must never be the
  * thing that makes the rest of the host think the menu is open (display.c's pause gate, window.c's

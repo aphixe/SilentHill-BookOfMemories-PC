@@ -12,6 +12,7 @@
 #include <time.h>
 #include "rt.h"
 #include "gfx.h"
+#include "book_vr.h"
 #include "gfx_coverage.h"
 #include "gfx_capture.h"
 #include "metrics.h"
@@ -206,7 +207,7 @@ void gfx_end_scene(void) {
 	if (m) metrics_add_render(now_us() - t0);
 }
 void gfx_frame_queued(void) {   /* (the game's thread: under the lock, as its draws; only the motion vectors use it: RECOMP_MV, RECOMP_FSR) */
-	if (gpu_backend() && gfx_gpu_mv_on()) LOCKED(gfx_gpu_frame_queued());
+	if (gpu_backend() && (gfx_gpu_mv_on() || book_vr_active())) LOCKED(gfx_gpu_frame_queued());
 }
 void gfx_shader_prep_tick(void) {   /* (the window's loop while the game is paused: gfx_gpu.c's shader prep) */
 	if (gpu_backend()) LOCKED(gfx_gpu_shader_prep_tick());

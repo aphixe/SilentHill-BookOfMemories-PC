@@ -540,6 +540,7 @@ static void start_install(const fs::path &target, const std::string &firmware, c
 
 // ---- launching
 static plat::Game *g_game;
+static bool g_running_book_vr;
 static std::string read_launch(const fs::path &root, std::vector<std::string> &args, plat::Env &env) {
 	std::ifstream in(root / "Game" / "launch.cfg");
 	std::string line, exe;
@@ -562,7 +563,24 @@ static int g_stats[6];
 static const char *const stat_keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
                                        "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};
 static int g_karma_level = 50;
-static bool play(const fs::path &root, std::string *err, rooms::Room *session=nullptr) {
+struct BookVrLaunch {
+	fs::path python, script;
+	explicit operator bool() const { return !python.empty() && !script.empty(); }
+};
+static BookVrLaunch read_book_vr_launch(const fs::path &root) {
+#ifdef _WIN32
+	std::ifstream config(root / "Game" / "book-vr.cfg");
+	std::string python, script;
+	if (std::getline(config, python) && std::getline(config, script)) {
+		BookVrLaunch launch{root / P(python), root / P(script)};
+		std::error_code ec;
+		if (fs::is_regular_file(launch.python, ec) && fs::is_regular_file(launch.script, ec)) return launch;
+	}
+#endif
+	return {};
+}
+static bool play(const fs::path &root, std::string *err, rooms::Room *session=nullptr,
+                 const BookVrLaunch &vr={}, const char *vr_runtime="virtual-desktop", bool copy_save=false) {
 	std::vector<std::string> args;
 	plat::Env env;
 	std::string exe = read_launch(root, args, env);
@@ -576,7 +594,7 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
         catch(const std::exception &e){*err=e.what();return false;}
         env.insert(env.end(),session->env.begin(),session->env.end());
     }
-    if (fs::exists(game / "session.log", e2)) fs::rename(game / "session.log", game / "session.prev.log", e2);
+    if (!vr && fs::exists(game / "session.log", e2)) fs::rename(game / "session.log", game / "session.prev.log", e2);
 	if (g_god_mode) env.push_back({"SH_GOD_MODE", "1"});
 	if (g_third_person) env.push_back({"SH_THIRD_PERSON", "1"});
 	if (g_teleport && (!session || !session->invite.empty()))
@@ -599,8 +617,17 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 	}
 	if (g_durability) env.push_back({"SH_INFINITE_DURABILITY", "1"});
 	if (g_lock_karma) env.push_back({"SH_LOCK_KARMA", g_custom_karma ? std::to_string(g_karma_level) : "current"});
-	g_game = plat::start_game(S(game / exe), args, S(game), env, S(game / "session.log"), err);
+	if (vr) {
+		std::vector<std::string> vr_args{S(vr.script), "--install", S(root), "--runtime", vr_runtime};
+		if (copy_save) vr_args.push_back("--copy-save");
+		g_game = plat::start_game(S(vr.python), vr_args, S(root), env,
+		                          S(game / "vr-launcher.log"), err);
+	} else {
+		const std::string session_name = read_book_vr_launch(root) ? "Local\\BookOfMemories-Local-Installed" : "";
+		g_game = plat::start_game(S(game / exe), args, S(game), env, S(game / "session.log"), err, session_name);
+	}
 	if (g_game) {
+		g_running_book_vr = !!vr;
 		g_god_mode = g_durability = g_lock_karma = g_custom_karma = false;
 		g_zones = g_ammo = g_modify_stats = false;
 		g_instant = g_money = g_free_shop = false;
@@ -716,12 +743,19 @@ static double g_saves_checked = -100;
 static bool g_finished_banner;
 static bool g_play_focused;
 static int g_play_display;
+static BookVrLaunch g_book_vr;
+static bool g_play_vr;
+static int g_vr_runtime;
+static const char *const vr_runtime_labels[] = {"Virtual Desktop (VDXR)", "SteamVR"};
+static const char *const vr_runtime_ids[] = {"virtual-desktop", "steamvr"};
 static fs::path g_setup_display_target;
 static std::string g_game_build;
 
 static void set_status(const std::string &s, bool bad = false) { g_status = s; g_status_bad = bad; }
 static void show_play(const fs::path &root) {
 	g_root = root;
+	g_book_vr = read_book_vr_launch(root);
+	g_play_vr = false;
 	g_play_display = read_display(root);
 	g_game_build.clear();
 	std::ifstream(root / "Game" / "build-version.txt") >> g_game_build;
@@ -1152,6 +1186,15 @@ static void multiplayer_panel(){
         else {set_status(""); code[0]=0;}
     }
 }
+static void play_from_launcher(bool copy_save = false) {
+	std::string err;
+	if (play(g_root, &err, nullptr, g_play_vr ? g_book_vr : BookVrLaunch{}, vr_runtime_ids[g_vr_runtime], copy_save)) {
+		set_status("");
+		g_finished_banner = false;
+		plat::window_minimize();
+	} else set_status(err, true);
+}
+
 static void page_play() {
     if(room){multiplayer_panel();return;}
 	bool running = g_game != 0;
@@ -1172,12 +1215,26 @@ static void page_play() {
 	}
 	if (!running && !g_play_focused) { ImGui::SetKeyboardFocusHere(); g_play_focused = true; }   // (the controller starts on PLAY)
 	if (accent_button(running ? "Running..." : "PLAY", ImVec2(-1, px(64)), !running)) {
-		std::string err;
-		if (play(g_root, &err)) { set_status(""); g_finished_banner = false; plat::window_minimize(); }
-		else set_status(err, true);
+		play_from_launcher();
 	}
 	ImGui::Spacing();
 	ImGui::BeginDisabled(running);
+	if (g_book_vr) {
+		ImGui::Checkbox("Play in VR", &g_play_vr);
+		if (g_play_vr) {
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(px(230));
+			ImGui::Combo("VR runtime", &g_vr_runtime, vr_runtime_labels, IM_ARRAYSIZE(vr_runtime_labels));
+			if (ImGui::Button("Test VR with a copied save")) play_from_launcher(true);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Add VR desktop shortcut")) {
+			int result = plat::run_tool({S(g_book_vr.python), S(g_book_vr.script), "--install",
+			                            S(g_root), "--desktop-shortcut", "--runtime", vr_runtime_ids[g_vr_runtime]},
+			                            S(g_root), {}, [](const std::string &) {});
+			set_status(result == 0 ? "VR desktop shortcut added." : "Could not create the VR desktop shortcut.", result != 0);
+		}
+	}
 	multiplayer_panel();
 	begin_card("play_display");
 	heading("Game resolution");
@@ -1333,7 +1390,10 @@ void app_frame() {
 			g_play_display = read_display(g_root);
 			g_saves_checked = -100;
 			plat::window_restore();
-			if (code != 0) set_status("The game stopped with error code " + std::to_string(code) + ". Its log is Game/session.log.", true);
+			if (code != 0) {
+				const auto log = g_running_book_vr ? "Game/vr-launcher.log" : "Game/session.log";
+				set_status("The game stopped with error code " + std::to_string(code) + ". See " + log + ".", true);
+			}
 		}
 	}
 	if (!g_art_tried && g_page == P_PLAY) {

@@ -8,7 +8,8 @@ files, firmware or licences, and refuses to build if a tracked file looks like o
 On Linux this makes SilentHillBoM-Linux-Setup-<version>, laid out as:
     [static stub_linux][app][libSDL3.so.0][payload][parts table][footer]
 Run it from a repository with the Linux python/ and toolchain/ from Project Nativ's AppImage."""
-import hashlib, os, struct, subprocess, sys, zlib
+import argparse, hashlib, os, struct, subprocess, sys, zlib
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -114,17 +115,19 @@ def payload_files():
     return sorted(f for f in set(files) if not f.startswith(SKIP) and os.path.lexists(os.path.join(ROOT, f)))
 
 
-def append_payload(path, version, parts=b""):
+def append_payload(path, version, parts=b"", vr_viewer=None):
     bad = build_release.check()
     if bad: sys.exit("Refusing to build: these tracked files look like game data:\n  " + "\n  ".join(bad))
-    files = payload_files()
+    files = {name: os.path.join(ROOT, name) for name in payload_files()}
+    if vr_viewer is not None:
+        files["tools/book-vr/BookOfMemoriesVR.exe"] = vr_viewer
     with open(path, "ab") as out:
         data_off = out.tell()
         index = bytearray()
         total = 0
-        for i, f in enumerate(files):
+        for i, (f, full) in enumerate(sorted(files.items())):
             # (version.txt: what the tools report, since a player has no git)
-            full, mode = os.path.join(ROOT, f), 0
+            mode = 0
             if os.path.islink(full): raw, mode = os.readlink(full).encode(), 2
             else:
                 with open(full, "rb") as src: raw = version.encode() + b"\n" if f == "version.txt" else src.read()
@@ -146,12 +149,20 @@ def append_payload(path, version, parts=b""):
 
 
 def main():
-    version = sys.argv[1] if len(sys.argv) > 1 else "dev"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version", nargs="?", default="dev")
+    parser.add_argument("--no-payload", action="store_true")
+    parser.add_argument("--vr-viewer", type=Path, help="Add the Windows OpenXR viewer built from tools/book-vr.")
+    args = parser.parse_args()
+    if args.vr_viewer and (LINUX or args.no_payload or not args.vr_viewer.is_file()
+                           or args.vr_viewer.name != "BookOfMemoriesVR.exe"):
+        parser.error("--vr-viewer requires a Windows setup payload and a built BookOfMemoriesVR.exe.")
+    version = args.version
     out = os.path.join(OUT, f"SilentHillBoM-Linux-Setup-{version}" if LINUX else f"SilentHillBoM-PC-Setup-{version}.exe")
     os.makedirs(OUT, exist_ok=True)
     if LINUX:
         stub, app, sdl = build_linux_parts(version)
-        if "--no-payload" in sys.argv: return
+        if args.no_payload: return
         with open(out, "wb") as f:
             table = b"SHBMPART"
             for part in (stub, app, sdl):
@@ -164,7 +175,7 @@ def main():
     else:
         build_program(version, out)
         print(f"  program: {os.path.getsize(out) / 1048576:.1f} MB")
-        if "--no-payload" not in sys.argv: append_payload(out, version)
+        if not args.no_payload: append_payload(out, version, vr_viewer=args.vr_viewer)
     h = hashlib.sha256()
     with open(out, "rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
