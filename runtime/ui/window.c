@@ -129,14 +129,16 @@ static int book_controls(void) {
 	return title && (!strcmp(title, "PCSE00011") || !strcmp(title, "PCSB00115"));
 }
 static int book_launch_display(void) {
-	if (!book_controls()) return BOOK_DISPLAY_GAME;
 	FILE *file = fopen(BOOK_DISPLAY_FILE, "r");
-	if (!file) return BOOK_DISPLAY_GAME;
+	if (!file) return BOOK_DISPLAY_NATIVE;
 	char name[32] = "";
-	fscanf(file, "%31s", name);
+	const int read = fscanf(file, "%31s", name);
 	fclose(file);
-	return book_display_index(name);
+	return read == 1 ? book_display_index(name) : BOOK_DISPLAY_NATIVE;
 }
+static int book_display_choice;
+static int book_output_wide;
+int window_get_book_display(void) { return book_display_choice; }
 static volatile int cur_mode;              /* 0 off, 1 front (LB held), 2 rear (RB held) */
 static volatile int cur_down, cur_x[2] = {960, 960}, cur_y[2] = {544, (REAR_Y0 + REAR_Y1) / 2};
 /* Two cursors (two-finger gestures -- Killzone's valves): while a bumper is held, once BOTH sticks have moved the cursor
@@ -380,6 +382,57 @@ void window_set_fullscreen(int on) {
 	fullscreen_render_scale(on != 0);
 	settings_set_int("fullscreen", on != 0); settings_save();
 }
+
+static int window_resize_pixels(int width, int height) {
+	float density = SDL_GetWindowPixelDensity(win);
+	if (!(density > 0)) density = 1;
+	return SDL_SetWindowSize(win, (int)lroundf(width / density), (int)lroundf(height / density));
+}
+
+static int book_output_is_16_10(int mode) {
+	int w = book_displays[mode].width, h = book_displays[mode].height;
+	if (mode == BOOK_DISPLAY_NATIVE) {
+		const SDL_DisplayMode *desktop = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(win));
+		if (desktop) { w = desktop->w; h = desktop->h; }
+	}
+	return w > 0 && w * 10 == h * 16;
+}
+
+static void book_set_camera_for_output(int mode) {
+	int wide = book_output_is_16_10(mode);
+	__atomic_store_n(&book_output_wide, wide, __ATOMIC_RELAXED);
+	settings_set_own("aspect_ratio", "auto");
+	if (wide) {
+		aspect_mode = ASPECT_FIT;
+		settings_set_own("aspect", "fit");
+	}
+}
+
+/* An explicit output choice applies now and becomes Setup's saved choice.
+ * 1 means saved, 0 means the window change failed, -1 means applied for this session. */
+int window_set_book_display(int mode) {
+	if (!win || !book_controls() || mode < 0 || mode >= BOOK_DISPLAY_COUNT) return 0;
+	const int width = book_displays[mode].width, height = book_displays[mode].height;
+	const int was_fullscreen = window_get_fullscreen(), desktop = mode == BOOK_DISPLAY_NATIVE;
+	if (desktop != was_fullscreen && !SDL_SetWindowFullscreen(win, desktop)) return 0;
+	if (width && !window_resize_pixels(width, height)) {
+		if (was_fullscreen) SDL_SetWindowFullscreen(win, true);
+		return 0;
+	}
+	if (desktop != was_fullscreen) fullscreen_render_scale(desktop);
+	settings_set_int("fullscreen", desktop);
+	book_set_camera_for_output(mode);
+	settings_save();
+	book_display_choice = mode;
+	char temp[64];
+	snprintf(temp, sizeof temp, BOOK_DISPLAY_FILE ".%ld.tmp", (long)getpid());
+	FILE *out = fopen(temp, "w");
+	if (!out) return -1;
+	const int written = fprintf(out, "%s\n", book_displays[mode].name) >= 0;
+	if (fclose(out) == 0 && written && rename(temp, BOOK_DISPLAY_FILE) == 0) return 1;
+	remove(temp);
+	return -1;
+}
 /* ---- wider aspect ratios (settings "aspect_ratio": native | 21:9 | 32:9 | window): the factor k the game's
  * horizontal view is widened by -- its camera hook (hooks.c, aspect_widen) builds the projection that
  * much wider into the same 960x544 frame, and the window shows that frame k times wider than native.
@@ -387,14 +440,14 @@ void window_set_fullscreen(int on) {
  * picture would only be stretched. 1 = native (960:544, 1.765:1). */
 static volatile uint32_t win_pw, win_ph;   /* the swapchain's size in pixels, as the present loop last saw it */
 int window_aspect_supported(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_ASPECT_HOOK"); v = e && *e == '1'; } return v; }
-static void aspect_ratio_setting(char b[16]) {
+static void aspect_ratio_setting(char b[16], const char *fallback) {
 	static const char *env = (const char *)-1; if (env == (const char *)-1) env = getenv("RECOMP_ASPECT");   /* (read once: this runs per draw) */
-	if (env) snprintf(b, 16, "%s", env); else settings_str("aspect_ratio", "native", b, 16);
+	if (env) snprintf(b, 16, "%s", env); else settings_str("aspect_ratio", fallback, b, 16);
 }
 float window_aspect_widen(void) {
 	if (!window_aspect_supported()) return 1.0f;
 	char b[16];
-	aspect_ratio_setting(b);
+	aspect_ratio_setting(b, "native");
 	const float native = 960.0f / 544.0f;
 	float a = !strcmp(b, "21:9") ? 21.0f / 9.0f : !strcmp(b, "32:9") ? 32.0f / 9.0f : 0;
 	if (!strcmp(b, "window") && win_pw && win_ph) a = (float)win_pw / (float)win_ph;
@@ -408,8 +461,10 @@ float window_aspect_widen(void) {
 float window_book_vertical_projection(void) {
 	char ratio[16];
 	if (!book_controls()) return 1.0f;
-	aspect_ratio_setting(ratio);
-	return !strcmp(ratio, "16:10") ? (16.0f / 10.0f) / (960.0f / 544.0f) : 1.0f;
+	aspect_ratio_setting(ratio, "auto");
+	int wide = !strcmp(ratio, "16:10") ||
+	           (!strcmp(ratio, "auto") && __atomic_load_n(&book_output_wide, __ATOMIC_RELAXED));
+	return wide ? (16.0f / 10.0f) / (960.0f / 544.0f) : 1.0f;
 }
 
 static float picture_aspect(void) {
@@ -1304,16 +1359,15 @@ void window_run(void *(*fn)(void *), void *arg) {
 	}
 	int scale = getenv("RECOMP_SCALE") ? atoi(getenv("RECOMP_SCALE")) : 1;
 	if (scale < 1) scale = 1;
-	const int launch_display = book_launch_display();
+	const int book = book_controls();
+	const int launch_display = book_display_choice = book ? book_launch_display() : BOOK_DISPLAY_NATIVE;
 	const int width = book_displays[launch_display].width, height = book_displays[launch_display].height;
 	const char *name = getenv("RECOMP_GAME_NAME");
 	win = SDL_CreateWindow(name && *name ? name : "Project Nativ",
 	                       width ? width : 960 * scale, height ? height : 544 * scale,
 	                       SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	if (win && width) {
-		float density = SDL_GetWindowPixelDensity(win);
-		if (density > 0 && density != 1.0f)
-			SDL_SetWindowSize(win, (int)lroundf(width / density), (int)lroundf(height / density));
+		if (SDL_GetWindowPixelDensity(win) != 1.0f) window_resize_pixels(width, height);
 		int pixels_w, pixels_h;
 		if (SDL_GetWindowSizeInPixels(win, &pixels_w, &pixels_h))
 			fprintf(stderr, "    window: startup resolution %dx%d (requested %dx%d)\n", pixels_w, pixels_h, width, height);
@@ -1359,9 +1413,9 @@ void window_run(void *(*fn)(void *), void *arg) {
 	 * scripted test that cares what the window looks like */
 	{ char b[16]; settings_str("aspect", "fit", b, sizeof b);
 	  aspect_mode = !strcmp(b, "stretch") ? ASPECT_STRETCH : !strcmp(b, "fill") ? ASPECT_FILL : ASPECT_FIT; }   /* window_set_aspect also saves: read it in directly instead, nothing changed yet */
-	int fullscreen = launch_display == BOOK_DISPLAY_DESKTOP ||
-	                 (launch_display == BOOK_DISPLAY_GAME && settings_int("fullscreen", 0));
+	const int fullscreen = book ? launch_display == BOOK_DISPLAY_NATIVE : settings_int("fullscreen", 0);
 	if (fullscreen) SDL_SetWindowFullscreen(win, true);
+	if (book && win) __atomic_store_n(&book_output_wide, book_output_is_16_10(launch_display), __ATOMIC_RELAXED);
 	fullscreen_render_scale(fullscreen);
 	/* A minimized Vulkan window may have no swapchain until restored.
 	 * ImGui requires a valid target format even before its first frame. */
@@ -1392,6 +1446,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 				settings_set_int("fullscreen", e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN); settings_save();
 				fullscreen_render_scale(e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
 			}
+			if (book && book_display_choice == BOOK_DISPLAY_NATIVE && e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED)
+				__atomic_store_n(&book_output_wide, book_output_is_16_10(BOOK_DISPLAY_NATIVE), __ATOMIC_RELAXED);
 			/* the overlay itself: always live, open or not, so it can always be reached and always
 			 * closed. Opening (or re-opening by the same gamepad combo) clears whatever buttons/touch
 			 * were down so the game never sees them as still held on resume. */

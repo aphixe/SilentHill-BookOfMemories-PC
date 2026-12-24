@@ -87,6 +87,13 @@ with open(os.path.join(saves, "ABOUT SAVES.txt"), "w", encoding="utf-8") as f:
             "The launcher's Export and Import buttons make and restore a zip of this folder.\n"
             "Import keeps a copy of what it replaces in the Save Backups folder beside this one.\n")
 
+# Use the game's build stamp so Setup can distinguish an updated launcher from an updated game.
+stamp, installed_stamp = Path(g.OUT) / ".built_version", Path(game) / "build-version.txt"
+if stamp.is_file():
+    shutil.copy2(stamp, installed_stamp)
+else:
+    installed_stamp.unlink(missing_ok=True)
+
 # the library held the firmware, the licence and the generated code: none of it stays
 vitarecomp.remove_tree(vitarecomp.DUMP)
 print("portable folder ready:", target)

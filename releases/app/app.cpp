@@ -24,7 +24,8 @@
 #include "imgui.h"
 #include "region_check.h"
 #include "platform.h"
-#include "../../runtime/ui/book_launch_display.h"
+#include "../../runtime/ui/book_display_picker.h"
+#include "../../runtime/ui/book_ui_theme.h"
 
 namespace fs = std::filesystem;
 #include "rooms.h"
@@ -696,8 +697,7 @@ int app_command_line(int argc, char **argv) {
 // ---- the window
 static ImFont *g_font_big, *g_font_bold;
 static float g_scale = 1;
-static const ImVec4 ACCENT(0.910f, 0.063f, 0.063f, 1), ACCENT_HI(1.000f, 0.180f, 0.160f, 1), ACCENT_LO(0.700f, 0.040f, 0.040f, 1);   // the red of the game's icon
-static const ImVec4 TEXT_DIM(0.60f, 0.60f, 0.64f, 1), GOOD(1.0f, 0.55f, 0.26f, 1), BAD(1.0f, 0.20f, 0.18f, 1);
+static const ImVec4 GOOD = book_ui::color(0x94DEC0), BAD = book_ui::color(0xFFA4AE);
 enum Page { P_SETUP, P_PROGRESS, P_PLAY, P_BROKEN };
 static Page g_page;
 static fs::path g_root;
@@ -717,12 +717,20 @@ static bool g_finished_banner;
 static bool g_play_focused;
 static int g_play_display;
 static fs::path g_setup_display_target;
+static std::string g_game_build;
 
 static void set_status(const std::string &s, bool bad = false) { g_status = s; g_status_bad = bad; }
 static void show_play(const fs::path &root) {
 	g_root = root;
 	g_play_display = read_display(root);
+	g_game_build.clear();
+	std::ifstream(root / "Game" / "build-version.txt") >> g_game_build;
 	g_page = P_PLAY;
+}
+static void show_setup() {
+	std::snprintf(g_target, sizeof g_target, "%s", S(g_root).c_str());
+	g_setup_display_target.clear();
+	g_page = P_SETUP;
 }
 
 void app_set_scale(float s) {
@@ -731,34 +739,13 @@ void app_set_scale(float s) {
 	st = ImGuiStyle();
 	ImGui::StyleColorsDark(&st);
 	st.WindowRounding = 0; st.WindowBorderSize = 0;
-	st.ChildRounding = 8; st.FrameRounding = 6; st.GrabRounding = 6; st.ScrollbarRounding = 6;
-	st.ChildBorderSize = 1; st.FrameBorderSize = 0;
+	st.ChildRounding = 8; st.FrameRounding = 6; st.GrabRounding = 6; st.ScrollbarRounding = 6; st.PopupRounding = 8;
+	st.ChildBorderSize = 1; st.PopupBorderSize = 1;
 	st.WindowPadding = ImVec2(22, 18); st.FramePadding = ImVec2(10, 7); st.ItemSpacing = ImVec2(10, 9);
-	ImVec4 *c = st.Colors;
-	c[ImGuiCol_WindowBg] = ImVec4(0.07f, 0.07f, 0.08f, 1);
-	c[ImGuiCol_ChildBg] = ImVec4(0.105f, 0.105f, 0.12f, 1);
-	c[ImGuiCol_Border] = ImVec4(0.18f, 0.18f, 0.20f, 1);
-	c[ImGuiCol_Text] = ImVec4(0.92f, 0.92f, 0.93f, 1);
-	c[ImGuiCol_TextDisabled] = TEXT_DIM;
-	c[ImGuiCol_FrameBg] = ImVec4(0.055f, 0.055f, 0.065f, 1);
-	c[ImGuiCol_FrameBgHovered] = ImVec4(0.09f, 0.09f, 0.10f, 1);
-	c[ImGuiCol_FrameBgActive] = ImVec4(0.11f, 0.11f, 0.12f, 1);
-	c[ImGuiCol_Button] = ImVec4(0.17f, 0.17f, 0.19f, 1);
-	c[ImGuiCol_ButtonHovered] = ImVec4(0.24f, 0.24f, 0.27f, 1);
-	c[ImGuiCol_ButtonActive] = ImVec4(0.13f, 0.13f, 0.15f, 1);
-	c[ImGuiCol_CheckMark] = ACCENT_HI;
-	c[ImGuiCol_CheckboxSelectedBg] = c[ImGuiCol_FrameBg];
-	c[ImGuiCol_Header] = ImVec4(0.17f, 0.17f, 0.19f, 1);
-	c[ImGuiCol_HeaderHovered] = ImVec4(ACCENT.x, ACCENT.y, ACCENT.z, 0.55f);
-	c[ImGuiCol_HeaderActive] = ACCENT;
-	c[ImGuiCol_PopupBg] = ImVec4(0.12f, 0.12f, 0.14f, 1);
-	c[ImGuiCol_PlotHistogram] = ACCENT;
-	c[ImGuiCol_TextSelectedBg] = ImVec4(ACCENT.x, ACCENT.y, ACCENT.z, 0.45f);
-	c[ImGuiCol_NavCursor] = ACCENT_HI;
-	c[ImGuiCol_InputTextCursor] = ACCENT_HI;
-	c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+	st.Colors[ImGuiCol_ChildBg] = book_ui::panel;
 	st.ScaleAllSizes(s);
 	st.FontScaleDpi = s;
+	book_ui::apply_controls(s);
 }
 void app_init() {
 	ImGuiIO &io = ImGui::GetIO();
@@ -807,10 +794,10 @@ bool app_can_close() {
 // ---- pieces
 static float px(float v) { return v * g_scale; }
 static bool accent_button(const char *label, ImVec2 size, bool enabled = true) {
-	ImGui::PushStyleColor(ImGuiCol_Button, enabled ? ACCENT : ImVec4(0.20f, 0.11f, 0.11f, 1));
-	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ACCENT_HI);
-	ImGui::PushStyleColor(ImGuiCol_ButtonActive, ACCENT_LO);
-	ImGui::PushStyleColor(ImGuiCol_Text, enabled ? ImVec4(1, 1, 1, 1) : TEXT_DIM);
+	ImGui::PushStyleColor(ImGuiCol_Button, enabled ? book_ui::accent : book_ui::field);
+	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, book_ui::accent_hover);
+	ImGui::PushStyleColor(ImGuiCol_ButtonActive, book_ui::accent_pressed);
+	ImGui::PushStyleColor(ImGuiCol_Text, enabled ? book_ui::accent_ink : book_ui::muted);
 	if (g_font_bold) ImGui::PushFont(g_font_bold, 0);
 	ImGui::BeginDisabled(!enabled);
 	bool hit = ImGui::Button(label, size);
@@ -825,7 +812,7 @@ static void heading(const char *text) {
 	if (g_font_bold) ImGui::PopFont();
 }
 static void dim(const char *text) {
-	ImGui::PushStyleColor(ImGuiCol_Text, TEXT_DIM);
+	ImGui::PushStyleColor(ImGuiCol_Text, book_ui::muted);
 	ImGui::TextWrapped("%s", text);
 	ImGui::PopStyleColor();
 }
@@ -840,7 +827,10 @@ static void dot_text(ImVec4 color, const std::string &text) {
 }
 static bool begin_card(const char *id) {
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(16), px(13)));
-	return ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+	ImGui::PushStyleColor(ImGuiCol_Border, book_ui::divider);
+	bool visible = ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+	ImGui::PopStyleColor();
+	return visible;
 }
 static void end_card() {
 	ImGui::EndChild();
@@ -857,17 +847,17 @@ static void header() {
 		d->AddImage((ImTextureID)(intptr_t)g_art, o, ImVec2(o.x + w, o.y + h), ImVec2(u, v), ImVec2(1 - u, 1 - v));
 		d->AddRectFilledMultiColor(o, ImVec2(o.x + w, o.y + h), IM_COL32(18, 18, 20, 0), IM_COL32(18, 18, 20, 0), IM_COL32(18, 18, 20, 170), IM_COL32(18, 18, 20, 170));
 	}
-	d->AddRectFilled(ImVec2(o.x, o.y + h - px(2)), ImVec2(o.x + w, o.y + h), ImGui::ColorConvertFloat4ToU32(ACCENT));
+	d->AddRectFilled(ImVec2(o.x, o.y + h - px(2)), ImVec2(o.x + w, o.y + h), ImGui::ColorConvertFloat4ToU32(book_ui::accent));
 	ImFont *f = g_font_big ? g_font_big : ImGui::GetFont();
 	float size = px(30), line = px(18);
 	const char *sub = "Unofficial PC port  |  " APP_VERSION;
 	if (g_art) {   // (the picture says the title)
 		ImVec2 t = ImGui::GetFont()->CalcTextSizeA(px(15), FLT_MAX, 0, sub);
-		d->AddText(ImGui::GetFont(), px(15), ImVec2(o.x + w - t.x - px(14), o.y + h - t.y - px(10)), ImGui::ColorConvertFloat4ToU32(TEXT_DIM), sub);
+		d->AddText(ImGui::GetFont(), px(15), ImVec2(o.x + w - t.x - px(14), o.y + h - t.y - px(10)), ImGui::ColorConvertFloat4ToU32(book_ui::muted), sub);
 	} else {
 		float top = o.y + h - px(66);
 		d->AddText(f, size, ImVec2(o.x + px(22), top), IM_COL32(255, 255, 255, 255), APP_TITLE);
-		d->AddText(ImGui::GetFont(), line, ImVec2(o.x + px(23), top + px(35)), ImGui::ColorConvertFloat4ToU32(TEXT_DIM), sub);
+		d->AddText(ImGui::GetFont(), line, ImVec2(o.x + px(23), top + px(35)), ImGui::ColorConvertFloat4ToU32(book_ui::muted), sub);
 	}
 	ImGui::SetCursorScreenPos(ImVec2(o.x + px(22), o.y + h + px(16)));
 }
@@ -878,20 +868,6 @@ static void path_row(const char *id, char *buf, size_t n, int buttons, float but
 }
 
 // ---- pages
-static bool display_picker(int &display) {
-	bool changed = false;
-	ImGui::SetNextItemWidth(-1);
-	if (ImGui::BeginCombo("##resolution", book_displays[display].label)) {
-		for (int i = 0; i < BOOK_DISPLAY_COUNT; i++) {
-			const bool selected = i == display;
-			if (ImGui::Selectable(book_displays[i].label, selected)) { display = i; changed = !selected; }
-			if (selected) ImGui::SetItemDefaultFocus();
-		}
-		ImGui::EndCombo();
-	}
-	return changed;
-}
-
 static void extra_row(const char *label, char (&path)[1024], const char *prompt, bool file = false) {
 	ImGui::PushID(label);
 	ImGui::TextUnformatted(label);
@@ -989,7 +965,7 @@ static void page_setup() {
 	dot_text(selected.ok ? GOOD : BAD, selected.text);
 	end_card();
 	fs::path target = P(g_target);
-	static int display = BOOK_DISPLAY_GAME;
+	static int display = BOOK_DISPLAY_NATIVE;
 	static bool display_edited = false;
 	if (target != g_setup_display_target) {
 		g_setup_display_target = target;
@@ -998,7 +974,7 @@ static void page_setup() {
 	}
 	begin_card("setup_display");
 	heading("Game resolution");
-	if (display_picker(display)) display_edited = true;
+	if (book_display_picker(display)) display_edited = true;
 	dim("Saved for this installation when setup finishes.");
 	end_card();
 	ImGui::Spacing();
@@ -1049,7 +1025,7 @@ static void page_progress() {
 	for (int i = 0; i < step && i < S_COUNT; i++) done += STEP_WEIGHT[i];
 	begin_card("steps");
 	for (int i = 0; i < S_COUNT; i++) {
-		ImVec4 c = i < step ? GOOD : i == step ? (failed ? BAD : ACCENT_HI) : TEXT_DIM;
+		ImVec4 c = i < step ? GOOD : i == step ? (failed ? BAD : book_ui::accent_hover) : book_ui::muted;
 		dot_text(c, STEP_NAME[i]);
 	}
 	end_card();
@@ -1071,7 +1047,7 @@ static void page_progress() {
 	ImGui::BeginChild("log", ImVec2(0, -bottom), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
 	{
 		std::lock_guard<std::mutex> g(j.m);
-		ImGui::PushStyleColor(ImGuiCol_Text, TEXT_DIM);
+		ImGui::PushStyleColor(ImGuiCol_Text, book_ui::muted);
 		ImGuiListClipper clip;
 		clip.Begin((int)j.log.size());
 		while (clip.Step())
@@ -1184,6 +1160,16 @@ static void page_play() {
 		dot_text(GOOD, name);
 		ImGui::Spacing();
 	}
+	if (g_has_payload && g_game_build != APP_VERSION) {
+		begin_card("build_update");
+		heading("Update the installed game");
+		dim("Build the game in this folder to get the new Display options. Your saves and settings stay.");
+		ImGui::BeginDisabled(running);
+		if (ImGui::Button("Update this install")) show_setup();
+		ImGui::EndDisabled();
+		end_card();
+		ImGui::Spacing();
+	}
 	if (!running && !g_play_focused) { ImGui::SetKeyboardFocusHere(); g_play_focused = true; }   // (the controller starts on PLAY)
 	if (accent_button(running ? "Running..." : "PLAY", ImVec2(-1, px(64)), !running)) {
 		std::string err;
@@ -1196,7 +1182,7 @@ static void page_play() {
 	begin_card("play_display");
 	heading("Game resolution");
 	int display = g_play_display;
-	if (display_picker(display)) {
+	if (book_display_picker(display)) {
 		const bool saved = save_display(g_root, display);
 		if (saved) g_play_display = display;
 		set_status(saved ? "Resolution saved for the next launch." : "Could not save the display resolution.", !saved);
@@ -1311,11 +1297,7 @@ static void page_play() {
 	ImGui::SameLine();
 	ImGui::BeginDisabled(running);
 	if (g_has_payload) {
-		if (ImGui::Button("Reinstall or update...", ImVec2(b2, px(36)))) {
-			snprintf(g_target, sizeof g_target, "%s", S(g_root).c_str());
-			g_setup_display_target.clear();
-			g_page = P_SETUP;
-		}
+		if (ImGui::Button("Reinstall or update...", ImVec2(b2, px(36)))) show_setup();
 	} else if (plat::can_add_to_steam()) {
 		if (ImGui::Button("Add to Steam", ImVec2(b2, px(36)))) {
 			bool ok = plat::add_to_steam(S(g_root / P(LAUNCHER_NAME)));
@@ -1348,6 +1330,7 @@ void app_frame() {
 		int code = 0;
 		if (plat::game_finished(g_game, &code)) {
 			g_game = 0;
+			g_play_display = read_display(g_root);
 			g_saves_checked = -100;
 			plat::window_restore();
 			if (code != 0) set_status("The game stopped with error code " + std::to_string(code) + ". Its log is Game/session.log.", true);

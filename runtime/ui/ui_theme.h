@@ -9,6 +9,7 @@
 #ifndef ATIV_UI_THEME_H
 #define ATIV_UI_THEME_H
 #include "imgui.h"
+#include "book_ui_theme.h"
 #include <cfloat>
 #include <cstdio>
 #include <initializer_list>
@@ -59,9 +60,12 @@ inline ImFont *load_system_font(ImGuiIO &io) {
 	return io.Fonts->AddFontDefaultVector();
 }
 
-inline bool primary_button(const char *label, ImVec2 size = ImVec2(0, 0)) {   /* the one amber button a view offers */
-	ImGui::PushStyleColor(ImGuiCol_Button, accent); ImGui::PushStyleColor(ImGuiCol_ButtonHovered, accent_hi);
-	ImGui::PushStyleColor(ImGuiCol_ButtonActive, accent); ImGui::PushStyleColor(ImGuiCol_Text, accent_ink);
+inline bool primary_button(const char *label, ImVec2 size = ImVec2(0, 0)) {
+	const bool outlined = ImGui::GetStyle().FrameBorderSize > 0;
+	ImGui::PushStyleColor(ImGuiCol_Button, outlined ? book_ui::accent : accent);
+	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, outlined ? book_ui::accent_hover : accent_hi);
+	ImGui::PushStyleColor(ImGuiCol_ButtonActive, outlined ? book_ui::accent_pressed : accent);
+	ImGui::PushStyleColor(ImGuiCol_Text, outlined ? book_ui::accent_ink : accent_ink);
 	bool r = ImGui::Button(label, size);
 	ImGui::PopStyleColor(4);
 	return r;
@@ -69,16 +73,28 @@ inline bool primary_button(const char *label, ImVec2 size = ImVec2(0, 0)) {   /*
 /* a choice of n as one joined control; true when it changes. ids: labels may carry "##" suffixes */
 inline bool segmented(const char *const *labels, int n, int *v) {
 	bool ch = false;
+	const ImGuiStyle &style = ImGui::GetStyle();
+	const bool outlined = style.FrameBorderSize > 0;
+	const ImVec4 button = style.Colors[ImGuiCol_Button], hover = style.Colors[ImGuiCol_ButtonHovered],
+		pressed = style.Colors[ImGuiCol_ButtonActive], selected = style.Colors[ImGuiCol_HeaderActive];
 	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x * 0.25f, 0));
 	for (int i = 0; i < n; i++) {
 		if (i) ImGui::SameLine();
 		bool on = *v == i;
-		ImGui::PushStyleColor(ImGuiCol_Button, on ? with_alpha(accent, 0.18f) : card);
-		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? with_alpha(accent, 0.24f) : card_hi);
-		ImGui::PushStyleColor(ImGuiCol_ButtonActive, with_alpha(accent, 0.30f));
-		ImGui::PushStyleColor(ImGuiCol_Text, on ? accent : muted);
+		if (outlined) {
+			ImGui::PushStyleColor(ImGuiCol_Button, on ? selected : button);
+			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? book_ui::color(0x7C61A0) : hover);
+			ImGui::PushStyleColor(ImGuiCol_ButtonActive, pressed);
+			ImGui::PushStyleColor(ImGuiCol_Text, book_ui::ink);
+			ImGui::PushStyleColor(ImGuiCol_Border, on ? book_ui::accent_hover : book_ui::outline);
+		} else {
+			ImGui::PushStyleColor(ImGuiCol_Button, on ? with_alpha(accent, 0.18f) : card);
+			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? with_alpha(accent, 0.24f) : card_hi);
+			ImGui::PushStyleColor(ImGuiCol_ButtonActive, with_alpha(accent, 0.30f));
+			ImGui::PushStyleColor(ImGuiCol_Text, on ? accent : muted);
+		}
 		if (ImGui::Button(labels[i]) && !on) { *v = i; ch = true; }
-		ImGui::PopStyleColor(4);
+		ImGui::PopStyleColor(outlined ? 5 : 4);
 	}
 	ImGui::PopStyleVar();
 	return ch;
@@ -102,7 +118,7 @@ inline bool toggle(const char *id, bool *on) {   /* Off / On as a segmented pair
 	return true;
 }
 inline void heading(const char *s, float size) { ImGui::PushFont(nullptr, size); ImGui::TextUnformatted(s); ImGui::PopFont(); }
-inline void muted_wrapped(const char *s) { ImGui::PushStyleColor(ImGuiCol_Text, muted); ImGui::TextWrapped("%s", s); ImGui::PopStyleColor(); }
+inline void muted_wrapped(const char *s) { ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)); ImGui::TextWrapped("%s", s); ImGui::PopStyleColor(); }
 inline void dot(const ImVec4 &c) {   /* a status dot, centred on the text line */
 	ImVec2 p = ImGui::GetCursorScreenPos(); float h = ImGui::GetTextLineHeight(), r = h * 0.22f;
 	ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + r, p.y + h * 0.5f), r, u32(c));

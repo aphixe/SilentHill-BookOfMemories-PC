@@ -51,6 +51,7 @@
 #include "commondlg.h"
 #include "savedlg.h"
 #include "ui_theme.h"
+#include "book_display_picker.h"
 #include "languages.h"
 #define STBI_NO_STDIO
 #include "third_party/stb/stb_image.h"   /* (its implementation: runtime/media/jpeg.c) */
@@ -74,6 +75,7 @@ void display_set_paused(int on);
 /* window.c */
 int window_get_aspect(void); void window_set_aspect(int mode);
 int window_get_fullscreen(void); void window_set_fullscreen(int on);
+int window_get_book_display(void); int window_set_book_display(int mode);
 int window_raw_look(void); void window_set_raw_look(int on);
 int window_controls_count(void);
 int window_gyro_present(void);
@@ -91,6 +93,7 @@ int display_pstv_looked(void);   /* display.c: the game asked for a PS TV's pad 
 void window_pixel_size(uint32_t *w, uint32_t *h);
 int window_aspect_supported(void);
 float window_aspect_widen(void);
+float window_book_vertical_projection(void);
 /* metrics.c: the F1 overlay's level, direct (not just cycling) and F1's cycle, and the live fps for the Performance page */
 int metrics_osd_level(void); void metrics_osd_set(int level); void metrics_osd_cycle(void);
 double metrics_fps(void);
@@ -113,6 +116,7 @@ static void build_prep(void); static void build_prep_corner(float w, float hgt, 
 static std::atomic<bool> g_quit_card;             /* the quit card is (overlay_quit_confirm) */
 static std::atomic<int> g_layout_ask, g_layout_answer;   /* the layout card: asked, and its answer (1 touch, 2 PS TV) */
 static bool g_layout_card, g_layout_remember;
+static bool is_book_of_memories();
 
 int overlay_init(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTextureFormat color_fmt) {
 	if (!device) return 0;
@@ -126,6 +130,7 @@ int overlay_init(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTextureFormat
 	ui::load_system_font(io);   /* an explicit face: without one, ImGui 1.92's own automatic choice (vector vs. bitmap)
 		depends on a DPI scale the headless path never sets, and picks a degenerate (zero-size) one */
 	ui::apply(15.0f, 1.0f);     /* the launcher's look (ui_theme.h), a point smaller: the menu sits over a 960x544 game */
+	if (is_book_of_memories()) book_ui::apply_controls(1.0f);
 	g_has_window = window != nullptr; g_window = window;
 	if (g_has_window && !ImGui_ImplSDL3_InitForSDLGPU(window)) { ImGui::DestroyContext(g_ctx); g_ctx = nullptr; return 0; }
 	ImGui_ImplSDLGPU3_InitInfo info = {};
@@ -201,7 +206,6 @@ static const char *pad_action_label(int a) {
 	static const char *const extra[6] = {"Front touch cursor (PS TV: L2)", "Rear touch cursor (PS TV: R2)", "PS TV: L3", "PS TV: R3 (also recentres the gyro)", "Toggle mouse look", "Quick heal"};
 	return a >= PBA_L2 ? extra[a - PBA_L2] : window_kb_label(a + 4);
 }
-static bool is_book_of_memories();
 static const char *fixed_shortcut(SDL_Keycode key) {
 	switch (key) {
 	case SDLK_F1: return "performance display";
@@ -465,10 +469,31 @@ static void book_display_options() {
 		}
 	}
 }
+static void choose_book_output(int mode) {
+	int result = window_set_book_display(mode);
+	if (result <= 0) overlay_toast_titled("Output resolution",
+		result == 0 ? "The display could not switch to that resolution." : "Applied for this session. Could not save the resolution.", 4);
+}
+
 static void page_display(void) {
 	if (!ui::rows_begin("display")) return;
-	if (is_book_of_memories()) book_display_options();
-	ui::row("Resolution", "The game drawn at a multiple of the Vita's 960 × 544. Higher is sharper; 4× and up want a fast GPU.");
+	if (is_book_of_memories()) {
+		ui::row("Output resolution", "Start fullscreen at your display resolution, or choose a custom window size.");
+		int mode = window_get_book_display();
+		if (book_display_picker(mode)) choose_book_output(mode);
+		ui::row("Aspect ratio", "Auto uses the taller camera at 16:10.");
+		static const char *const ids[] = {"auto", "native", "16:10"};
+		static const char *const names[] = {"Auto##ar", "Original##ar", "16:10##ar"};
+		char cur[16];
+		settings_str("aspect_ratio", "auto", cur, sizeof cur);
+		int v = !strcmp(cur, "16:10") ? 2 : !strcmp(cur, "native") ? 1 : 0;
+		if (ui::segmented(names, 3, &v)) {
+			settings_set_own("aspect_ratio", ids[v]);
+			settings_save();
+		}
+		if (v == 0) ImGui::TextDisabled("%s", window_book_vertical_projection() < 1.0f ? "16:10 active" : "Original framing");
+	}
+	ui::row("Render scale", "How finely the game draws the scene. Higher values are sharper and use more GPU power.");
 	{	int rs = gfx_gpu_render_scale_wanted(), mx = gfx_gpu_render_scale_max(), v = rs - 1;   /* (a pick shows at once: it applies at the game's next scene) */
 		static char names[8][16]; const char *labels[8];
 		for (int n = 1; n <= mx && n <= 8; n++) { std::snprintf(names[n - 1], sizeof names[0], "%d×##rs", n); labels[n - 1] = names[n - 1]; }
@@ -481,15 +506,7 @@ static void page_display(void) {
 	ui::row("Picture fit", "How the picture fills the window.");
 	{ int am = window_get_aspect(); if (ui::segmented(g_aspect_names, 3, &am)) window_set_aspect(am); }
 	if (is_book_of_memories()) {
-		ui::row("Aspect ratio", "16:10 shows more of the scene above and below.");
-		const char *names[] = {"Original##ar", "16:10##ar"};
-		char cur[16];
-		settings_str("aspect_ratio", "native", cur, sizeof cur);
-		int v = !strcmp(cur, "16:10");
-		if (ui::segmented(names, 2, &v)) {
-			settings_set_own("aspect_ratio", v ? "16:10" : "native");
-			settings_save();
-		}
+		book_display_options();
 	} else {
 		ui::row("Widescreen", window_aspect_supported() ? "Shows more of the game at the sides." : "This game has no widescreen support yet.");
 		static const char *const ids[4] = {"native", "21:9", "32:9", "window"}, *const names[4] = {"Off##ar", "21:9##ar", "32:9##ar", "Window##ar"};
@@ -796,6 +813,7 @@ static int g_section = TAB_DISPLAY;
 static void open_page(int tab) { g_select_tab = tab; overlay_open(); }
 static void build_ui(void) {
 	ImGuiIO &io = ImGui::GetIO();
+	const bool book = is_book_of_memories();
 	const float em = ImGui::GetFontSize();
 	if (g_select_tab >= 0) { g_section = g_select_tab; g_select_tab = -1; }
 	ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, ui::u32(ui::bg, 0.62f));   /* the paused game, dimmed behind */
@@ -809,7 +827,7 @@ static void build_ui(void) {
 	/* header: the game, Paused, Resume */
 	{	const char *name = std::getenv("RECOMP_GAME_NAME"); if (!name || !*name) name = std::getenv("RECOMP_TITLE"); if (!name || !*name) name = "Project Nativ";
 		ui::heading(name, em * 1.35f);
-		ImGui::SameLine(0, em * 0.7f); ImGui::SetCursorPosY(ImGui::GetCursorPosY() + em * 0.18f); ui::chip("Paused", ui::accent);
+		ImGui::SameLine(0, em * 0.7f); ImGui::SetCursorPosY(ImGui::GetCursorPosY() + em * 0.18f); ui::chip("Paused", book ? book_ui::accent : ui::accent);
 		float rw = ImGui::CalcTextSize("Resume").x + ImGui::GetStyle().FramePadding.x * 2;
 		ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - rw);
 		if (ui::primary_button("Resume")) overlay_close();
@@ -832,11 +850,18 @@ static void build_ui(void) {
 		ImVec2 p = ImGui::GetCursorScreenPos(); float h = ImGui::GetFrameHeight() * 1.15f, w = ImGui::GetContentRegionAvail().x;
 		ImGui::PushID(i);
 		if (ImGui::InvisibleButton("sec", ImVec2(w, h))) g_section = i;
-		bool hov = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+		bool focused = ImGui::IsItemFocused(), hov = ImGui::IsItemHovered() || focused;
 		ImDrawList *dl = ImGui::GetWindowDrawList();
-		if (on || hov) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ui::u32(on ? ui::card_hi : ui::card), ImGui::GetStyle().FrameRounding);
-		if (on) dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.22f), ImVec2(p.x + 3, p.y + h * 0.78f), ui::u32(ui::accent), 2);
-		dl->AddText(ImVec2(p.x + em * 0.9f, p.y + (h - ImGui::GetTextLineHeight()) * 0.5f), ui::u32(on ? ui::text : ui::muted), g_tab_names[i]);
+		const ImVec2 end(p.x + w, p.y + h);
+		const float rounding = ImGui::GetStyle().FrameRounding;
+		if (book) {
+			dl->AddRectFilled(p, end, ImGui::GetColorU32(on ? ImGuiCol_HeaderActive : hov ? ImGuiCol_ButtonHovered : ImGuiCol_Button), rounding);
+			dl->AddRect(p, end, ImGui::GetColorU32(focused ? ImGuiCol_NavCursor : ImGuiCol_Border), rounding);
+		} else if (on || hov) {
+			dl->AddRectFilled(p, end, ui::u32(on ? ui::card_hi : ui::card), rounding);
+		}
+		if (on) dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.22f), ImVec2(p.x + 3, p.y + h * 0.78f), ui::u32(book ? book_ui::focus : ui::accent), 2);
+		dl->AddText(ImVec2(p.x + em * 0.9f, p.y + (h - ImGui::GetTextLineHeight()) * 0.5f), ui::u32(book ? book_ui::ink : on ? ui::text : ui::muted), g_tab_names[i]);
 		ImGui::PopID();
 	}
 	ImGui::EndChild();
@@ -907,7 +932,21 @@ static void menu_game(void) {
 	if (ImGui::MenuItem(quit_label())) g_want_quit = true;
 }
 static void menu_view(void) {
-	if (ImGui::BeginMenu("Resolution")) {
+	const bool book = is_book_of_memories();
+	if (book && ImGui::BeginMenu("Resolution")) {
+		int mode = window_get_book_display();
+		bool native = mode == BOOK_DISPLAY_NATIVE;
+		if (ImGui::Checkbox("Match native display", &native)) {
+			choose_book_output(native ? BOOK_DISPLAY_NATIVE : BOOK_DISPLAY_FIRST_CUSTOM);
+			mode = window_get_book_display();
+		}
+		ImGui::BeginDisabled(mode == BOOK_DISPLAY_NATIVE);
+		for (int i = BOOK_DISPLAY_FIRST_CUSTOM; i < BOOK_DISPLAY_COUNT; i++)
+			if (ImGui::MenuItem(book_displays[i].label, nullptr, mode == i)) choose_book_output(i);
+		ImGui::EndDisabled();
+		ImGui::EndMenu();
+	}
+	if (ImGui::BeginMenu(book ? "Render scale" : "Resolution")) {
 		int rs = gfx_gpu_render_scale_wanted();
 		for (int n = 1; n <= gfx_gpu_render_scale_max(); n++) { char l[48]; scale_label(l, sizeof l, n); if (ImGui::MenuItem(l, nullptr, rs == n)) gfx_gpu_render_scale_request(n); }
 		ImGui::Separator();

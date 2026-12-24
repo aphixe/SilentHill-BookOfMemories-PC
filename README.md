@@ -9,9 +9,7 @@ the game. Setup never downloads it for you.
 
 **[Player report and tips for Zone 18](#player-report-and-tips-for-zone-18)** — A player finished the game and shared advice for slow traps, Butcher and Schism.
 
-**Use v0.3.35 for rebuilding.** It fixes a build error in v0.3.33 and v0.3.34 and includes the [saved startup resolution](#startup-resolution) picker.
-
-**New in v0.3.33** — Choose **F10 → Display → Aspect ratio → 16:10** on a 16:10 display. This shows more of the scene above and below while keeping the full horizontal view.
+**New in v0.3.36** — The game [matches your display by default](#startup-resolution), with saved 16:10 windowed presets and brighter controls in Setup, the launcher, and the F10 menu.
 
 **New in v0.3.30** - [Instant reward unlocks, unlimited money and free shop purchases](#music-and-optional-cheats) are separate launcher options. Back up **Saves** before using them.
 
@@ -116,13 +114,13 @@ tools, the firmware and everything else it no longer needs.
 
 ## Startup resolution
 
-Choose **Game resolution** on the Setup page before installing, or change it from the installed launcher before pressing **PLAY**. The choice is saved per installation and applies each time the game starts.
+**Match native display** is on by default. The game starts fullscreen at the display's current resolution. Turn it off to enable **Custom resolution** and choose a windowed preset, including **1280×800**, **1920×1200**, and **2560×1600**.
 
-- **Use game settings** starts the game with its usual window or fullscreen setting.
-- **Desktop resolution (fullscreen)** starts fullscreen at the display's current resolution.
-- **Windowed** presets set the starting window size. The 16:10 presets include **1280×800**, **1920×1200**, and **2560×1600**.
+The choice is saved per installation. Set it in Setup or the installed launcher under **Game resolution**, or change it in the game under **F10 → Display → Output resolution** or **View → Resolution**.
 
-To show more of the scene above and below at 16:10, select **F10 → Display → Aspect ratio → 16:10** in the game. The **Resolution** control in that same menu sets the game's internal render scale.
+In **F10 → Display**, **Aspect ratio → Auto** opens up the camera vertically at 16:10. Choose **16:10** to force that framing, or **Original** for the original camera. Use **Render scale** to adjust how finely the game draws the scene.
+
+To add these controls to an existing installation, put the new Setup in your install folder beside **Game** and **Saves**. Open Setup, choose **Update this install**, and rebuild in the same folder using your game files and any update or DLC you already use. Setup preserves the saves and settings in that folder.
 
 ## Install on a Steam Deck
 
