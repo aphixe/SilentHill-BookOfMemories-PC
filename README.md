@@ -9,6 +9,8 @@ the game. Setup never downloads it for you.
 
 **[Player report and tips for Zone 18](#player-report-and-tips-for-zone-18)** — A player finished the game and shared advice for slow traps, Butcher and Schism.
 
+**[Windows VR preview](#windows-vr-preview)** — Try the floating stereo screen on Quest 3 with Virtual Desktop, or test SteamVR with a copy of your save.
+
 **New in v0.3.36** — The game [matches your display by default](#startup-resolution), with saved 16:10 windowed presets and brighter controls in Setup, the launcher, and the F10 menu.
 
 **New in v0.3.30** - [Instant reward unlocks, unlimited money and free shop purchases](#music-and-optional-cheats) are separate launcher options. Back up **Saves** before using them.
@@ -111,6 +113,24 @@ Follow [issue #5](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/
 
 When setup finishes, you can delete the download. Setup builds the game on your PC from your own files, then removes the
 tools, the firmware and everything else it no longer needs.
+
+## Windows VR preview
+
+VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.37-vr.1)
+
+### Quest 3 with Virtual Desktop
+
+1. Run the preview Setup with your own game files and the US v1.01 update.
+2. Run Virtual Desktop Streamer on your PC. Open Virtual Desktop on the Quest 3 and connect to the PC on the same network. [Virtual Desktop setup and downloads](https://www.vrdesktop.net/)
+3. In the Book of Memories launcher, tick **Play in VR**, choose **Virtual Desktop (VDXR)**, and click **PLAY**. For a trial run, click **Test VR with a copied save** instead.
+
+### Try SteamVR with a copied save
+
+1. Install SteamVR through Steam. If you use Virtual Desktop on Quest, stay connected and start SteamVR from the headset’s Virtual Desktop menu. Wait for SteamVR to recognize your headset.
+2. In the Book of Memories launcher, tick **Play in VR**, choose **SteamVR**, and click **Test VR with a copied save**. The test runs muted and writes progress to a separate copy of your save.
+3. Hold either grip to move the floating screen. Press **F10** for game settings or **~** for VR depth and eye separation. Hold **LB** on a mapped gamepad to show the front-touch cursor.
+
+SteamVR should work with compatible headsets. Reports from other Quest models and PC VR headsets are welcome. Include your headset, runtime, GPU, and what happened. [Report a VR issue or share your results](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues)
 
 ## Startup resolution
 
