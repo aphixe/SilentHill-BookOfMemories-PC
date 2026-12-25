@@ -24,7 +24,8 @@ int run_tool(const std::vector<std::string> &argv, const std::string &cwd, const
 void kill_tools();   // ends every running tool and whatever it started
 
 struct Game;
-Game *start_game(const std::string &exe, const std::vector<std::string> &args, const std::string &cwd, const Env &env, const std::string &log_path, std::string *error);
+Game *start_game(const std::string &exe, const std::vector<std::string> &args, const std::string &cwd, const Env &env,
+                 const std::string &log_path, std::string *error, const std::string &session_name = {});
 bool game_finished(Game *g, int *exit_code);   // frees g when it returns true
 
 bool desktop_shortcut_exists();

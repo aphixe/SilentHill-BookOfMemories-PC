@@ -9,6 +9,7 @@
  * since the logo thread needs that lock.
  */
 #include "hooks.h"
+#include "book_vr.h"
 #include <unistd.h>
 
 /* #10, US 1.00. The Zone 18 stop landed halfway through a MOVT.
@@ -243,6 +244,22 @@ void recomp_ihook_sh_view(Cpu *c, int reg) {
 	float normal[3];
 	memcpy(normal, G(view + 0x1c), sizeof normal);
 	if (!(normal[0] > 0.90f && normal[0] < 1.01f && fabsf(normal[1] - 0.785398f) < 0.05f)) return;
+	float look[5];
+	if (book_vr_look(look)) {
+		float pos[3];
+		memcpy(pos, G(view + 4), sizeof pos);
+		const float s = sinf(normal[1]), co = cosf(normal[1]);
+		pos[0] += look[2] * co + look[4] * s;
+		pos[1] += look[3];
+		pos[2] += look[4] * co - look[2] * s;
+		normal[0] = fminf(1.30f, fmaxf(0.48f, normal[0] - look[1]));
+		normal[1] += look[0];
+		memcpy(G(view + 4), pos, sizeof pos);
+		memcpy(G(view + 0x94), pos, sizeof pos);
+		memcpy(G(view + 0x1c), normal, sizeof normal);
+		owner = 0;
+		return;
+	}
 	float dx, dy, ax, ay;
 	int reset;
 	if (!window_book_camera(&dx, &dy, &ax, &ay, &reset)) { owner = 0; return; }

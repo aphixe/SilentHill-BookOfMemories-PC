@@ -32,6 +32,11 @@
 #include "metrics.h"
 #include "settings.h"
 #include "ssao.h"
+#include "book_vr.h"
+#ifdef _WIN32
+#define SDL_CreateGPUTexture book_vr_create_texture
+#define SDL_ReleaseGPUTexture book_vr_release_texture
+#endif
 #ifdef RECOMP_MTL_ARCHIVE
 #include "mtl_archive.h"   /* this machine's archive of Metal's compiles (macOS) */
 #endif
@@ -359,6 +364,22 @@ static void msl_lib_store(uint64_t key, int is_fragment, const char *entry, cons
 #endif
 #endif
 static SDL_GPUDevice *gpu(void) { return (SDL_GPUDevice *)window_gpu_device(); }
+#ifdef _WIN32
+static void copy_right_target(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *src, SDL_GPUTexture *dst,
+                              uint32_t width, uint32_t height) {
+	if (!book_vr_active()) return;
+	SDL_GPUTexture *right_src = book_vr_right_input(src);
+	SDL_GPUTexture *right_dst = right_src ? book_vr_right_target(gpu(), cmd, dst, 0) : NULL;
+	if (!right_dst) {
+		book_vr_texture_written(dst);
+		return;
+	}
+	SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+	SDL_GPUTextureLocation from = { .texture = right_src }, to = { .texture = right_dst };
+	SDL_CopyGPUTextureToTexture(pass, &from, &to, width, height, 1, false);
+	SDL_EndGPUCopyPass(pass);
+}
+#endif
 /* the GPU device (window.c, gfxreplay.c): SDL picks the backend. Vulkan is asked for fragmentStoresAndAtomics as well (the
  * visibility tests count in a buffer from a fragment shader, which SDL_GPU otherwise binds for reading only; Metal writes it as
  * it is), and for robustBufferAccess: a shader reading past the end of a buffer gets zeros instead of a GPU fault. Metal shrugs
@@ -2057,6 +2078,9 @@ static SDL_GPUTexture *target_lo(TargetEntry *e) {   /* render scale > 1: the 1x
 }
 static void target_upload_from_guest(TargetEntry *e) {
 	if (e == scene_entry || batch_uses(e->color)) batch_flush("target upload");   /* the upload's own command buffer would otherwise run before the pending draws (or view passes) it must follow */
+#ifdef _WIN32
+	if (book_vr_active()) book_vr_texture_written(e->color);
+#endif
 	if (trace_sync()) fprintf(stderr, "gpu trace: upload target %#x from guest (after %u gpu + %u software draws)\n", e->addr, n_gpu_draws, n_fallback);
 	uint32_t npx = e->width * e->height, n = kind_bytes(e->kind) * npx;
 	float *f = malloc(16u * npx); uint8_t *raw = malloc(n);
@@ -2503,6 +2527,9 @@ static int depth_copy(SDL_GPUTexture *from, SDL_GPUTexture *to, const DepthEntry
 	SDL_GPUTextureLocation a = { .texture = from }, b = { .texture = to };
 	SDL_CopyGPUTextureToTexture(cp, &a, &b, TSX(d, d->w), TSY(d, d->h), 1, false);
 	SDL_EndGPUCopyPass(cp);
+#ifdef _WIN32
+	copy_right_target(cmd, from, to, TSX(d, d->w), TSY(d, d->h));
+#endif
 	return SDL_SubmitGPUCommandBuffer(cmd);
 }
 static SDL_GPUSampler *nearest_sampler(void) {
@@ -2664,6 +2691,9 @@ static void depth_preload_from_guest(DepthEntry *de, const GfxTarget *t) {
 	free(z); free(st);
 }
 static DepthEntry *scene_depth_entry;
+#ifdef _WIN32
+static float vr_scene_offset;
+#endif
 static int scene_ds_memory;   /* the scene's depth surface is guest memory's (not gpu_newer) and the scene doesn't store it: memory still holds it after */
 static uint32_t n_depth_keeps;   /* depth copies for scenes without FORCE_STORE (RECOMP_GPU_STATS) */
 static void apply_render_scale(int n);   /* below, with present */
@@ -2742,7 +2772,11 @@ static void target_alias_sync(TargetEntry *e) {
 			SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu()); SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
 			SDL_GPUTextureLocation src = { .texture = o->color }, dst = { .texture = e->color };
 			SDL_CopyGPUTextureToTexture(cp, &src, &dst, TSX(e, e->width), TSY(e, e->height), 1, false);
-			SDL_EndGPUCopyPass(cp); SDL_SubmitGPUCommandBuffer(cmd);
+			SDL_EndGPUCopyPass(cp);
+#ifdef _WIN32
+			copy_right_target(cmd, o->color, e->color, TSX(e, e->width), TSY(e, e->height));
+#endif
+			SDL_SubmitGPUCommandBuffer(cmd);
 			e->cpu_dirty = 0; e->gpu_dirty = 1; e->gen = ++write_clock; via_guest = 0; box_all(e);
 		} else { sync_why = "(another target over the same memory begins a scene)"; target_download_to_guest(o); via_guest = 1; }
 	}
@@ -3387,6 +3421,9 @@ static void fgv_snapshot(TargetEntry *e, uint32_t addr) {
 	fgv[k].rh = e->mv_eh >= 1.0f && e->mv_eh < (float)h ? (uint32_t)(e->mv_eh + 0.5f) : h;
 }
 void gfx_gpu_frame_queued(void) {
+#ifdef _WIN32
+	if (book_vr_active()) book_vr_frame_queued();
+#endif
 	if (!mv_on()) return;
 	TargetEntry *e = mv_best;
 	if (__atomic_load_n(&fg_vec_on, __ATOMIC_RELAXED) && e && e->mv && e->mv_frame == mv_qframe + 1 && fgv_last) fgv_snapshot(e, fgv_last);
@@ -3433,6 +3470,13 @@ void gfx_gpu_begin_scene(const GfxTarget *t) {
 	scene_first_draw = 1;
 	scene_soft = !scene_entry;
 	scene_depth_entry = 0;
+#ifdef _WIN32
+	/* PCSE00011's HDR prepass and lit world, before downsampling and HUD. */
+	const uint32_t scene_format = t->format & ~0x3000u;
+	vr_scene_offset = book_vr_active() && t->width == 960 && t->height == 544 && t->depth &&
+	                  (scene_format == 0x01000000u || scene_format == 0x41200000u) ?
+	                  book_vr_eye_offset() : 0.0f;
+#endif
 	scene_sx = scene_entry ? scene_entry->sx : rscale_x; scene_sy = scene_entry ? scene_entry->sy : rscale;   /* (the target's own scale: target_scale) */
 	if (scene_soft) { gfx_soft_begin_scene(t); return; }   /* gfx_gpu_draw hands every draw of this scene to the software path */
 	scene_entry->alias_in = 0;
@@ -4506,6 +4550,9 @@ typedef struct {
 	UsseDrawUniforms vu, fu;
 	int qslot;   /* a visibility query (vis_query_add): its counter in qbuf, -1 for a real draw */
 	int hud; float hud_b[4];   /* a HUD draw (hud_classify) and where it lands (NDC: min x, max x, min y, max y): hud_layout narrows its vp at the flush */
+#ifdef _WIN32
+	float vr_offset;
+#endif
 	uint8_t mv;   /* drawn again in the motion pass (RECOMP_MV: an opaque, depth-writing draw of the main scene) */
 	UsseDrawUniforms pvu;   /* the motion pass's second uniform block: vu with the same draw's SA of the previous frame (mv_prev) */
 } BatchDraw;
@@ -4618,7 +4665,7 @@ static BatchEvent *batch_event(void) {
 	return e;
 }
 /* view_render's pass, into whichever command buffer: the full-screen triangle decoding src into dst */
-static void view_pass(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *dst, SDL_GPUTexture *src, int from_depth, const ViewU *u) {
+static void view_pass_eye(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *dst, SDL_GPUTexture *src, int from_depth, const ViewU *u) {
 	SDL_GPUColorTargetInfo ct = { .texture = dst, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE };
 	SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &ct, 1, 0);
 	int baked; SDL_BindGPUGraphicsPipeline(rp, view_pipeline_for(from_depth, u, &baked));   /* RECOMP_GPU_VIEW_FAST: a per-view baked pipeline (no uniform buffer -- u is baked into it) or the general one at u's format */
@@ -4626,6 +4673,17 @@ static void view_pass(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *dst, SDL_GPUTex
 	if (!baked) SDL_PushGPUFragmentUniformData(cmd, 0, u, sizeof *u);
 	SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
 	SDL_EndGPURenderPass(rp);
+}
+static void view_pass(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *dst, SDL_GPUTexture *src, int from_depth, const ViewU *u) {
+	view_pass_eye(cmd, dst, src, from_depth, u);
+#ifdef _WIN32
+	if (book_vr_active()) {
+		SDL_GPUTexture *input = book_vr_right_input(src);
+		SDL_GPUTexture *out = input ? book_vr_right_target(gpu(), cmd, dst, 0) : NULL;
+		if (out) view_pass_eye(cmd, out, input, from_depth, u);
+		else book_vr_texture_written(dst);
+	}
+#endif
 }
 /* ---------------------------------------------------------------- GXM transfers on the GPU
  * sceGxmTransferDownscale (gxm_sony.c) runs on the CPU over guest memory, so a source the GPU drew had to come down first (a
@@ -4846,6 +4904,51 @@ static void hud_layout(void) {
 		n_hud_draws++;
 	}
 }
+#ifdef _WIN32
+static int batch_has_stereo(int first, int end) {
+	if (!book_vr_active() || book_vr_eye_offset() == 0.0f) return 0;
+	if (book_vr_right_input(batch.color) || book_vr_right_input(batch.depth)) return 1;
+	for (int i = first; i < end; ++i) {
+		const BatchDraw *b = &batch.d[i];
+		if (!b->pipe->pipe || b->qslot >= 0) continue;
+		if (b->vr_offset != 0.0f) return 1;
+		for (int k = 0; k < b->ntsb; ++k)
+			if (book_vr_right_input(b->tsb[k].texture)) return 1;
+		for (int k = 0; k < b->nvtsb; ++k)
+			if (book_vr_right_input(b->vtsb[k].texture)) return 1;
+	}
+	return 0;
+}
+
+static void bind_eye_samplers(SDL_GPURenderPass *rp, const SDL_GPUTextureSamplerBinding *sampled,
+                              int count, int vertex) {
+	SDL_GPUTextureSamplerBinding bindings[25];
+	memcpy(bindings, sampled, (size_t)count * sizeof bindings[0]);
+	for (int i = 0; i < count; ++i) {
+		SDL_GPUTexture *right = book_vr_right_input(bindings[i].texture);
+		if (right) bindings[i].texture = right;
+	}
+	if (vertex) SDL_BindGPUVertexSamplers(rp, 0, bindings, count);
+	else SDL_BindGPUFragmentSamplers(rp, 0, bindings, count);
+}
+#endif
+
+static void batch_copy_event(SDL_GPUCommandBuffer *cmd, BatchEvent *ev,
+                             SDL_GPUTexture *src, SDL_GPUTexture *dst) {
+	if (fetch_blit() && !ev->exact) {
+		SDL_GPUBlitInfo bl = { .source = { .texture = src, .x = ev->x, .y = ev->y, .w = ev->w, .h = ev->h },
+			.destination = { .texture = dst, .x = ev->x, .y = ev->y, .w = ev->w, .h = ev->h },
+			.load_op = SDL_GPU_LOADOP_LOAD, .filter = SDL_GPU_FILTER_NEAREST };
+		SDL_BlitGPUTexture(cmd, &bl);
+	} else {
+		SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+		SDL_GPUTextureLocation from = { .texture = src, .x = ev->x, .y = ev->y };
+		SDL_GPUTextureLocation to = { .texture = dst, .x = ev->x, .y = ev->y };
+		SDL_CopyGPUTextureToTexture(cp, &from, &to, ev->w, ev->h, 1, false);
+		SDL_EndGPUCopyPass(cp);
+	}
+}
+
 static void batch_flush_body(const char *why);
 static void batch_flush(const char *why) {
 	if (batch_flushing) { static int said; if (!said++) fprintf(stderr, "    gpu: batch_flush (%s) called from inside batch_flush: ignored (a bug: report it)\n", why); return; }
@@ -4900,51 +5003,98 @@ static void batch_flush_body(const char *why) {
 			SDL_GPUDepthStencilTargetInfo dti = { .texture = batch.depth, .clear_depth = batch.clear_z, .clear_stencil = batch.clear_s,
 				.load_op = clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD, .stencil_load_op = clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
 				.store_op = SDL_GPU_STOREOP_STORE, .stencil_store_op = SDL_GPU_STOREOP_STORE };
-			SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &cti, 1, batch.depth ? &dti : 0);
-			n_batch_pass++; first = 0;
-			/* the dynamic state between draws of the pass, set only when it changes (uniform data pushed
-			 * stays bound for the later draws of the command buffer, across pipeline binds -- but a view
-			 * pass in between pushes its own, so every pass starts from nothing) */
-			PipeEntry *lpipe = 0; const BatchDraw *last = 0; int ibound = 0;
-			for (int i = pos; i < end && !batch.debug_clear; i++) {
-				BatchDraw *b = &batch.d[i];
-				if (!b->pipe->pipe) continue;   /* (gpu_overlap: its pipeline failed to build -- dropped, the state before it still current) */
-				if (b->pipe != lpipe) { SDL_BindGPUGraphicsPipeline(rp, b->pipe->pipe); lpipe = b->pipe; }
-				/* SDL_GPU's viewport/scissor/stencil reference are dynamic state, not baked into the pipeline:
-				 * a pass that never sets a viewport rasterises nothing (a real bug here once: no errors, the
-				 * target left as Metal's magenta fill); a stencil reference never set stays 0 */
-				if (!last || last->stencil_ref != b->stencil_ref) SDL_SetGPUStencilReference(rp, b->stencil_ref);
-				if (!last || memcmp(&last->vp, &b->vp, sizeof b->vp)) SDL_SetGPUViewport(rp, &b->vp);
-				if (!last || memcmp(&last->sc, &b->sc, sizeof b->sc)) SDL_SetGPUScissor(rp, &b->sc);
-				if (!last || last->wring != b->wring || last->nsbuf != b->nsbuf) {
-					SDL_GPUBuffer *sbufs[2] = { vring, b->wring ? wring : vring };   /* the shader declared 2 when it has LDST windows; a window-less draw of such a program binds the PA buffer twice */
-					SDL_BindGPUVertexStorageBuffers(rp, 0, sbufs, (uint32_t)b->nsbuf);
-				}
-				if (!last || memcmp(&last->vu, &b->vu, sizeof b->vu)) SDL_PushGPUVertexUniformData(cmd, 0, &b->vu, sizeof b->vu);
-				if (!last || memcmp(&last->fu, &b->fu, sizeof b->fu)) SDL_PushGPUFragmentUniformData(cmd, 0, &b->fu, sizeof b->fu);
-				if (b->ntsb && (!last || last->ntsb != b->ntsb || memcmp(last->tsb, b->tsb, (size_t)b->ntsb * sizeof b->tsb[0]))) SDL_BindGPUFragmentSamplers(rp, 0, b->tsb, (uint32_t)b->ntsb);
-				if (b->nvtsb && (!last || last->nvtsb != b->nvtsb || memcmp(last->vtsb, b->vtsb, (size_t)b->nvtsb * sizeof b->vtsb[0]))) SDL_BindGPUVertexSamplers(rp, 0, b->vtsb, (uint32_t)b->nvtsb);
-				if (b->qslot >= 0) SDL_BindGPUFragmentStorageBuffers(rp, 0, &qbuf, 1);   /* a visibility query: its counters (the slot is in its uniforms) */
-				if (b->indexed) {
-					if (ibound != b->isize) { SDL_GPUBufferBinding ib = { .buffer = iring }; SDL_BindGPUIndexBuffer(rp, &ib, b->isize == 2 ? SDL_GPU_INDEXELEMENTSIZE_16BIT : SDL_GPU_INDEXELEMENTSIZE_32BIT); ibound = b->isize; }   /* the whole ring, rebound when the element size changes: each draw starts at its own first index */
-					SDL_DrawGPUIndexedPrimitives(rp, b->nidx, 1, b->iring_off / (uint32_t)b->isize, (int32_t)b->first_vertex, 0);   /* gl_VertexIndex = index + first_vertex: this draw's records in the ring (the GPU-side fetch: the game's own index, first_vertex 0) */
-				} else SDL_DrawGPUPrimitives(rp, b->nidx, 1, b->first_vertex, 0);   /* gl_VertexIndex = first_vertex + i */
-				last = b;
+			SDL_GPUTexture *eye_color = NULL, *eye_depth = NULL;
+#ifdef _WIN32
+			if (batch_has_stereo(pos, end)) {
+				eye_color = book_vr_right_target(gpu(), cmd, batch.color, !batch.debug_clear);
+				if (batch.depth) eye_depth = book_vr_right_target(gpu(), cmd, batch.depth, !clear);
+				if (batch.depth && !eye_depth) eye_color = NULL;
 			}
-			SDL_EndGPURenderPass(rp);
+			if (!eye_color && book_vr_active()) {
+				book_vr_texture_written(batch.color);
+				if (batch.depth) book_vr_texture_written(batch.depth);
+			}
+#endif
+			for (int eye = 0; eye <= (eye_color != NULL); ++eye) {
+				if (eye) {
+					cti.texture = eye_color;
+					dti.texture = eye_depth;
+				}
+				SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &cti, 1, batch.depth ? &dti : 0);
+				n_batch_pass++;
+				/* the dynamic state between draws of the pass, set only when it changes (uniform data pushed
+				 * stays bound for the later draws of the command buffer, across pipeline binds -- but a view
+				 * pass in between pushes its own, so every pass starts from nothing) */
+				PipeEntry *lpipe = 0; const BatchDraw *last = 0; int ibound = 0;
+				for (int i = pos; i < end && !batch.debug_clear; i++) {
+					BatchDraw *b = &batch.d[i];
+					if (!b->pipe->pipe || (eye && b->qslot >= 0)) continue;   /* (gpu_overlap: its pipeline failed to build -- dropped, the state before it still current) */
+					if (b->pipe != lpipe) { SDL_BindGPUGraphicsPipeline(rp, b->pipe->pipe); lpipe = b->pipe; }
+					/* SDL_GPU's viewport/scissor/stencil reference are dynamic state, not baked into the pipeline:
+					 * a pass that never sets a viewport rasterises nothing (a real bug here once: no errors, the
+					 * target left as Metal's magenta fill); a stencil reference never set stays 0 */
+					if (!last || last->stencil_ref != b->stencil_ref) SDL_SetGPUStencilReference(rp, b->stencil_ref);
+					if (!last || memcmp(&last->vp, &b->vp, sizeof b->vp)) SDL_SetGPUViewport(rp, &b->vp);
+					if (!last || memcmp(&last->sc, &b->sc, sizeof b->sc)) SDL_SetGPUScissor(rp, &b->sc);
+					if (!last || last->wring != b->wring || last->nsbuf != b->nsbuf) {
+						SDL_GPUBuffer *sbufs[2] = { vring, b->wring ? wring : vring };   /* the shader declared 2 when it has LDST windows; a window-less draw of such a program binds the PA buffer twice */
+						SDL_BindGPUVertexStorageBuffers(rp, 0, sbufs, (uint32_t)b->nsbuf);
+					}
+					if (!last || memcmp(&last->vu, &b->vu, sizeof b->vu)
+#ifdef _WIN32
+					    || (eye && last->vr_offset != b->vr_offset)
+#endif
+					) {
+#ifdef _WIN32
+						if (eye) {
+							UsseDrawUniforms eye_view = b->vu;
+							eye_view.eye_projection[0] = b->vr_offset;
+							eye_view.eye_projection[1] = -b->vr_offset / 12.0f;
+							SDL_PushGPUVertexUniformData(cmd, 0, &eye_view, sizeof eye_view);
+						} else
+#endif
+						SDL_PushGPUVertexUniformData(cmd, 0, &b->vu, sizeof b->vu);
+					}
+					if (!last || memcmp(&last->fu, &b->fu, sizeof b->fu)) SDL_PushGPUFragmentUniformData(cmd, 0, &b->fu, sizeof b->fu);
+					if (b->ntsb && (!last || last->ntsb != b->ntsb || memcmp(last->tsb, b->tsb, (size_t)b->ntsb * sizeof b->tsb[0]))) {
+#ifdef _WIN32
+						if (eye) bind_eye_samplers(rp, b->tsb, b->ntsb, 0);
+						else
+#endif
+						SDL_BindGPUFragmentSamplers(rp, 0, b->tsb, (uint32_t)b->ntsb);
+					}
+					if (b->nvtsb && (!last || last->nvtsb != b->nvtsb || memcmp(last->vtsb, b->vtsb, (size_t)b->nvtsb * sizeof b->vtsb[0]))) {
+#ifdef _WIN32
+						if (eye) bind_eye_samplers(rp, b->vtsb, b->nvtsb, 1);
+						else
+#endif
+						SDL_BindGPUVertexSamplers(rp, 0, b->vtsb, (uint32_t)b->nvtsb);
+					}
+					if (b->qslot >= 0) SDL_BindGPUFragmentStorageBuffers(rp, 0, &qbuf, 1);   /* a visibility query: its counters (the slot is in its uniforms) */
+					if (b->indexed) {
+						if (ibound != b->isize) { SDL_GPUBufferBinding ib = { .buffer = iring }; SDL_BindGPUIndexBuffer(rp, &ib, b->isize == 2 ? SDL_GPU_INDEXELEMENTSIZE_16BIT : SDL_GPU_INDEXELEMENTSIZE_32BIT); ibound = b->isize; }   /* the whole ring, rebound when the element size changes: each draw starts at its own first index */
+						SDL_DrawGPUIndexedPrimitives(rp, b->nidx, 1, b->iring_off / (uint32_t)b->isize, (int32_t)b->first_vertex, 0);   /* gl_VertexIndex = index + first_vertex: this draw's records in the ring (the GPU-side fetch: the game's own index, first_vertex 0) */
+					} else SDL_DrawGPUPrimitives(rp, b->nidx, 1, b->first_vertex, 0);   /* gl_VertexIndex = first_vertex + i */
+					last = b;
+				}
+				SDL_EndGPURenderPass(rp);
+			}
+			first = 0;
 			pos = end;
 		}
 		if (e == batch.nev) break;
 		BatchEvent *ev = &batch.ev[e];
 		if (ev->view) view_pass(cmd, ev->dst, ev->src, ev->from_depth, &ev->u);
-		else if (fetch_blit() && !ev->exact) {   /* the same copy as a blit (fetch_blit: Vulkan) */
-			SDL_GPUBlitInfo bl = { .source = { .texture = ev->src, .x = ev->x, .y = ev->y, .w = ev->w, .h = ev->h }, .destination = { .texture = ev->dst, .x = ev->x, .y = ev->y, .w = ev->w, .h = ev->h }, .load_op = SDL_GPU_LOADOP_LOAD, .filter = SDL_GPU_FILTER_NEAREST };
-			SDL_BlitGPUTexture(cmd, &bl);
-		} else {   /* the framebuffer copy the next draw's FRAGCOLOR reads: the colour target as every earlier draw left it */
-			SDL_GPUCopyPass *fcp = SDL_BeginGPUCopyPass(cmd);
-			SDL_GPUTextureLocation fsrc = { .texture = ev->src, .x = ev->x, .y = ev->y }, fdst = { .texture = ev->dst, .x = ev->x, .y = ev->y };
-			SDL_CopyGPUTextureToTexture(fcp, &fsrc, &fdst, ev->w, ev->h, 1, false);
-			SDL_EndGPUCopyPass(fcp);
+		else {
+#ifdef _WIN32
+			if (book_vr_active()) {
+				SDL_GPUTexture *src = book_vr_right_input(ev->src);
+				SDL_GPUTexture *dst = src ? book_vr_right_target(gpu(), cmd, ev->dst, 1) : NULL;
+				if (dst) batch_copy_event(cmd, ev, src, dst);
+				else book_vr_texture_written(ev->dst);
+			}
+#endif
+			batch_copy_event(cmd, ev, ev->src, ev->dst);
 		}
 	}
 	if (batch.mv && batch.depth) {   /* the motion pass (mv_on): this batch's motion draws again, into the scene's motion target, against its finished depth */
@@ -6503,6 +6653,9 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		fsr_opaque_frame = mv_qframe + 1;
 	  } }
 	BatchDraw *b = batch_add();
+#ifdef _WIN32
+	b->vr_offset = !d->viewport_disabled && d->depth_func > 0 && d->depth_func < 7 ? vr_scene_offset : 0.0f;
+#endif
 	if (batch.n == 1) {
 		batch.color = scene_entry->color; batch.depth = scene_target.depth ? scene_entry->depth : 0; batch.debug_clear = debug_clear;
 		/* an old capture (ds_data 0) clears to 1.0/0, as before */
@@ -6938,6 +7091,12 @@ void gfx_gpu_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pi
 		if (srgb_copy < 0) { extern int post_srgb_raw_ready(SDL_GPUDevice *); const char *dv = SDL_GetGPUDeviceDriver(gpu());
 			srgb_copy = getenv("RECOMP_GPU_SRGB_PRESENT_SYNC") ? 0 : (dv && !strcmp(dv, "vulkan")) || post_srgb_raw_ready(gpu()); }
 		const int via_gpu = e->gpu_dirty && !gfx_soft_shot_due() && format == 0 && window_active() && !no_gpu_present && (e->kind != TK_U8S || srgb_copy);
+#ifdef _WIN32
+		if (format == 0 && e->color && book_vr_active()) {
+			target_sync_for_gpu(e);
+			book_vr_present(gpu(), e->color, TSX(e, width), TSY(e, height));
+		}
+#endif
 		hist_record(base, e, TSX(e, width), TSY(e, height), via_gpu);
 		{ const int m = __atomic_exchange_n(&hist_save_mark, 0, __ATOMIC_ACQ_REL); if (m) hist_save(m); }
 		{ static long at = -2; if (at == -2) { const char *v = getenv("RECOMP_FRAME_HISTORY_SAVE_AT"); at = v ? atol(v) : -1; }   /* RECOMP_FRAME_HISTORY_SAVE_AT=frame: F5's save without a window (tests) */

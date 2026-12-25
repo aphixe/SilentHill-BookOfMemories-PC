@@ -181,8 +181,21 @@ int run_tool(const std::vector<std::string> &argv, const std::string &cwd, const
 void kill_tools() { if (g_job) TerminateJobObject(g_job, 1); }
 
 struct Game { HANDLE process; };
-Game *start_game(const std::string &exe, const std::vector<std::string> &args, const std::string &cwd, const Env &env, const std::string &log_path, std::string *error) {
+Game *start_game(const std::string &exe, const std::vector<std::string> &args, const std::string &cwd, const Env &env,
+                 const std::string &log_path, std::string *error, const std::string &session_name) {
 	SECURITY_ATTRIBUTES sa = {sizeof sa, 0, TRUE};
+	HANDLE session = nullptr;
+	if (!session_name.empty()) {
+		// The game inherits this handle so a second launcher cannot open the
+		// same installed save even after this window closes.
+		const std::wstring name = W(session_name);
+		session = CreateMutexW(&sa, FALSE, name.c_str());
+		if (!session || GetLastError() == ERROR_ALREADY_EXISTS) {
+			*error = session ? "Book of Memories is already running." : "Could not reserve this game session.";
+			if (session) CloseHandle(session);
+			return nullptr;
+		}
+	}
 	HANDLE log = CreateFileW(W(log_path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, 0, 0);
 	HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, 0);
 	STARTUPINFOW si = {};
@@ -194,6 +207,7 @@ Game *start_game(const std::string &exe, const std::vector<std::string> &args, c
 	PROCESS_INFORMATION pi = {};
 	BOOL ok = CreateProcessW(app.c_str(), &cmd[0], 0, 0, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, &blk[0], dir.c_str(), &si, &pi);
 	DWORD err = GetLastError();
+	if (session) CloseHandle(session);
 	if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
 	CloseHandle(nul);
 	if (!ok) {

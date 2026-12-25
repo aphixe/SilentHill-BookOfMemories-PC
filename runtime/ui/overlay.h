@@ -84,7 +84,10 @@ void overlay_process_event(const SDL_Event *event);
  * overlay_is_open(); a no-op otherwise. Must be called with `cmd` mid-recording (after the frame's
  * own blit, before SDL_SubmitGPUCommandBuffer) -- see window.c's present loop and its own comment on
  * why both the GPU-presented and the software path's blit land in the same swapchain texture first. */
-void overlay_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s);
+/* An optional mirror receives the same draw data over transparent black. The
+ * return value says whether the mirror was drawn. */
+int overlay_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h,
+                  double dt_s, SDL_GPUTexture *mirror);
 
 /* the gamepad-touch markers (window.c): where the bumper cursor and the touchpad's fingers touch, on
  * the picture, while the menu is closed -- x, y in window points; rear (orange) or front (blue);
@@ -94,7 +97,8 @@ void overlay_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w
 typedef struct { float x, y; int rear, pressed, cursor; } OverlayMark;
 /* window.c: the free pointer is a touch cursor this frame (drawn as a mark): the OS arrow is hidden over the picture */
 void overlay_touch_cursor(int on);
-void overlay_marks(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s, const OverlayMark *marks, int n, const float rear_rect[4]);
+int overlay_marks(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h,
+                  double dt_s, const OverlayMark *marks, int n, const float rear_rect[4], SDL_GPUTexture *mirror);
 /* overlay_marks also draws the performance overlay (metrics.c's F1 lines, metrics_osd_lines) when its level is
  * on: the HUD. overlay_draws_hud says whether it will (ImGui up, with a window), so window.c can skip the
  * CPU composite of the same overlay into the frame -- on the GPU path a fence wait + download + re-upload

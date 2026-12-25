@@ -162,7 +162,8 @@ static void exec_game_now(const std::string &exe, const std::vector<std::string>
 	setenv("LD_LIBRARY_PATH", ".", 1);   // (the game's SDL over anything Steam's environment points at)
 	execv(exe.c_str(), a.data());
 }
-Game *start_game(const std::string &exe, const std::vector<std::string> &args, const std::string &cwd, const Env &env, const std::string &log_path, std::string *error) {
+Game *start_game(const std::string &exe, const std::vector<std::string> &args, const std::string &cwd, const Env &env,
+                 const std::string &log_path, std::string *error, const std::string &) {
 	if (access(exe.c_str(), X_OK)) { *error = "The game could not start: " + exe + " is missing or not executable."; return 0; }
 	pid_t pid = fork();
 	if (pid < 0) { *error = "The game could not start."; return 0; }

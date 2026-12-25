@@ -30,6 +30,10 @@
  */
 #include <SDL3/SDL.h>
 #include "book_launch_display.h"
+#include "book_vr.h"
+#ifdef _WIN32
+#include "book_vr_shared.h"
+#endif
 #include "present_pacing.h"
 #include "gpulock.h"   /* every SDL submit/fence call below is the locked one: Homebrew SDL 3.4.16's Metal fence race, see that header */
 #include <pthread.h>
@@ -1421,7 +1425,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 	 * scripted test that cares what the window looks like */
 	{ char b[16]; settings_str("aspect", "fit", b, sizeof b);
 	  aspect_mode = !strcmp(b, "stretch") ? ASPECT_STRETCH : !strcmp(b, "fill") ? ASPECT_FILL : ASPECT_FIT; }   /* window_set_aspect also saves: read it in directly instead, nothing changed yet */
-	const int fullscreen = book ? launch_display == BOOK_DISPLAY_NATIVE : settings_int("fullscreen", 0);
+	const int fullscreen = !book_vr_active() &&
+	    (book ? launch_display == BOOK_DISPLAY_NATIVE : settings_int("fullscreen", 0));
 	if (fullscreen) SDL_SetWindowFullscreen(win, true);
 	if (book && win) __atomic_store_n(&book_output_wide, book_output_is_16_10(launch_display), __ATOMIC_RELAXED);
 	fullscreen_render_scale(fullscreen);
@@ -1441,6 +1446,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 		SDL_Event e;
 		finger_script();
 		while (SDL_PollEvent(&e)) {
+			if (e.type == SDL_EVENT_KEY_DOWN && !overlay_is_open() &&
+			    book_vr_key(e.key.scancode, 1, e.key.repeat)) continue;
 			/* _exit, not SDL_Quit()+exit(): the game thread is still running and may be mid-call
 			 * into SDL (audio_output, window_present) or guest code; tearing down SDL subsystems
 			 * out from under it raced into a SIGSEGV at a null host function pointer. The OS
@@ -1900,7 +1907,14 @@ void window_run(void *(*fn)(void *), void *arg) {
 		 * fence done and blocks only in nextDrawable, for vsync, as before. */
 		static SDL_GPUFence *frame_fence[3]; static int frame_fi;
 		{ int k = (frame_fi + 3 - frames_in_flight) % 3;   /* the submit SDL's acquire will look at: frames_in_flight back */
-		  if (frame_fence[k]) { SDL_WaitForGPUFences(gpu, true, &frame_fence[k], 1); SDL_ReleaseGPUFence(gpu, frame_fence[k]); frame_fence[k] = 0; } }
+		  if (frame_fence[k]) {
+			  SDL_WaitForGPUFences(gpu, true, &frame_fence[k], 1);
+#ifdef _WIN32
+			  book_vr_ui_complete(gpu, k);
+#endif
+			  SDL_ReleaseGPUFence(gpu, frame_fence[k]);
+			  frame_fence[k] = 0;
+		  } }
 		/* this loop's SDL_GPU calls under the renderer's lock (gfx_dispatch.c), with Vulkan: SDL's Vulkan backend (3.4.16) isn't
 		 * safe against this thread recording and submitting while the renderer creates, records and submits on others. With
 		 * GPU transfers and snapshots on (gfx_gpu.c), which make and copy more each frame, Killzone crashed inside SDL in this
@@ -1955,6 +1969,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 			SDL_EndGPUCopyPass(cp);
 		}
 		if (got_swap && swap && gsrc) gsrc = frame_gen(cmd, gsrc, gw, gh, gl, fresh, gmvs, gmvw2, gmvh2);
+#ifdef _WIN32
+		SDL_GPUTexture *vr_ui = NULL;
+		SDL_Rect vr_from = {0}, vr_to = {0};
+#endif
 		if (got_swap && swap && (gsrc || src_tex)) {
 			/* the 960x544-aspect frame inside the (resizable) window, in whichever aspect mode the
 			 * overlay's Display page picked (present_rect, above: fit/stretch/fill) */
@@ -1989,7 +2007,11 @@ void window_run(void *(*fn)(void *), void *arg) {
 				mt = mouse_to_touch(px, py, 0, &mtx, &mty);
 			}
 			overlay_touch_cursor(mt);
-			overlay_frame(cmd, swap, ww, wh, dt);
+			SDL_GPUTexture *mirror = NULL;
+#ifdef _WIN32
+			mirror = book_vr_ui_target(gpu, overlay_fmt, ww, wh);
+#endif
+			int mirrored_menu = overlay_frame(cmd, swap, ww, wh, dt, mirror);
 			/* the gamepad-touch markers: the bumper cursor, the touchpad's fingers, a right-button rear
 			 * touch; the rear panel's rows outlined while rear touch is in play */
 			OverlayMark mk[TP_FINGERS + ST_FINGERS + 6]; int nm = 0; float rear[4] = {0, 0, 0, 0};
@@ -2005,8 +2027,29 @@ void window_run(void *(*fn)(void *), void *arg) {
 			for (int i = 0; i < TP_FINGERS; i++) rear_in_play |= tp_down[i] && tp_port[i];
 			for (int i = 0; i < ST_FINGERS; i++) rear_in_play |= st_down[i] && st_port[i];
 			if (rear_in_play && !(cur_mode == 2 && book_controls())) { float x0, y0, x1, y1; touch_to_point(0, REAR_Y0, &x0, &y0); touch_to_point(1920, REAR_Y1 + 1, &x1, &y1); rear[0] = x0; rear[1] = y0; rear[2] = x1 - x0; rear[3] = y1 - y0; }
-			overlay_marks(cmd, swap, ww, wh, dt, mk, nm, rear);
+			int mirrored_marks = overlay_marks(cmd, swap, ww, wh, dt, mk, nm, rear, mirror);
+#ifdef _WIN32
+			/* F10 uses the whole desktop. Touch markers are already positioned in the desktop game
+			 * rectangle, so map that rectangle back to the game image carried by the VR feed. */
+			if (mirrored_menu) {
+				vr_from = (SDL_Rect){0, 0, (int)ww, (int)wh};
+				vr_to = (SDL_Rect){0, 0, BOOK_VR_WIDTH, BOOK_VR_HEIGHT};
+			} else if (mirrored_marks) {
+				vr_from = (SDL_Rect){(int)dx, (int)dy, (int)dw, (int)dh};
+				vr_to.x = (int)(px * BOOK_VR_WIDTH / sw);
+				vr_to.y = (int)(py * BOOK_VR_HEIGHT / sh);
+				vr_to.w = (int)((px + pw2) * BOOK_VR_WIDTH / sw) - vr_to.x;
+				vr_to.h = (int)((py + ph2) * BOOK_VR_HEIGHT / sh) - vr_to.y;
+			}
+			if (mirrored_menu || mirrored_marks) vr_ui = mirror;
+#else
+			(void)mirrored_menu;
+			(void)mirrored_marks;
+#endif
 		}
+#ifdef _WIN32
+		book_vr_ui_capture(gpu, cmd, frame_fi, vr_ui, vr_from, vr_to);
+#endif
 		int drawable = got_swap && swap;
 		uint64_t submit_start = now_us();
 		frame_fence[frame_fi] = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd); frame_fi = (frame_fi + 1) % 3;   /* vsync via the swapchain paces this loop; the fence is for the poll above, frames_in_flight on */

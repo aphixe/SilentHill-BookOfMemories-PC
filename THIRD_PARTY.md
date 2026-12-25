@@ -49,3 +49,5 @@ player's machine needs nothing else. Each sits in the install with its licence (
 
 Nativ links FFmpeg's libraries into each game on the player's own machine, from these unmodified builds. On macOS,
 Apple's Command Line Tools (the compiler and SDK) come from Apple and are not part of Nativ.
+
+The optional Windows VR viewer links the [Khronos OpenXR loader](https://github.com/KhronosGroup/OpenXR-SDK) and its bundled JsonCpp. Their notices are in `VR/OpenXR-LICENSE.txt` and `VR/OpenXR-NOTICES.txt` in the installed game.

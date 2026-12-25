@@ -1854,6 +1854,7 @@ static void emit_frag_epilogue(Gen *g, int *ok) {
 	uint32_t id = nid(s); INS(&s->func, SpvOpCompositeConstruct, t_vec(s, t_float(s), 4), id, comp[0], comp[1], comp[2], comp[3]);
 	store(s, g->var_frag_color, id);
 }
+#include "book_vr.h"
 /* vertex-shader epilogue: O[0..3] -> gl_Position, O[4..total_o) -> the varying Outputs, 4 words/Location */
 static void emit_vert_epilogue(Gen *g, int *ok) {
 	Spv *s = &g->s;
@@ -1893,6 +1894,20 @@ static void emit_vert_epilogue(Gen *g, int *ok) {
 	if (g->pos_only) {   /* the motion variant's second run: its position, nothing else */
 		uint32_t id = nid(s); INS(&s->func, SpvOpCompositeConstruct, t_vec(s, t_float(s), 4), id, pos[0], pos[1], pos[2], pos[3]);
 		store(s, g->var_mv_prev, id); return;
+	}
+	/* A parallel camera translated along view X changes clip x by P00 * translation.
+	 * The asymmetric frustum adds a term proportional to w to fix the focus plane.
+	 * Perspective draws opt in. Screen-space vertices with w=1 stay on the panel. */
+	if (book_vr_active()) {
+		uint32_t tf = t_float(s), v4 = t_vec(s, tf, 4);
+		uint32_t p = nid(s);
+		INS(&s->func, SpvOpAccessChain, t_ptr(s, SpvStorageUniform, v4), p, g->var_sa, c_uint(s, 7));
+		uint32_t eye = load(s, v4, p);
+		uint32_t offset = composite_extract1(s, tf, eye, 0), center = composite_extract1(s, tf, eye, 1);
+		uint32_t shift = fop2(s, SpvOpFAdd, offset, fop2(s, SpvOpFMul, center, pos[3]));
+		uint32_t perspective = result2(s, &s->func, SpvOpFOrdNotEqual, t_bool(s), pos[3], c_float(s, 1.0f));
+		pos[0] = result3(s, &s->func, SpvOpSelect, tf, perspective,
+			fop2(s, SpvOpFAdd, pos[0], shift), pos[0]);
 	}
 	if (g->points) {   /* point sprites (usse_spirv_set_points): this vertex's corner of its point's square */
 		uint32_t tu = t_uint(s), tf = t_float(s), tb = t_bool(s);
@@ -2243,7 +2258,8 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 	/* member 6: the units' LOD biases (UsseDrawUniforms.lod_bias, sample_lod) at 1456, as float bits */
 	uint32_t arr4v = t_array(s, t_vec(s, t_u, 4), c_uint(s, 4), 4);
 	INS(&s->decos, SpvOpDecorate, arr4v, 6 /*ArrayStride*/, 16);
-	uint32_t sa_struct = nid(s); { uint32_t sm[8] = { sa_struct, arr64, t_vec(s, t_float(s), 4), arr8, t_vec(s, t_u, 4), t_vec(s, t_u, 4), arr16v, arr4v }; ins(&s->types, 30 /*OpTypeStruct*/, 8, sm); }
+	const int stereo = !g.is_fragment && book_vr_active();
+	uint32_t sa_struct = nid(s); { uint32_t sm[] = { sa_struct, arr64, t_vec(s, t_float(s), 4), arr8, t_vec(s, t_u, 4), t_vec(s, t_u, 4), arr16v, arr4v, t_vec(s, t_float(s), 4) }; ins(&s->types, 30 /*OpTypeStruct*/, stereo ? 9 : 8, sm); }
 	INS(&s->decos, SpvOpDecorate, sa_struct, SpvDecorationBlock);
 	INS(&s->decos, SpvOpMemberDecorate, sa_struct, 0, SpvDecorationOffset, 0);
 	INS(&s->decos, SpvOpMemberDecorate, sa_struct, 1, SpvDecorationOffset, 1024);
@@ -2252,6 +2268,7 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 	INS(&s->decos, SpvOpMemberDecorate, sa_struct, 4, SpvDecorationOffset, 1184);
 	INS(&s->decos, SpvOpMemberDecorate, sa_struct, 5, SpvDecorationOffset, 1200);
 	INS(&s->decos, SpvOpMemberDecorate, sa_struct, 6, SpvDecorationOffset, 1456);
+	if (stereo) INS(&s->decos, SpvOpMemberDecorate, sa_struct, 7, SpvDecorationOffset, 1520);
 	g.var_sa = global_var(s, t_ptr(s, SpvStorageUniform, sa_struct), SpvStorageUniform, 0);
 	INS(&s->decos, SpvOpDecorate, g.var_sa, SpvDecorationDescriptorSet, (uint32_t)(g.is_fragment ? 3 : 1));
 	INS(&s->decos, SpvOpDecorate, g.var_sa, SpvDecorationBinding, 0);
