@@ -234,7 +234,7 @@ static void present_scene_wait(uint32_t base) {
 		plat_sleep_ns(100000);
 	}
 }
-void gfx_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pitch, uint32_t format) {
+void gfx_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pitch, uint32_t format, float book_hud_scale) {
 	usse_frame_tick();
 	if (gpu_backend()) present_scene_wait(base);
 	if (gpu_backend() && readback_prewait()) {
@@ -247,7 +247,14 @@ void gfx_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pitch,
 	LOCKED(
 		gfxcap_present(base, width, height, pitch, format);
 		gfxcov_present(format);
-		if (gpu_backend()) gfx_gpu_present(base, width, height, pitch, format);
+		if (gpu_backend()) {
+			gfx_gpu_book_hud_scale(book_hud_scale);
+			gfx_gpu_present(base, width, height, pitch, format);
+		}
 		else gfx_soft_present(base, width, height, pitch, format));
 	if (m) metrics_add_render(now_us() - t0);
+}
+int gfx_book_hud_touch_y(int x, int y) {
+	if (gpu_backend()) LOCKED(y = gfx_gpu_book_hud_touch_y(x, y));
+	return y;
 }

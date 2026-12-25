@@ -11,6 +11,8 @@ the game. Setup never downloads it for you.
 
 **[Windows VR preview](#windows-vr-preview)** — Try the floating stereo screen on Quest 3 with Virtual Desktop, or test SteamVR with a copy of your save.
 
+**New in v0.3.38** — [16:10 HUD proportions and a larger F10 menu at 4K](#startup-resolution).
+
 **New in v0.3.37** — [Two crash fixes for the Butcher encounter](releases/RELEASE-NOTES-v0.3.37.md) on US 1.01.
 
 **v0.3.36** — The game [matches your display by default](#startup-resolution), with saved 16:10 windowed presets and brighter controls in Setup, the launcher, and the F10 menu.
@@ -141,6 +143,8 @@ SteamVR should work with compatible headsets. Reports from other Quest models an
 The choice is saved per installation. Set it in Setup or the installed launcher under **Game resolution**, or change it in the game under **F10 → Display → Output resolution** or **View → Resolution**.
 
 In **F10 → Display**, **Aspect ratio → Auto** opens up the camera vertically at 16:10. Choose **16:10** to force that framing, or **Original** for the original camera. Use **Render scale** to adjust how finely the game draws the scene.
+
+**HUD proportions → 16:10** keeps gameplay icons and text in proportion while using the taller view. It's on by default. Choose **Stretched** to use the previous HUD layout. The F10 menu scales with the window and is about 2.5 times larger at 4K.
 
 To add these controls to an existing installation, put the new Setup in your install folder beside **Game** and **Saves**. Open Setup, choose **Update this install**, and rebuild in the same folder using your game files and any update or DLC you already use. Setup preserves the saves and settings in that folder.
 

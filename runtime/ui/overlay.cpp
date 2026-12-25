@@ -117,6 +117,8 @@ static std::atomic<bool> g_quit_card;             /* the quit card is (overlay_q
 static std::atomic<int> g_layout_ask, g_layout_answer;   /* the layout card: asked, and its answer (1 touch, 2 PS TV) */
 static bool g_layout_card, g_layout_remember;
 static bool is_book_of_memories();
+static ImGuiStyle g_base_style;
+static float g_menu_scale = 1.0f;
 
 int overlay_init(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTextureFormat color_fmt) {
 	if (!device) return 0;
@@ -131,6 +133,8 @@ int overlay_init(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTextureFormat
 		depends on a DPI scale the headless path never sets, and picks a degenerate (zero-size) one */
 	ui::apply(15.0f, 1.0f);     /* the launcher's look (ui_theme.h), a point smaller: the menu sits over a 960x544 game */
 	if (is_book_of_memories()) book_ui::apply_controls(1.0f);
+	g_base_style = ImGui::GetStyle();
+	g_menu_scale = 1.0f;
 	g_has_window = window != nullptr; g_window = window;
 	if (g_has_window && !ImGui_ImplSDL3_InitForSDLGPU(window)) { ImGui::DestroyContext(g_ctx); g_ctx = nullptr; return 0; }
 	ImGui_ImplSDLGPU3_InitInfo info = {};
@@ -492,6 +496,13 @@ static void page_display(void) {
 			settings_save();
 		}
 		if (v == 0) ImGui::TextDisabled("%s", window_book_vertical_projection() < 1.0f ? "16:10 active" : "Original framing");
+		ui::row("HUD proportions", "Keep gameplay icons and text in proportion at 16:10, or stretch them with the picture.");
+		static const char *const hud_names[] = {"16:10##bookhud", "Stretched##bookhud"};
+		int hud = settings_int("book_hud_16_10", 1) ? 0 : 1;
+		if (ui::segmented(hud_names, 2, &hud)) {
+			settings_set_own("book_hud_16_10", hud ? "0" : "1");
+			settings_save();
+		}
 	}
 	ui::row("Render scale", "How finely the game draws the scene. Higher values are sharper and use more GPU power.");
 	{	int rs = gfx_gpu_render_scale_wanted(), mx = gfx_gpu_render_scale_max(), v = rs - 1;   /* (a pick shows at once: it applies at the game's next scene) */
@@ -860,7 +871,8 @@ static void build_ui(void) {
 		} else if (on || hov) {
 			dl->AddRectFilled(p, end, ui::u32(on ? ui::card_hi : ui::card), rounding);
 		}
-		if (on) dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.22f), ImVec2(p.x + 3, p.y + h * 0.78f), ui::u32(book ? book_ui::focus : ui::accent), 2);
+		if (on) dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.22f), ImVec2(p.x + em * 0.2f, p.y + h * 0.78f),
+		                          ui::u32(book ? book_ui::focus : ui::accent), em * (2.0f / 15.0f));
 		dl->AddText(ImVec2(p.x + em * 0.9f, p.y + (h - ImGui::GetTextLineHeight()) * 0.5f), ui::u32(book ? book_ui::ink : on ? ui::text : ui::muted), g_tab_names[i]);
 		ImGui::PopID();
 	}
@@ -1547,6 +1559,20 @@ static void build_closed(void) {
  * whether the SDL3 platform backend supplies DisplaySize/DeltaTime/mouse (interactive) or this
  * function sets them itself from the caller's w/h/dt_s (headless: see this file's own header
  * comment on the render paths). A frame that drew nothing (the bar away, no HUD) costs no render pass. */
+static void update_menu_scale(const ImGuiIO &io, bool pause_menu) {
+	/* Keep the existing size on smaller windows and reach 2.5× at 3840×2160.
+	 * Use the shorter relative side so a wide but short window still fits. */
+	float scale = pause_menu && is_book_of_memories()
+		? fmaxf(1.0f, fminf(io.DisplaySize.x / 1536.0f, io.DisplaySize.y / 864.0f)) : 1.0f;
+	float font_size = ceilf(g_base_style.FontSizeBase * scale);
+	scale = font_size / g_base_style.FontSizeBase;
+	if (scale == g_menu_scale) return;
+	g_menu_scale = scale;
+	ImGuiStyle &style = ImGui::GetStyle();
+	style = g_base_style;
+	style.ScaleAllSizes(scale);
+	style.FontSizeBase = font_size;
+}
 static void render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint32_t w, uint32_t h, double dt_s, bool have_window, void (*build)(void) = build_ui) {
 	if (!g_ctx || !w || !h) return;
 	ImGui::SetCurrentContext(g_ctx);
@@ -1564,6 +1590,7 @@ static void render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint
 		io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
 		io.DeltaTime = dt_s > 0 ? (float)dt_s : 1.0f / 60.0f;
 	}
+	update_menu_scale(io, build == build_ui);
 	ImGui::NewFrame();
 	g_mouse_captured = io.WantCaptureMouse;   /* (computed by NewFrame from where the pointer was: the bar, a menu, the tab) */
 	build();

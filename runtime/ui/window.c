@@ -40,6 +40,7 @@
 #include <unistd.h>
 #include "rt.h"
 #include "hle.h"
+#include "gfx.h"
 #include "metrics.h"
 #include "settings.h"
 #include "overlay.h"
@@ -611,6 +612,10 @@ static int book_in_play(uint64_t frame) {
 	uint64_t seen = __atomic_load_n(&book_view_frame, __ATOMIC_RELAXED);
 	return seen && frame - seen <= 4 && !overlay_is_open() && !overlay_dialog_active();
 }
+float window_book_hud_projection(void) {
+	float scale = window_book_vertical_projection();
+	return scale < 1.0f && book_in_play(display_frames()) ? scale : 1.0f;
+}
 static int last_touch_key[2];   /* the input behind each panel's latest contact (window_last_touch_key) */
 int window_last_touch_key(int port) { return last_touch_key[port & 1]; }
 int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
@@ -625,6 +630,9 @@ int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
 	for (int i = 0; i < TP_FINGERS; i++) if (tp_down[i] && tp_port[i] == port) { ADD(10 + i, tp_x[i], tp_y[i]); if (hold_due(&hold_tp[i])) tp_down[i] = 0; }
 	for (int i = 0; i < ST_FINGERS; i++) if (st_down[i] && st_port[i] == port) { ADD(20 + i, st_x[i], st_y[i]); if (hold_due(&hold_st[i])) st_down[i] = 0; }   /* (a touchscreen's fingers: keys 20+) */
 	if (port == 0) {
+		if (n && window_book_hud_projection() < 1.0f && settings_int("book_hud_16_10", 1))
+			for (int i = 0; i < n; i++)
+				if (keys[i] != 4 && keys[i] != 5 && keys[i] != 6) ys[i] = gfx_book_hud_touch_y(xs[i], ys[i]);
 		uint64_t start = __atomic_load_n(&book_heal_frame, __ATOMIC_RELAXED);
 		if (start) {
 			uint64_t frame = display_frames();

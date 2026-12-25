@@ -206,7 +206,9 @@ static void h_set_frame_buf(Cpu *c) {
 	  static int ptrace = -1; if (ptrace < 0) ptrace = getenv("RECOMP_PRESENT_TRACE") != 0;   /* RECOMP_PRESENT_TRACE=1: each present's distance from the one before (the cadence the window gets) */
 	  static uint64_t plast; uint64_t pnow = raw_us(); if (ptrace && plast) fprintf(stderr, "    present: +%.1f ms (set +%.1f ms)\n", (pnow - plast) / 1e3, hitch_dur / 1e3); plast = pnow; }
 	int b = sched_block_begin();   /* presenting is the display hardware's work: no run slot meanwhile (RECOMP_SCHED) */
-	gfx_present(RD32(A0 + 4), RD32(A0 + 16), RD32(A0 + 20), RD32(A0 + 8), RD32(A0 + 12));
+	extern float window_book_hud_projection(void);
+	float hud_scale = window_book_hud_projection();
+	gfx_present(RD32(A0 + 4), RD32(A0 + 16), RD32(A0 + 20), RD32(A0 + 8), RD32(A0 + 12), hud_scale);
 	if (b) sched_block_end();
 	stallprof_present();
 	{ extern void waitstats_present(void); waitstats_present(); }   /* (RECOMP_WAIT_STATS) */

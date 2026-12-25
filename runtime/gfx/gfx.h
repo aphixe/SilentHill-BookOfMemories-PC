@@ -217,7 +217,8 @@ static inline void gfx_prim_tri(uint32_t prim, uint32_t t, uint32_t pos[3]) {
 void gfx_begin_scene(const GfxTarget *t);
 void gfx_draw(const GfxDraw *d);
 void gfx_end_scene(void);
-void gfx_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pitch, uint32_t format);
+void gfx_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pitch, uint32_t format, float book_hud_scale);
+int gfx_book_hud_touch_y(int x, int y);
 void gfx_frame_queued(void);   /* sceGxmDisplayQueueAddEntry, on the game's thread: its frame is done (the motion vectors' frame boundary) */
 void gfx_shader_prep_tick(void);   /* the window's loop while the game is paused: the shader warm-up steps on (gfx_gpu.c's shader prep card) */
 void gfx_sync_to_guest(void);   /* the active backend's render targets written back to guest memory */
@@ -239,6 +240,8 @@ void gfx_gpu_shader_prep_tick(void);
 int gfx_gpu_shader_prep(int *done, int *total, double *eta_s);   /* the shader prep card's state for the overlay: no lock needed */
 void gfx_gpu_shader_prep_skip(void);
 void gfx_gpu_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pitch, uint32_t format);
+void gfx_gpu_book_hud_scale(float scale);
+int gfx_gpu_book_hud_touch_y(int x, int y);
 int gfx_gpu_readbacks_due(void **fences, int max);   /* under the renderer lock, right before present: the fences of the readbacks present would wait for, pinned for the caller (gfx_gpu.c) */
 void gfx_gpu_readbacks_wait(void **fences, int n);   /* with the lock released: wait for them -- the presenting thread pacing itself to the GPU, not renderer time */
 void gfx_gpu_sync_all(void);   /* every GPU render target written back to guest memory */

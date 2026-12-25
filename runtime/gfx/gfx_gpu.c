@@ -2822,6 +2822,26 @@ static volatile uint32_t presented_ring[4], presented_n;
 static int scene_hud;               /* this scene's target has been presented: its 2D draws are the HUD */
 static int hud_mode_cur = 2;        /* 0 stretch, 1 16:9, 2 edges: settings "hud_layout", read at each present */
 static uint32_t n_hud_draws; static uint64_t t_hud;
+enum { HUD_NONE, HUD_HORIZONTAL, HUD_BOOK_VERTICAL };
+static float book_hud_y = 1.0f;
+typedef struct { float left, top, right, bottom, scale, offset; } BookHudRegion;
+static BookHudRegion book_hud_pending[128], book_hud_visible[128];
+static int book_hud_pending_count, book_hud_visible_count;
+void gfx_gpu_book_hud_scale(float scale) {
+	book_hud_y = scale < 1.0f && settings_int("book_hud_16_10", 1) ? scale : 1.0f;
+	book_hud_visible_count = book_hud_y < 1.0f ? book_hud_pending_count : 0;
+	memcpy(book_hud_visible, book_hud_pending, (size_t)book_hud_visible_count * sizeof *book_hud_visible);
+	book_hud_pending_count = 0;
+}
+int gfx_gpu_book_hud_touch_y(int x, int y) {
+	const float u = x / 1920.0f, v = y / 1088.0f;
+	for (int i = book_hud_visible_count - 1; i >= 0; i--) {
+		const BookHudRegion *r = &book_hud_visible[i];
+		if (u >= r->left && u <= r->right && v >= r->top && v <= r->bottom)
+			return (int)fminf(1087, fmaxf(0, (v - r->offset) / r->scale * 1088));
+	}
+	return y;
+}
 static void hud_note_present(uint32_t base) {
 	for (int i = 0; i < 4; i++) if (presented_ring[i] == base) goto mode;
 	presented_ring[presented_n++ & 3] = base;
@@ -2864,6 +2884,20 @@ static int hud_classify(const GfxDraw *d, float out[4]) {   /* 1: a HUD draw, it
 	static int log = -1; if (log < 0) log = getenv("RECOMP_HUD_LOG") != 0;
 	if (log) fprintf(stderr, "    hud: vprog %#x %u verts %s x %.3f..%.3f y %.3f..%.3f w %.3f..%.3f\n", d->vprog, d->count, !ok ? "no bounds" : hud ? "HUD" : "not HUD", b[0], b[1], b[2], b[3], b[4], b[5]);
 	if (hud) memcpy(out, b, 4 * sizeof(float));
+	return hud;
+}
+/* The gameplay HUD uses an orthographic viewport over the taller camera. */
+static int book_hud_draw(const GfxDraw *d, float out[4]) {
+	uint64_t t0 = us_now();
+	float b[6];
+	int ok = gfx_draw_clip_bounds(d, 16, b);
+	t_hud += us_now() - t0;
+	int hud = ok && b[4] > 0.999f && b[5] < 1.001f &&
+	          b[1] - b[0] < 1.8f && b[3] - b[2] < 1.8f;
+	if (hud) memcpy(out, b, 4 * sizeof(float));
+	static int log = -1; if (log < 0) log = getenv("RECOMP_HUD_LOG") != 0;
+	if (log && ok) fprintf(stderr, "    book hud: vprog %#x %u verts %s viewport %d x %.3f..%.3f y %.3f..%.3f w %.3f..%.3f\n",
+		d->vprog, d->count, hud ? "HUD" : "other", !d->viewport_disabled, b[0], b[1], b[2], b[3], b[4], b[5]);
 	return hud;
 }
 /* ---- screen-space ambient occlusion (ssao.c) on a game's main 3D scene, named by its RUN_ENV: RECOMP_SSAO=<colour
@@ -4753,7 +4787,7 @@ static char fm_tag[320];   /* RECOMP_GPU_FENCE_TRACE: the tag of the next fence 
 static void hud_layout(void) {
 	const float k = window_aspect_widen();
 	int idx[256], n = 0;
-	for (int i = 0; i < batch.n && n < 256; i++) if (batch.d[i].hud) idx[n++] = i;
+	for (int i = 0; i < batch.n && n < 256; i++) if (batch.d[i].hud == HUD_HORIZONTAL) idx[n++] = i;
 	if (!n || k < 1.01f) return;
 	int par[256]; float g[256][4];
 	for (int a = 0; a < n; a++) {   /* containment: the largest earlier draw holding 60% of this one's box -- a panel's contents
@@ -6475,7 +6509,12 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		batch.clear_ds = ds_clear; batch.clear_z = scene_target.ds_data ? scene_target.ds_background_depth : 1.0f; batch.clear_s = scene_target.ds_data ? scene_target.ds_background_stencil : 0;
 	}
 	b->pipe = pipe; b->stencil_ref = d->stencil_ref; b->indexed = indexed; b->nsbuf = vs->nldst || vs_layout_uniform() ? 2 : 1; b->ntsb = ntsb; b->qslot = -1;
-	b->hud = scene_hud && d->viewport_set && !d->viewport_disabled && vp2.w > 0 && hud_classify(d, b->hud_b);   /* the HUD at its native shape (hud_layout, at the flush) */
+	if (scene_hud && vp2.w > 0 && vp2.h > 0) {
+		if (d->viewport_set && !d->viewport_disabled) {
+			if (book_hud_y < 1.0f && book_hud_draw(d, b->hud_b)) b->hud = HUD_BOOK_VERTICAL;
+			else if (hud_classify(d, b->hud_b)) b->hud = HUD_HORIZONTAL;
+		}
+	}
 	if (b->hud) disp_note(DISP_HUD);
 	b->mv = 0;
 	TargetEntry *mvt = lit_after ? (TargetEntry *)mv_main_entry : scene_entry;   /* (whose motion target: the main target's for a deferred renderer's later surfaces) */
@@ -6497,6 +6536,28 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	}
 	if (fetch_ev >= 0 && !b->hud) fetch_narrow(d, vs, &batch.ev[fetch_ev], vw, sx0, sy0, sx1, sy1);
 	b->vp = vp2; b->sc = (SDL_Rect){ sx0 * scene_sx, sy0 * scene_sy, (sx1 - sx0) * scene_sx, (sy1 - sy0) * scene_sy };
+	if (b->hud == HUD_BOOK_VERTICAL) {
+		float width = (float)vw * scene_sx, height = (float)scene_entry->height * scene_sy;
+		float left = vp2.x + (b->hud_b[0] + 1.0f) * 0.5f * vp2.w;
+		float right = vp2.x + (b->hud_b[1] + 1.0f) * 0.5f * vp2.w;
+		float y0 = vp2.y + (1.0f - b->hud_b[3]) * 0.5f * vp2.h;
+		float y1 = vp2.y + (1.0f - b->hud_b[2]) * 0.5f * vp2.h;
+		float center = 0.5f * (y0 + y1) / height;
+		float anchor = center < 0.35f ? 0.0f : center > 0.65f ? 1.0f : 0.5f;
+		float offset = anchor * (1.0f - book_hud_y) * height;
+		if (book_hud_pending_count < sizeof book_hud_pending / sizeof *book_hud_pending) {
+			BookHudRegion *r = &book_hud_pending[book_hud_pending_count++];
+			*r = (BookHudRegion){left / width, (offset + y0 * book_hud_y) / height,
+			                    right / width, (offset + y1 * book_hud_y) / height, book_hud_y, offset / height};
+		}
+		b->vp.y = offset + b->vp.y * book_hud_y;
+		b->vp.h *= book_hud_y;
+		int top = (int)floorf(offset + b->sc.y * book_hud_y);
+		int bottom = (int)ceilf(offset + (b->sc.y + b->sc.h) * book_hud_y);
+		b->sc.y = top;
+		b->sc.h = bottom - top;
+		n_hud_draws++;
+	}
 	if (b->mv) { const float ex = fmaxf(vp2.x, vp2.x + vp2.w), ey = fmaxf(vp2.y, vp2.y + vp2.h); if (ex > mvt->mv_ew) mvt->mv_ew = ex; if (ey > mvt->mv_eh) mvt->mv_eh = ey; }   /* (the scene's extent in its motion target: fgv_snapshot) */
 	if (mv_jit_scene && !b->hud) { b->vp.x += mv_jx; b->vp.y += mv_jy; mv_jit_draws++; }   /* (M3 jitter: the motion pass draws with the same viewport, its depth test agrees) */
 	else if (!b->hud && composite_mesh(d, pipe)) { float jx, jy; mv_jitter(mv_qframe, &jx, &jy); b->vp.x += jx; b->vp.y += jy; mv_jit_draws++; }
