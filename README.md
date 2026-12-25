@@ -120,7 +120,7 @@ tools, the firmware and everything else it no longer needs.
 
 ## Windows VR preview
 
-VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.37-vr.1)
+VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.38-vr.1)
 
 ### Quest 3 with Virtual Desktop
 
