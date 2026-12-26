@@ -11,7 +11,11 @@ the game. Setup never downloads it for you.
 
 **[Windows VR preview](#windows-vr-preview)** — Try the floating stereo screen on Quest 3 with Virtual Desktop, or test SteamVR with a copy of your save.
 
-**New in v0.3.38** — [16:10 HUD proportions and a larger F10 menu at 4K](#startup-resolution).
+**[v0.3.39 quicker loading](releases/RELEASE-NOTES-v0.3.39.md)** — Rebuild US 1.01 with the new Setup. In one local test, Zone 7 loaded in 10.74 seconds, down from 67.92.
+
+**Help wanted with the Zone 7 Butcher crash** — [Testing guide and AI prompt](docs/Butcher.md) · [Share results on #17](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/17)
+
+**v0.3.38** — [16:10 HUD proportions and a larger F10 menu at 4K](#startup-resolution).
 
 **New in v0.3.37** — [Two crash fixes for the Butcher encounter](releases/RELEASE-NOTES-v0.3.37.md) on US 1.01.
 
