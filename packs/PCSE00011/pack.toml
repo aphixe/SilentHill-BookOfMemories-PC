@@ -20,6 +20,8 @@ IHOOKS = "0x8128569a:book_aspect 0x81436358:sh_bounds_active 0x813aa8a8:sh_comma
 GAME_ADDRS = "empty_listener_lr=0x8118edff hand_release_lr=0x810165a5 pool_cleanup_lr=0x814d1931 optional_clear_lr=0x813d2579 optional_render_lr=0x8121f8ff optional_render_second_lr=0x8121f919 disable_notify_lr=0x8122a1b7 optional_query_lr=0x813cddbb optional_query_bad_target=0x7ef80000 type_query_lr=0x8131feb7 object_cleanup_callback_lr=0x8112f219 object_transform_lr=0x81130369 local_player=0x81f8d8b8 attributes=0x18638 wallet=0x18628 backpack=0x18820 power_attacks=0x81bee7b9 artifacts=0x8178a8b0 attribute_targets=0x816a8c88 hands=0x17864 condition=0x664 karma=0x17930 hud=0x81bedbb8 karma_display=0x811aa8fc health=0x17914 music_fn=0x8134cece music_name=0x815b1c08 audio_manager=0x816b108c logo_active=0x8178e214 render_depth=0x816aaa34 render_owner=0x81d214e0 loading_texture=0x81bea77c loading_stop=0x816a9d28 gfx_context=0x816aff44 vertex_slot=0x81d898c4 fragment_slot=0x81d898c8"
 
 [versions."1.01"]
+# Repeated POD opens dominate loading. Retain a short wait for texture loading.
+RUN_ENV = "RECOMP_IO_OPEN_DELAY_MS=2 RECOMP_SHADER_PREDICT=0 RECOMP_GPU_PACKED_F16=960x544"
 sha256 = "e42fa3ffeefad73a292b760044bc01e6ef6fbbe549f0c6878de0b9f0201fcc98"
 status = "supported"
 HOOKS = "0x811ad024:sh_logo_thread 0x8128f738:sh_render_gate 0x8128fece:sh_render_gate 0x8128eadc:sh_render_gate 0x8128ebb2:sh_render_gate 0x8128f8b2:sh_render_gate 0x81293a64:guard_sh_packet 0x81238ce8:guard_sh_material 0x811ad1c8:sh_loading_end 0x81258816:sh_t_cache 0x81258382:sh_t_uncache 0x811acca6:sh_t_prep 0x811ad234:sh_t_start 0x811ac5ca:sh_t_thread 0x8133b8b2:sh_type_compare"
