@@ -95,6 +95,7 @@ void window_pixel_size(uint32_t *w, uint32_t *h);
 int window_aspect_supported(void);
 float window_aspect_widen(void);
 float window_book_vertical_projection(void);
+int window_book_slot_points(float *, float *, float *);
 /* metrics.c: the F1 overlay's level, direct (not just cycling) and F1's cycle, and the live fps for the Performance page */
 int metrics_osd_level(void); void metrics_osd_set(int level); void metrics_osd_cycle(void);
 double metrics_fps(void);
@@ -209,6 +210,7 @@ extern "C" { int window_key_action(SDL_Keycode); int window_kb_count(void); cons
 static const char *pad_input_label(int in);   /* (below, with pad_names) */
 /* the Controls page's name for a controller action: the keyboard table's own words, then the four a keyboard has no use for */
 static const char *pad_action_label(int a) {
+	if (a>=PBA_SLOT1) return window_kb_label(window_kb_count()-5+a-PBA_SLOT1);
 	static const char *const extra[6] = {"Front touch cursor (PS TV: L2)", "Rear touch cursor (PS TV: R2)", "PS TV: L3", "PS TV: R3 (also recentres the gyro)", "Toggle mouse look", "Quick heal"};
 	return a >= PBA_L2 ? extra[a - PBA_L2] : window_kb_label(a + 4);
 }
@@ -387,6 +389,10 @@ static const char *heal_pad_label() {
 	static char combo[80];
 	snprintf(combo, sizeof combo, "%s + %s", pad_input_label(left), pad_input_label(right));
 	return combo;
+}
+static void book_backpack_options(void) {
+    book_camera_option("Show backpack shortcuts","book_slot_labels",1);
+    book_camera_option("Mouse wheel selects weapons","book_wheel_weapons",1);
 }
 static void book_quick_heal_option(void) {
 	char label[128];
@@ -832,7 +838,9 @@ static void page_controls(void) {
 			book_stick_slider(-FLT_MIN);
 			ui::row("Invert Y", "Flip vertical right-stick movement in third-person view.");
 			book_camera_option("Invert right stick Y", "book_invert_y");
-			ui::row("Quick heal", "Tap the health pack in the open backpack. Change the shortcut below under Buttons.");
+			ui::row("Backpack", "With the bag open, 1-4 tap the bottom row and 5 taps the upper weapon. Wheel up selects 5 and down selects 1. Remap below under Buttons.");
+            book_backpack_options();
+            ui::row("Quick heal", "Tap the health pack in the open backpack. Change the shortcut below under Buttons.");
 			book_quick_heal_option();
 			ui::row("Camera shortcuts", "L3 switches cameras. R3 resets the view. Hold LB with L3 or RB with R3 to lock touch cursors.");
 			book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
@@ -1114,6 +1122,7 @@ static void menu_controls(void) {
 		book_camera_option("Invert right stick Y", "book_invert_y");
 		book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
 		book_quick_heal_option();
+		book_backpack_options();
 		bool look = settings_int("mouse_look", 1) != 0;
 		if (ImGui::Checkbox("Mouse look", &look)) {
 			settings_set_int("mouse_look", look);
@@ -1309,8 +1318,30 @@ static const OverlayMark *g_marks; static int g_nmarks;
 static float g_rear[4];   /* the rear panel's rows on the picture, in window points (x, y, w, h); w 0: none */
 static char g_osd[7][40]; static int g_nosd;   /* the overlay's lines this frame (metrics_osd_lines) */
 int overlay_draws_hud(void) { return g_ctx && g_has_window; }
+static void book_slot_labels(ImDrawList *dl) {
+    if (g_intro || !is_book_of_memories() || !settings_int("book_slot_labels",1)) return;
+    float xs[5],ys[5],h;
+    if (!window_book_slot_points(xs,ys,&h)) return;
+    for (int i=0;i<5;i++) {
+        float x=xs[i], y=ys[i];
+        int pad=window_pad_input(PBA_SLOT1+i);
+        const char *key=window_kb_key_name(window_kb_count()-5+i);
+        const char *label=pad>=0 && (!window_kbm_active() || !key || !*key) ? pad_input_label(pad) : key;
+        if (!label || !*label) continue;
+        ImFont *font=ImGui::GetFont();
+        float fs=h*.81f;
+        ImVec2 sz=font->CalcTextSizeA(fs,FLT_MAX,0,label);
+        if (sz.x>h*2.8f) { fs*=h*2.8f/sz.x; sz=font->CalcTextSizeA(fs,FLT_MAX,0,label); }
+        float w=fmaxf(h,sz.x+h*.4f);
+        ImVec2 a(roundf(x-w),roundf(y)), b(a.x+w,a.y+h);
+        dl->AddRectFilled(a,b,IM_COL32(20,14,31,235),h*.2f);
+        dl->AddRect(a,b,IM_COL32(197,162,255,240),h*.2f);
+        dl->AddText(font,fs,ImVec2(roundf(a.x+(w-sz.x)*.5f),roundf(a.y+(h-sz.y)*.5f)),IM_COL32_WHITE,label);
+    }
+}
 static void build_marks(void) {
 	ImDrawList *dl = g_intro ? ImGui::GetForegroundDrawList() : ImGui::GetBackgroundDrawList();   /* over the game's frame (LOAD), under the bar and its menus; over the touch card */
+	book_slot_labels(dl);
 	if (g_nosd) {   /* the overlay: a translucent dark panel at the top-left corner with the lines, as the bitmap version drew it (metrics.c); below the bar while that's down */
 		ImFont *font = ImGui::GetFont(); float fs = ImGui::GetFontSize() * 2.0f;   /* the embedded bitmap font at an integer multiple: crisp */
 		const float x = 8, y = 8 + g_bar_h * g_bar_vis, pad = 6, lh = fs + 2; float wmax = 0;

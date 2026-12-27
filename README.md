@@ -424,3 +424,9 @@ Much of this port's code and documentation was written with AI assistance.
 Open F10 → Display → HUD editor → Edit layout. Drag a group in the preview or select it from the list. Set its size from 50% to 150%. Health and weapon, karma, map and compass, and inventory each have independent positions and scales.
 
 Save layout enables the layout and stores it in Game/settings.ini alongside the existing settings. Resume gameplay to see the result. Turn off Use layout to keep your saved layout while returning to the default. On 16:10 displays choose 16:9 centered. The editor starts disabled. Group detection uses draw positions, so some scenes may behave differently.
+
+## Backpack shortcuts
+
+With the backpack open, use 1 for the lower weapon, 2 for ammo, 3 for health, 4 for repair and 5 for the upper weapon. Scroll up for the upper weapon or down for the lower one. The wheel skips supplies. The game decides whether the item is available. Closing the backpack restores the normal attack bindings.
+
+Under F10 > Controls > Buttons, change the five Backpack keyboard or controller bindings. Badges follow the inventory layout and show the active controller binding when available, otherwise the keyboard key. Under Controls, turn off Show backpack shortcuts to hide badges or Mouse wheel selects weapons to disable scrolling.
