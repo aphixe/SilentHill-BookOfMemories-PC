@@ -31,6 +31,7 @@
 #include "guestwatch.h"
 #include "metrics.h"
 #include "settings.h"
+#include "book_layout.h"
 #include "ssao.h"
 #include "book_vr.h"
 #ifdef _WIN32
@@ -2857,12 +2858,17 @@ static int scene_hud;               /* this scene's target has been presented: i
 static int hud_mode_cur = 2;        /* 0 stretch, 1 16:9, 2 edges: settings "hud_layout", read at each present */
 static uint32_t n_hud_draws; static uint64_t t_hud;
 enum { HUD_NONE, HUD_HORIZONTAL, HUD_BOOK_VERTICAL };
+static BookLayout book_custom_layout;
+static int book_custom;
+extern int window_book_custom_hud(void);
 static float book_hud_y = 1.0f;
 static int book_hud_centered;
 typedef struct { float left, top, right, bottom, scale, offset; } BookHudRegion;
 static BookHudRegion book_hud_pending[128], book_hud_visible[128];
 static int book_hud_pending_count, book_hud_visible_count;
 void gfx_gpu_book_hud_scale(float scale) {
+	book_custom = window_book_custom_hud();
+	if (book_custom) book_custom_layout = book_read_layout();
 	book_hud_y = scale;
 	book_hud_centered = scale == 0.9f; /* exact centered scale from window_book_hud_projection */
 	book_hud_visible_count = book_hud_y < 1.0f ? book_hud_pending_count : 0;
@@ -6672,7 +6678,7 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	b->pipe = pipe; b->stencil_ref = d->stencil_ref; b->indexed = indexed; b->nsbuf = vs->nldst || vs_layout_uniform() ? 2 : 1; b->ntsb = ntsb; b->qslot = -1;
 	if (scene_hud && vp2.w > 0 && vp2.h > 0) {
 		if (d->viewport_set && !d->viewport_disabled) {
-			if (book_hud_y < 1.0f && book_hud_draw(d, b->hud_b)) b->hud = HUD_BOOK_VERTICAL;
+			if ((book_custom || book_hud_y < 1.0f) && book_hud_draw(d, b->hud_b)) b->hud = HUD_BOOK_VERTICAL;
 			else if (hud_classify(d, b->hud_b)) b->hud = HUD_HORIZONTAL;
 		}
 	}
@@ -6706,7 +6712,7 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		float center = 0.5f * (y0 + y1) / height;
 		float anchor = book_hud_centered ? 0.5f : center < 0.35f ? 0.0f : center > 0.65f ? 1.0f : 0.5f;
 		float offset = anchor * (1.0f - book_hud_y) * height;
-		if (!book_hud_centered && book_hud_pending_count < sizeof book_hud_pending / sizeof *book_hud_pending) {
+		if (!book_custom && !book_hud_centered && book_hud_pending_count < sizeof book_hud_pending / sizeof *book_hud_pending) {
 			BookHudRegion *r = &book_hud_pending[book_hud_pending_count++];
 			*r = (BookHudRegion){left / width, (offset + y0 * book_hud_y) / height,
 			                    right / width, (offset + y1 * book_hud_y) / height, book_hud_y, offset / height};
@@ -6717,6 +6723,28 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		int bottom = (int)ceilf(offset + (b->sc.y + b->sc.h) * book_hud_y);
 		b->sc.y = top;
 		b->sc.h = bottom - top;
+		if (book_custom && right-left < width*.58f) {
+			/* Translate and scale each draw and its clip about the same group origin. */
+			/* The minimap texture includes transparent padding beyond the
+			 * bottom edge, so its midpoint may lie completely off-screen. */
+			int map_layer=left < width*.25f && y0>height*.45f && y1>height && y1-y0>height*.55f;
+			float u=fminf(1.f,fmaxf(0.f,(left+right)*.5f/width));
+			float v=fminf(1.f,fmaxf(0.f,center));
+			int i=map_layer ? 2 : y1-y0<height*.55f ? book_group(u,v) : -1;
+			if (i>=0) {
+				BookBox box=book_boxes[i];
+				float k=book_custom_layout.pct[i]*.01f;
+				float dx=(book_custom_layout.x[i]+(1-k)*box.x)*.001f*width;
+				float dy=(book_custom_layout.y[i]+(1-k)*box.y)*.001f*height*book_hud_y+(1-k)*offset;
+				b->vp.x=k*b->vp.x+dx; b->vp.y=k*b->vp.y+dy;
+				b->vp.w*=k; b->vp.h*=k;
+				int x=book_limit((int)floorf(k*b->sc.x+dx),0,(int)width);
+				int y=book_limit((int)floorf(k*b->sc.y+dy),0,(int)height);
+				b->sc.w=book_limit((int)ceilf(k*(b->sc.x+b->sc.w)+dx),x,(int)width)-x;
+				b->sc.h=book_limit((int)ceilf(k*(b->sc.y+b->sc.h)+dy),y,(int)height)-y;
+				b->sc.x=x; b->sc.y=y;
+			}
+		}
 		n_hud_draws++;
 	}
 	if (b->mv) { const float ex = fmaxf(vp2.x, vp2.x + vp2.w), ey = fmaxf(vp2.y, vp2.y + vp2.h); if (ex > mvt->mv_ew) mvt->mv_ew = ex; if (ey > mvt->mv_eh) mvt->mv_eh = ey; }   /* (the scene's extent in its motion target: fgv_snapshot) */
