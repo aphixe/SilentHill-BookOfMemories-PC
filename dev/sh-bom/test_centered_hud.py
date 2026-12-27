@@ -1,0 +1,74 @@
+"""Exercise the actual Book HUD, presentation and touch functions without a display."""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+
+window = Path("runtime/ui/window.c").read_text(encoding="utf8")
+gpu = Path("runtime/gfx/gfx_gpu.c").read_text(encoding="utf8")
+
+
+def extract(text, start, end):
+    i = text.index(start)
+    return text[i:text.index(end, i)]
+
+
+source = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+enum { ASPECT_FIT, ASPECT_STRETCH, ASPECT_FILL };
+static int aspect_mode, mode = -1, tall = 1;
+static int settings_int(const char *key, int fallback) {
+    assert(!strcmp(key, "book_hud_16_10"));
+    return mode < 0 ? fallback : mode;
+}
+static uint64_t display_frames(void) { return 100; }
+static float window_book_vertical_projection(void) { return tall ? 1.6f/(960.f/544.f) : 1; }
+static float window_aspect_widen(void) { return 1; }
+static int overlay_is_open(void) { return 0; }
+static int overlay_dialog_active(void) { return 0; }
+"""
+source += extract(window, "static uint64_t book_view_frame;", "/* the mouse (window points)")
+source += extract(window, "static int book_in_play(", "static int last_touch_key")
+source += extract(gpu, "static float book_hud_y =", "static void hud_note_present(")
+source += r"""
+static void check_rect(int width, int height, int top) {
+    float sx, sy, sw, sh, x, y, w, h;
+    present_rect(width, height, 960, 544, &sx,&sy,&sw,&sh,&x,&y,&w,&h);
+    assert(fabsf(x)<.01f && fabsf(y-top)<.01f);
+    assert(fabsf(w-width)<.01f && fabsf(h-height+2*top)<.01f);
+    assert(!sx && !sy && sw==960 && sh==544);
+}
+int main(void) {
+    for (int k=2; k<=4; k++) {
+        book_view_frame=0;
+        check_rect(640*k,400*k,20*k);
+        assert(window_book_hud_projection()==1);
+        book_view_frame=99;
+        check_rect(640*k,400*k,0);
+        gfx_gpu_book_hud_scale(window_book_hud_projection());
+        assert(book_hud_centered && book_hud_y==.9f);
+        for(int y=0; y<1088; ++y) {
+            int shown=(int)roundf(544.f+(y-544.f)*.9f);
+            assert(abs(gfx_gpu_book_hud_touch_y(1600,shown)-y)<=1);
+        }
+    }
+    mode=1;
+    gfx_gpu_book_hud_scale(window_book_hud_projection());
+    assert(!book_hud_centered && book_hud_y==window_book_vertical_projection());
+    mode=0;
+    assert(window_book_hud_projection()==1);
+    tall=0; mode=2;
+    assert(window_book_hud_projection()==1 && !book_center_menu());
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp) / "hud.exe"
+    subprocess.run([os.getenv("CC", "gcc"), "-std=c11", "-x", "c", "-", "-o", exe, "-lm"],
+                   input=source, text=True, check=True)
+    subprocess.run([exe], check=True)
+print("HUD layout, menu bounds and touch round trips passed")

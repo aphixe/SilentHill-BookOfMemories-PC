@@ -2858,17 +2858,23 @@ static int hud_mode_cur = 2;        /* 0 stretch, 1 16:9, 2 edges: settings "hud
 static uint32_t n_hud_draws; static uint64_t t_hud;
 enum { HUD_NONE, HUD_HORIZONTAL, HUD_BOOK_VERTICAL };
 static float book_hud_y = 1.0f;
+static int book_hud_centered;
 typedef struct { float left, top, right, bottom, scale, offset; } BookHudRegion;
 static BookHudRegion book_hud_pending[128], book_hud_visible[128];
 static int book_hud_pending_count, book_hud_visible_count;
 void gfx_gpu_book_hud_scale(float scale) {
-	book_hud_y = scale < 1.0f && settings_int("book_hud_16_10", 1) ? scale : 1.0f;
+	book_hud_y = scale;
+	book_hud_centered = scale == 0.9f; /* exact centered scale from window_book_hud_projection */
 	book_hud_visible_count = book_hud_y < 1.0f ? book_hud_pending_count : 0;
 	memcpy(book_hud_visible, book_hud_pending, (size_t)book_hud_visible_count * sizeof *book_hud_visible);
 	book_hud_pending_count = 0;
 }
 int gfx_gpu_book_hud_touch_y(int x, int y) {
 	const float u = x / 1920.0f, v = y / 1088.0f;
+	if (book_hud_centered) {
+		float original = (v - 0.5f) / book_hud_y + 0.5f;
+		return (int)fminf(1087, fmaxf(0, original * 1088 + 0.5f));
+	}
 	for (int i = book_hud_visible_count - 1; i >= 0; i--) {
 		const BookHudRegion *r = &book_hud_visible[i];
 		if (u >= r->left && u <= r->right && v >= r->top && v <= r->bottom)
@@ -2920,14 +2926,16 @@ static int hud_classify(const GfxDraw *d, float out[4]) {   /* 1: a HUD draw, it
 	if (hud) memcpy(out, b, 4 * sizeof(float));
 	return hud;
 }
-/* The gameplay HUD uses an orthographic viewport over the taller camera. */
+/* Keep full-screen backdrops and scene composites full bleed. A single
+ * menu or minimap batch can span the width or height of the screen. */
 static int book_hud_draw(const GfxDraw *d, float out[4]) {
 	uint64_t t0 = us_now();
 	float b[6];
 	int ok = gfx_draw_clip_bounds(d, 16, b);
 	t_hud += us_now() - t0;
 	int hud = ok && b[4] > 0.999f && b[5] < 1.001f &&
-	          b[1] - b[0] < 1.8f && b[3] - b[2] < 1.8f;
+	          (book_hud_centered ? (b[1] - b[0] < 1.98f || b[3] - b[2] < 1.98f)
+	                             : (b[1] - b[0] < 1.8f && b[3] - b[2] < 1.8f));
 	if (hud) memcpy(out, b, 4 * sizeof(float));
 	static int log = -1; if (log < 0) log = getenv("RECOMP_HUD_LOG") != 0;
 	if (log && ok) fprintf(stderr, "    book hud: vprog %#x %u verts %s viewport %d x %.3f..%.3f y %.3f..%.3f w %.3f..%.3f\n",
@@ -6696,9 +6704,9 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		float y0 = vp2.y + (1.0f - b->hud_b[3]) * 0.5f * vp2.h;
 		float y1 = vp2.y + (1.0f - b->hud_b[2]) * 0.5f * vp2.h;
 		float center = 0.5f * (y0 + y1) / height;
-		float anchor = center < 0.35f ? 0.0f : center > 0.65f ? 1.0f : 0.5f;
+		float anchor = book_hud_centered ? 0.5f : center < 0.35f ? 0.0f : center > 0.65f ? 1.0f : 0.5f;
 		float offset = anchor * (1.0f - book_hud_y) * height;
-		if (book_hud_pending_count < sizeof book_hud_pending / sizeof *book_hud_pending) {
+		if (!book_hud_centered && book_hud_pending_count < sizeof book_hud_pending / sizeof *book_hud_pending) {
 			BookHudRegion *r = &book_hud_pending[book_hud_pending_count++];
 			*r = (BookHudRegion){left / width, (offset + y0 * book_hud_y) / height,
 			                    right / width, (offset + y1 * book_hud_y) / height, book_hud_y, offset / height};

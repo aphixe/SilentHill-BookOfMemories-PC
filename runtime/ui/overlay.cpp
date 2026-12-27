@@ -496,11 +496,12 @@ static void page_display(void) {
 			settings_save();
 		}
 		if (v == 0) ImGui::TextDisabled("%s", window_book_vertical_projection() < 1.0f ? "16:10 active" : "Original framing");
-		ui::row("HUD proportions", "Keep gameplay icons and text in proportion at 16:10, or stretch them with the picture.");
-		static const char *const hud_names[] = {"16:10##bookhud", "Stretched##bookhud"};
-		int hud = settings_int("book_hud_16_10", 1) ? 0 : 1;
-		if (ui::segmented(hud_names, 2, &hud)) {
-			settings_set_own("book_hud_16_10", hud ? "0" : "1");
+		ui::row("HUD proportions", "At 16:10, center the original interface over the taller view, align it to the edges, or stretch it.");
+		static const char *const hud_names[] = {"16:9 centered##bookhud", "Edges##bookhud", "Stretched##bookhud"};
+		int hud_mode = settings_int("book_hud_16_10", 2);
+		int hud = hud_mode == 0 ? 2 : hud_mode == 1 ? 1 : 0;
+		if (ui::segmented(hud_names, 3, &hud)) {
+			settings_set_own("book_hud_16_10", hud == 0 ? "2" : hud == 1 ? "1" : "0");
 			settings_save();
 		}
 	}

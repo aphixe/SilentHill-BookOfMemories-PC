@@ -1,5 +1,7 @@
 # Silent Hill: Book of Memories for PC
 
+**[v0.3.42-vr.1 — Centered HUD and menus on 16:10 displays](releases/RELEASE-NOTES-v0.3.42-vr.1.md)**
+
 **[v0.3.41-vr.1 — Zone 7 cleanup and optional keyless doors](releases/RELEASE-NOTES-v0.3.41-vr.1.md)**
 
 An unofficial native port of the PS Vita game *Silent Hill: Book of Memories*, for Windows and Linux, including the Steam Deck, built with
@@ -124,7 +126,7 @@ tools, the firmware and everything else it no longer needs.
 
 ## Windows VR preview
 
-VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.41-vr.1)
+VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.42-vr.1)
 
 ### Quest 3 with Virtual Desktop
 
@@ -148,7 +150,9 @@ The choice is saved per installation. Set it in Setup or the installed launcher 
 
 In **F10 → Display**, **Aspect ratio → Auto** opens up the camera vertically at 16:10. Choose **16:10** to force that framing, or **Original** for the original camera. Use **Render scale** to adjust how finely the game draws the scene.
 
-**HUD proportions → 16:10** keeps gameplay icons and text in proportion while using the taller view. It's on by default. Choose **Stretched** to use the previous HUD layout. The F10 menu scales with the window and is about 2.5 times larger at 4K.
+Gameplay fills the taller screen. The minimap, health bars and inventory now share one centered 16:9 area. On a 1280×800 display the HUD uses the middle 1280×720, leaving 40 pixels of gameplay above and below. Standalone game menus use that same area with black bars. F10 keeps its independent layout.
+
+Under **F10 → Display**, leave **Aspect ratio** on **Auto** and **Picture fit** on **Fit**. **HUD proportions → 16:9 centered** is the new default. If you previously saved a preference, select it explicitly. **Edges** restores the previous edge alignment and **Stretched** fills the taller picture. The F10 menu scales with the window and is about 2.5 times larger at 4K.
 
 To add these controls to an existing installation, put the new Setup in your install folder beside **Game** and **Saves**. Open Setup, choose **Update this install**, and rebuild in the same folder using your game files and any update or DLC you already use. Setup preserves the saves and settings in that folder.
 
