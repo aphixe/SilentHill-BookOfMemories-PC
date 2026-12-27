@@ -2942,7 +2942,14 @@ static int book_hud_draw(const GfxDraw *d, float out[4]) {
 	int hud = ok && b[4] > 0.999f && b[5] < 1.001f &&
 	          (book_hud_centered ? (b[1] - b[0] < 1.98f || b[3] - b[2] < 1.98f)
 	                             : (b[1] - b[0] < 1.8f && b[3] - b[2] < 1.8f));
-	if (hud) memcpy(out, b, 4 * sizeof(float));
+	/* The open backpack background is one quad. Its clip bounds precede
+     * all custom layout transforms and are independent of render scale. */
+    if (hud && d->count == 5 && fabsf(b[0]-.242f)<.006f && fabsf(b[1]-.859f)<.006f &&
+        fabsf(b[2]+.994f)<.006f && fabsf(b[3]+.429f)<.006f) {
+        extern void window_book_bag_drawn(void);
+        window_book_bag_drawn();
+    }
+    if (hud) memcpy(out, b, 4 * sizeof(float));
 	static int log = -1; if (log < 0) log = getenv("RECOMP_HUD_LOG") != 0;
 	if (log && ok) fprintf(stderr, "    book hud: vprog %#x %u verts %s viewport %d x %.3f..%.3f y %.3f..%.3f w %.3f..%.3f\n",
 		d->vprog, d->count, hud ? "HUD" : "other", !d->viewport_disabled, b[0], b[1], b[2], b[3], b[4], b[5]);
@@ -6678,7 +6685,8 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	b->pipe = pipe; b->stencil_ref = d->stencil_ref; b->indexed = indexed; b->nsbuf = vs->nldst || vs_layout_uniform() ? 2 : 1; b->ntsb = ntsb; b->qslot = -1;
 	if (scene_hud && vp2.w > 0 && vp2.h > 0) {
 		if (d->viewport_set && !d->viewport_disabled) {
-			if ((book_custom || book_hud_y < 1.0f) && book_hud_draw(d, b->hud_b)) b->hud = HUD_BOOK_VERTICAL;
+			int adjust = book_custom || book_hud_y < 1.0f;
+            if ((adjust || d->count == 5) && book_hud_draw(d, b->hud_b) && adjust) b->hud = HUD_BOOK_VERTICAL;
 			else if (hud_classify(d, b->hud_b)) b->hud = HUD_HORIZONTAL;
 		}
 	}

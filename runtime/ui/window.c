@@ -221,8 +221,13 @@ static KbBind kb_binds[] = {
 	{"bind_left", "D-pad left", "Left", LEFT}, {"bind_right", "D-pad right", "Right", RIGHT},
 	{"bind_mouse_look", "Toggle mouse look", "F11", 0},
 	{"bind_quick_heal", "Quick heal", "none", 0},
+    {"bind_slot1", "Backpack 1 (weapon)", "1", 0},
+    {"bind_slot2", "Backpack 2 (ammo)", "2", 0},
+    {"bind_slot3", "Backpack 3 (health)", "3", 0},
+    {"bind_slot4", "Backpack 4 (repair)", "4", 0},
+    {"bind_slot5", "Backpack 5 (upper weapon)", "5", 0},
 };
-enum { KB_N = (int)(sizeof kb_binds / sizeof kb_binds[0]), KB_MOUSE_LOOK = KB_N - 2, KB_QUICK_HEAL = KB_N - 1 };
+enum { KB_N = (int)(sizeof kb_binds / sizeof kb_binds[0]), KB_SLOT1 = KB_N - 5, KB_MOUSE_LOOK = KB_SLOT1 - 2, KB_QUICK_HEAL = KB_SLOT1 - 1 };
 static void tilt_section_update(void) {
 	uint64_t t = __atomic_load_n(&tilt_tick_ns, __ATOMIC_RELAXED);
 	int on = t && SDL_GetTicksNS() - t < 250000000ull;
@@ -249,7 +254,17 @@ static void kb_reload(void) {   /* the bindings from settings (at start, and whe
 		SDL_Keycode k = SDL_GetKeyFromName(name);
 		kb_binds[i].kc = k != SDLK_UNKNOWN ? k : SDL_GetKeyFromName(kb_binds[i].def);
 	}
-	/* Preserve existing F11 bindings when upgrading. */
+	/* The original attack keys still work outside the open bag. Respect
+     * existing custom keys instead of shadowing unrelated actions. */
+    for (int i=KB_SLOT1;i<KB_N;i++) {
+        for (int j=0;j<i;j++) {
+            if (kb_binds[i].kc != kb_binds[j].kc) continue;
+            if (i==KB_SLOT1 && kb_binds[j].bit==SQUARE && kb_binds[i].kc==SDLK_1) continue;
+            if (i==KB_SLOT1+1 && kb_binds[j].bit==TRIANGLE && kb_binds[i].kc==SDLK_2) continue;
+            kb_binds[i].kc=SDLK_UNKNOWN;
+        }
+    }
+    /* Preserve existing F11 bindings when upgrading. */
 	for (int i = 0; i < KB_MOUSE_LOOK; i++)
 		if (kb_binds[i].kc == kb_binds[KB_MOUSE_LOOK].kc) kb_binds[KB_MOUSE_LOOK].kc = SDLK_UNKNOWN;
 	mouse_lmb_bit = mouse_bit_named("mouse_left", RTRIG); mouse_rmb_bit = mouse_bit_named("mouse_right", LTRIG);
@@ -629,8 +644,14 @@ static int cursor_panel_y(int port, int y) {
 }
 /* A health pack is a normal front-panel tap. Only accept the chord while
  * the game has recently updated the local player's gameplay camera. */
-static uint64_t book_heal_frame;
+/* One atomic value keeps the start frame and the requested slot together.
+ * Low three bits hold slots 0..4, or 5 for the original Quick heal action. */
+static uint64_t book_tap_state;
 static int book_heal_held;
+static uint64_t book_bag_frame;
+void window_book_bag_drawn(void) {
+    __atomic_store_n(&book_bag_frame, display_frames(), __ATOMIC_RELAXED);
+}
 static int book_in_play(uint64_t frame) {
 	return book_camera_recent(frame) && !overlay_is_open() && !overlay_dialog_active();
 }
@@ -674,11 +695,14 @@ int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
 			}
 			n=kept;
 		}
-		uint64_t start = __atomic_load_n(&book_heal_frame, __ATOMIC_RELAXED);
+		uint64_t start = __atomic_load_n(&book_tap_state, __ATOMIC_RELAXED);
 		if (start) {
 			uint64_t frame = display_frames();
-			if (!n && frame - start < 5 && book_in_play(frame)) { ADD(7, 1550, 995); }
-			else __atomic_compare_exchange_n(&book_heal_frame, &start, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+			if (!n && frame - (start>>3) < 5 && book_in_play(frame)) {
+                int slot=(int)(start&7);
+                ADD(7, slot==5 ? 1550 : slot==4 ? 1705 : 1270+145*slot, slot==5 ? 995 : slot==4 ? 860 : 1000);
+            }
+			else __atomic_compare_exchange_n(&book_tap_state, &start, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
 		}
 	}
 	#undef ADD
@@ -690,7 +714,7 @@ static int touchpad_active(void) { for (int i = 0; i < TP_FINGERS; i++) if (tp_d
 /* everything gamepad touch holds, let go: the menu opened, or the pad went away */
 static void gamepad_touch_release(void) {
 	book_heal_held = 0;
-	__atomic_store_n(&book_heal_frame, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&book_tap_state, 0, __ATOMIC_RELAXED);
 	motion_pause();   /* (and the gyro: the next sample starts a fresh interval) */
 	for (int i = 0; i < TP_FINGERS; i++) tp_down[i] = 0;
 	cursor_lock = cur_down = 0; cur_mode = 0; lb_held = rb_held = 0; ltrig_on = rtrig_on = 0; ptrig[0] = ptrig[1] = 0;
@@ -1262,12 +1286,45 @@ static void pad_main(SDL_Gamepad *pad, int k, int dn) {
 	else if (!dn && *on) { *on = 0; buttons &= ~bit; cur_trig[k] = trig_touch[k] = 0; }
 	cur_down = cur_mode && (cur_cross || cur_trig[0] || cur_trig[1]);
 }
+static int book_bag_open(void) {
+    uint64_t frame=display_frames(), seen=__atomic_load_n(&book_bag_frame,__ATOMIC_RELAXED);
+    return seen && frame-seen<=2 && book_controls() && !display_pstv_active() && book_in_play(frame);
+}
+/* Guest touch coordinates. The normal mouse path undoes layout transforms
+ * before reaching this point, so synthetic taps use original slot centers. */
+static int book_tap_slot(int slot) {
+    if (!book_bag_open() || cur_down || cursor_lock || ltrig_on || rtrig_on || touch_down || mouse_rear_down) return 0;
+    uint64_t frame=display_frames();
+    uint64_t last=__atomic_load_n(&book_tap_state,__ATOMIC_RELAXED);
+    if (last && frame-(last>>3)<7) return 0;
+    __atomic_store_n(&book_tap_state, (frame<<3) | (unsigned)slot, __ATOMIC_RELAXED);
+    return 1;
+}
+int window_book_slot_points(float *xs, float *ys, float *size) {
+    if (!win || !book_bag_open()) return 0;
+    BookLayout p=window_book_custom_hud() ? book_read_layout() : book_defaults();
+    float k=p.pct[3]*.01f;
+    float sy=window_book_hud_projection(), anchor=sy==.9f ? .5f : 1.f;
+    float x0,y0,x1,y1;
+    touch_to_point(0,0,&x0,&y0);
+    touch_to_point(1920,1088,&x1,&y1);
+    for (int slot=0;slot<5;slot++) {
+        float u=(slot==4 ? 922 : 698+75*slot)*.001f;
+        float v=slot==4 ? .730f : .865f;
+        u=.6f+p.x[3]*.001f+(u-.6f)*k;
+        v=.72f+p.y[3]*.001f+(v-.72f)*k;
+        v=anchor+(v-anchor)*sy;
+        xs[slot]=x0+(x1-x0)*u; ys[slot]=y0+(y1-y0)*v;
+    }
+    *size=fmaxf(12.f,(y1-y0)*sy*.027f*k);
+    return 1;
+}
 static int book_quick_heal(void) {
 	if (!book_controls() || display_pstv_active() || cur_down || cursor_lock || ltrig_on ||
 	    rtrig_on || touch_down || mouse_rear_down || !settings_int("book_quick_heal", 1)) return 0;
 	uint64_t frame = display_frames();
 	if (!book_in_play(frame)) return 0;
-	__atomic_store_n(&book_heal_frame, frame, __ATOMIC_RELAXED);
+	__atomic_store_n(&book_tap_state, (frame<<3) | 5, __ATOMIC_RELAXED);
 	return 1;
 }
 static void pad_second(SDL_Gamepad *pad, int k, int dn) {
@@ -1320,6 +1377,7 @@ static void pad_input(SDL_Gamepad *pad, int in, int dn) {
 	if (!pb_loaded) kb_reload();
 	const int a = pb_find(&pbind, in);
 	if (a < 0) return;
+	if (a >= PBA_SLOT1) { if (dn) book_tap_slot(a-PBA_SLOT1); return; }
 	if (a == PBA_QUICK_HEAL) { if (dn) book_quick_heal(); return; }
 	if (a == PBA_MOUSE_LOOK) { if (dn) toggle_mouse_look(); return; }
 	if (a == PBA_L || a == PBA_R) pad_main(pad, a == PBA_R, dn);
@@ -1533,7 +1591,21 @@ void window_run(void *(*fn)(void *), void *arg) {
 			 * the input to keyboard + mouse */
 			if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) { screen_finger(&e); continue; }
 			if ((e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID) || ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.which == SDL_TOUCH_MOUSEID)) continue;
-			if (e.type == SDL_EVENT_KEY_DOWN && !(e.key.key == SDLK_RETURN && (SDL_GetModState() & SDL_KMOD_ALT)) &&
+			if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y && book_bag_open() &&
+                settings_int("book_wheel_weapons",1)) {
+                float dy=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+                book_tap_slot(dy>0 ? 4 : 0);
+                continue;
+            }
+            if (e.type == SDL_EVENT_KEY_DOWN && e.key.key && book_bag_open()) {
+                int slot=0;
+                while (slot<5 && kb_binds[KB_SLOT1+slot].kc!=e.key.key) ++slot;
+                if (slot<5) {
+                    if (!e.key.repeat) { kbm_used(); kbm_auto=1; book_tap_slot(slot); }
+                    continue;
+                }
+            }
+            if (e.type == SDL_EVENT_KEY_DOWN && !(e.key.key == SDLK_RETURN && (SDL_GetModState() & SDL_KMOD_ALT)) &&
 			    book_shortcut(e.key.key, e.key.repeat)) continue;
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_RETURN && (SDL_GetModState() & SDL_KMOD_ALT)) window_set_fullscreen(!window_get_fullscreen());
 			if (e.type == SDL_EVENT_KEY_DOWN && !overlay_is_open() && (e.key.key == SDLK_MINUS || e.key.key == SDLK_KP_MINUS || e.key.key == SDLK_EQUALS || e.key.key == SDLK_KP_PLUS)) {
@@ -1581,7 +1653,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 					if (alias) { if (dn) { buttons |= alias; kbm_used(); kbm_auto = 1; } else buttons &= ~alias; }
 				}
 				if (i >= 0 && dn && e.key.key == SDLK_TAB && (SDL_GetModState() & SDL_KMOD_ALT)) i = -1;   /* (Alt+Tab is Windows', not Start) */
-				if (i >= 0) {
+				if (i >= 0 && i < KB_SLOT1) {
 					kb_binds[i].held = dn;
 					if (kb_binds[i].bit && !display_pstv_active()) { if (dn) buttons |= kb_binds[i].bit; else buttons &= ~kb_binds[i].bit; }   /* (the PS TV layout: a controller's only, kbm_used) */
 					if (dn) { kbm_used(); kbm_auto = 1; snprintf(kbm_why, sizeof kbm_why, "the key %s", SDL_GetKeyName(e.key.key)); }

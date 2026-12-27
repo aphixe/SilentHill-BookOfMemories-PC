@@ -15,7 +15,7 @@
 #include <strings.h>
 
 enum { PBA_CROSS, PBA_CIRCLE, PBA_SQUARE, PBA_TRIANGLE, PBA_L, PBA_R, PBA_START, PBA_SELECT, PBA_UP, PBA_DOWN, PBA_LEFT, PBA_RIGHT,
-       PBA_L2, PBA_R2, PBA_L3, PBA_R3, PBA_MOUSE_LOOK, PBA_QUICK_HEAL, PBA_N };   /* L2/R2: a PS TV layout's, else the touch cursor's front/rear modifiers */
+       PBA_L2, PBA_R2, PBA_L3, PBA_R3, PBA_MOUSE_LOOK, PBA_QUICK_HEAL, PBA_SLOT1, PBA_SLOT2, PBA_SLOT3, PBA_SLOT4, PBA_SLOT5, PBA_N };   /* L2/R2: a PS TV layout's, else the touch cursor's front/rear modifiers */
 enum { PBI_NONE = -1, PBI_LTRIG = 32, PBI_RTRIG = 33 };
 typedef struct { int in[PBA_N]; } PadBinds;
 
@@ -24,7 +24,7 @@ static const struct { int id; const char *name; } pb_inputs[] = {
 	{9, "leftshoulder"}, {10, "rightshoulder"}, {11, "dpup"}, {12, "dpdown"}, {13, "dpleft"}, {14, "dpright"},
 	{15, "misc1"}, {20, "touchpad"}, {PBI_LTRIG, "lefttrigger"}, {PBI_RTRIG, "righttrigger"},
 };
-static const char *const pb_action_names[PBA_N] = {"cross", "circle", "square", "triangle", "l", "r", "start", "select", "up", "down", "left", "right", "l2", "r2", "l3", "r3", "mouse_look", "quick_heal"};
+static const char *const pb_action_names[PBA_N] = {"cross", "circle", "square", "triangle", "l", "r", "start", "select", "up", "down", "left", "right", "l2", "r2", "l3", "r3", "mouse_look", "quick_heal", "slot1", "slot2", "slot3", "slot4", "slot5"};
 
 static inline const char *pb_input_name(int id) {
 	for (unsigned i = 0; i < sizeof pb_inputs / sizeof pb_inputs[0]; i++) if (pb_inputs[i].id == id) return pb_inputs[i].name;
