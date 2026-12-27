@@ -18,6 +18,8 @@ untouched, and with no --hooks the generated code is byte-identical to a plain r
 --insn-hooks "0xADDR:name ...": the same, after one instruction instead of at a function's entry:
 recomp_ihook_<name>(Cpu *c, int reg), reg = the instruction's destination core register (-1 if it
 has none) -- for a constant a function builds mid-body (a pack's IHOOKS).
+The reserved name skip_null_<label> checks an unconditional indexed word load for an empty
+entry. Only a forward label in the same function is allowed. No host callback is involved.
 --unordered-loads: plain loads everywhere (A/B only). By default a function that uses exclusives or
 barriers (lock-free code) gets ordered loads (rt.h RD32A...); see SYNC_MN.
 """
@@ -1716,7 +1718,16 @@ class Fn:
             if ih:
                 ops = i.operands
                 reg = GPR.get(i.reg_name(ops[0].reg), -1) if ops and ops[0].type == ARM_OP_REG else -1
-                lines.append(f"\trecomp_ihook_{ih}(c, {reg});   /* --insn-hooks: after this instruction */")
+                if ih.startswith("skip_null_"):
+                    label = ih.removeprefix("skip_null_")
+                    if (not re.fullmatch(r"[0-9a-f]{8}", label) or int(label, 16) not in self.addrs
+                            or int(label, 16) <= i.address or i.mnemonic not in ("ldr", "ldr.w")
+                            or i.cc != ARM_CC_AL or not 0 <= reg < 13 or len(ops) != 2
+                            or ops[1].type != ARM_OP_MEM or not ops[1].mem.index or i.writeback):
+                        raise ValueError(f"invalid empty-entry check at {i.address:#x}: {ih}")
+                    lines.append(f"\tif (!c->r[{reg}]) goto L_{label};   /* skip empty list entry */")
+                else:
+                    lines.append(f"\trecomp_ihook_{ih}(c, {reg});   /* --insn-hooks: after this instruction */")
         lines.append("\treturn;")
         # computed jumps (tbb/tbh) land on any instruction of the function
         lines.append("jump:")
@@ -2160,10 +2171,13 @@ def main():
         print(f"warning: --hooks {a:#x}:{HOOKS[a]} is not a function entry; that hook will never run")
     insn_addrs = {i.address for f in fns for i in f.insns} if IHOOKS else set()   # (every instruction's: built only to check hooks)
     for a in sorted(set(IHOOKS) - insn_addrs):
+        if IHOOKS[a].startswith("skip_null_"):
+            raise ValueError(f"no instruction for empty-entry check at {a:#x}")
         print(f"warning: --insn-hooks {a:#x}:{IHOOKS[a]} is not an instruction of any function; that hook will never run")
     decls = [f"extern {'int' if n.startswith('guard_') else 'void'} recomp_hook_{n}(Cpu *c);"
              for n in sorted(set(HOOKS.values()))]
-    decls += [f"extern void recomp_ihook_{n}(Cpu *c, int reg);" for n in sorted(set(IHOOKS.values()))]
+    decls += [f"extern void recomp_ihook_{n}(Cpu *c, int reg);" for n in sorted(set(IHOOKS.values()))
+              if not n.startswith("skip_null_")]
     decls += [f"void fn_{f.entry:08x}(Cpu *c);" for f in fns]
     # --split N: a game is ~100x a firmware library; N part files (plus this one, with the tables)
     # compile in parallel and keep each translation unit a size compilers handle well

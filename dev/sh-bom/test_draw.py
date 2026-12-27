@@ -11,6 +11,7 @@ gfx = Path("runtime/gfx")
 gpu = (gfx / "gfx_gpu.c").read_text(encoding="utf-8")
 sony = (gfx / "gxm_sony.c").read_text(encoding="utf-8")
 view = gpu[gpu.index("static void view_swz_stored"):gpu.index("\n}", gpu.index("static int view_mode(")) + 2]
+gxp = sony[sony.index("static int is_gxp("):].splitlines()[0]
 # Simulated program wrappers expose the address in word zero. Stop where stream parsing begins.
 start = sony.index("\td.vprog = RD32(vp);")
 guard = sony[start:sony.index("\td.nattr =", start)]
@@ -23,6 +24,13 @@ typedef struct { uint32_t format; } GfxTexture;
 """ + view + r"""
 static int passed;
 #define RD32(x) (x)
+#include <string.h>
+static unsigned char programs[512];
+#define G(p) (programs + (p))
+static int mapped(uint32_t p, uint32_t bytes) {
+    return p < sizeof programs && bytes <= sizeof programs - p;
+}
+""" + gxp + r"""
 static void check(uint32_t vp, uint32_t fp) {
     struct { uint32_t vprog, fprog; } d;
 """ + guard + r"""
@@ -33,7 +41,16 @@ int main(void) {
     check(0, 1);
     check(0, 0);
     assert(!passed);
-    check(1, 2);
+    memcpy(programs + 4, "GXP", 3);
+    memcpy(programs + 256, "GXP", 3);
+    memcpy(programs + 508, "GXP", 3);
+    check(0x37a1a35b, 256);
+    check(0x40a00000, 256);
+    check(4, 0x40a00000);
+    check(32, 256);
+    check(508, 256);
+    assert(!passed);
+    check(4, 256);
     assert(passed == 1);
     static const uint8_t pixel[6] = { 17, 53, 129, 217, 0, 255 };
     /* Guest memory bytes for the four orders written by the software renderer. */

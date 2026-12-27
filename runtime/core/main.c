@@ -438,15 +438,25 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 		GuestFn f = guest_lookup(addr & ~1u);
 		if (f) { f(c); return; }
 #ifdef RECOMP_GAME_ADDRS
-		/* Book of Memories #10 and #15. Each optional BLX r0 is preceded
-		 * by a null check and its return is discarded. Treat only the exact
-		 * NaN target from the report as absent, leaving later callbacks intact. */
-		if (addr == 0x7fc00000u && c->r[0] == addr && c->r[14] &&
+		/* Book of Memories #10, #15 and #17. These optional render calls
+		 * discard their result. Treat the observed float values as absent. */
+		if ((addr == 0x7fc00000u ||
+		     (addr == 0xff800000u && c->r[4] == addr && c->r[5] == addr)) &&
+		    c->r[0] == addr && c->r[14] &&
 		    (c->r[14] == game_addr("optional_render_lr") ||
 		     c->r[14] == game_addr("optional_render_second_lr"))) {
 			static int logged;
 			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
 				fprintf(stderr, "    sh: skipped invalid optional callback %#x at lr %#x\n", addr, c->r[14]);
+			return;
+		}
+		/* US 1.01 #17, frame 7518. This optional draw calls through r0
+		 * and replaces it immediately. r1-r3 are unrelated scratch values. */
+		if (addr == 0xebff8000u && c->r[0] == addr && c->r[14] == 0x8123b0cfu &&
+		    c->r[14] == game_addr("optional_render_lr")) {
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    sh: skipped Zone 7 optional draw target %#x at lr %#x\n", addr, c->r[14]);
 			return;
 		}
 		/* US 1.00, Zone 5. The caller already cleared object + 0xdc.
@@ -484,6 +494,16 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 			 * object with a word-aligned vtable pointer. Only handle this
 			 * after normal code and import lookup have both failed. */
 			int invalid_self = (addr & 3u) && c->r[0] == addr && c->r[6] == addr;
+			/* US 1.01 #17, Zone 7. The unresolved getter is the receiver
+			 * itself, also retained in r4 and r7. Keep the caller's
+			 * initialized stack result just as for a missing receiver. */
+			if (c->r[14] == 0x813e98b3u && addr == c->r[0] &&
+				addr == c->r[4] && addr == c->r[7] && !c->r[5] && !c->r[6]) {
+				static int reported;
+				if (!__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED))
+					fprintf(stderr, "Z7 audio query: receiver equals unresolved getter %#x, keeping default result\n", addr);
+				return;
+			}
 			if (!c->r[0] || invalid_self || addr == game_addr("optional_query_bad_target")) {
 				static int logged;
 				if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
@@ -512,6 +532,43 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 				fprintf(stderr, "    object transform: missing callback (lr %#x)\n", c->r[14]);
 			return;
 		}
+		/* Book of Memories #17. This transform path passes two fields from
+		 * the attached object. It returns immediately after the callback.
+		 * The 1.00 binaries put the method in r5, and 1.01 uses r3. */
+		if (!addr && c->r[0] && c->r[0] == c->r[4] && c->r[1] && c->r[14]) {
+			int updated = !c->r[3] && c->r[5] == c->r[0] &&
+			              c->r[14] == game_addr("attached_transform_lr");
+			int base = !c->r[5] && c->r[3] == c->r[1] &&
+			           c->r[14] == game_addr("attached_transform_base_lr");
+			if ((updated || base) && c->r[2] - c->r[1] == game_addr("attached_transform_delta")) {
+				static int logged;
+				if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+					fprintf(stderr, "    attached object transform: missing callback (lr %#x)\n", c->r[14]);
+				return;
+			}
+		}
+		/* #17. A shape without its bounds getter has empty bounds. The
+		 * aggregate bounds code discards equal lower and upper limits. */
+		if (!addr && !c->r[1] && !c->r[3] && c->r[0] && c->r[0] == c->r[5] &&
+		    c->r[2] && c->r[2] == c->r[6] && c->r[4] && c->r[14] &&
+		    c->r[14] == game_addr("shape_bounds_getter_lr")) {
+			c->vfp.d[0] = 0;
+			c->vfp.d[1] = 0;
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    shape bounds: missing getter (lr %#x)\n", c->r[14]);
+			return;
+		}
+		/* #17. With no equipped item this wrapper returns its input.
+		 * Use that same result for the missing method on the empty request. */
+		if (!addr && c->r[0] && !c->r[1] && !c->r[2] && !c->r[3] && c->r[14] &&
+		    c->r[14] == game_addr("empty_equipped_action_lr")) {
+			c->r[0] = 0;
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    equipped item: missing action callback (lr %#x)\n", c->r[14]);
+			return;
+		}
 		/* #10, Zone 18. A failed type lookup returned no receiver.
 		 * The loop discards the callback result and advances one slot. */
 		if (!addr && !c->r[0] && c->r[1] && c->r[1] == c->r[4] &&
@@ -522,14 +579,58 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 				fprintf(stderr, "    sh: skipped empty listener (lr %#x)\n", c->r[14]);
 			return;
 		}
-		/* #10, Zone 16. The hand object's method at +0x1b8 has no
-		 * return value consumed. Continue the owner's cleanup. */
-		if (!addr && !c->r[1] && c->r[0] && c->r[4] && c->r[4] == c->r[6] &&
-		    c->r[14] && c->r[14] == game_addr("hand_release_lr")) {
+		/* #17, Zone 7. The queued object's optional update has no
+		 * return value. Keep the worker on its normal flag cleanup and
+		 * next-item path. r6 is the byte offset for r7 queued entries. */
+		if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[5] &&
+		    c->r[7] <= 16000u && c->r[6] == 4 * c->r[7] && c->r[14] &&
+		    c->r[14] == game_addr("pending_update_lr")) {
+			static unsigned logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    sh: missing pending update callback\n");
+			return;
+		}
+		/* #17, Zone 7. A candidate with no predicate cannot qualify.
+		 * The normal false branch at 81010fe4 advances to the next
+		 * entry, leaving the optional fallback and list order intact. */
+		if (!addr && !c->r[2] && c->r[0] == c->r[7] && c->r[1] &&
+		    c->r[1] == c->r[5] && c->r[14] &&
+		    c->r[14] == game_addr("candidate_predicate_lr")) {
+			c->r[0] = 0;
 			static int logged;
 			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
-				fprintf(stderr, "    hand release: missing callback (lr %#x)\n", c->r[14]);
+				fprintf(stderr, "    candidate predicate: skipped missing method\n");
 			return;
+		}
+		/* #10, Zone 16. The hand object's method at +0x1b8 has no
+		 * return value. #17, Zone 7: the individual and paired release
+		 * paths both use r4 as owner. Match the actual slot, since the
+		 * caller can use r6 for an unrelated value. Continue with the
+		 * next hand and the owner's ordinary cleanup. */
+		if (!addr && !c->r[1] && c->r[0] && c->r[4] && c->r[14]) {
+			uint32_t lr = c->r[14], owner = c->r[4];
+			uint32_t release = game_addr("hand_release_lr");
+			int handled = 0;
+			if (release && game_addr("hand_pair_lr")) {
+				int first = lr == release || lr == game_addr("hand_pair_lr") ||
+				            lr == game_addr("hand_active_lr");
+				int second = lr == game_addr("second_hand_release_lr") ||
+				             lr == game_addr("second_hand_pair_lr") ||
+				             lr == game_addr("second_hand_active_lr");
+				uint32_t hands = game_addr("hands");
+				uint64_t field = (uint64_t)owner + hands + (second ? 4 : 0);
+				handled = (first || second) && hands && !(owner & 3) &&
+				          field + 3 <= UINT32_MAX && RD32((uint32_t)field) == c->r[0];
+			} else {
+				/* The original US 1.00 release path. */
+				handled = lr == release && owner == c->r[6];
+			}
+			if (handled) {
+				static int logged;
+				if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+					fprintf(stderr, "    hand release: missing callback (lr %#x)\n", lr);
+				return;
+			}
 		}
 		/* #10, Zone 14 bridge. The pool clears bit 2 of this slot's
 		 * four-bit state before calling the first virtual method. Its
@@ -546,7 +647,8 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 		 * node. With no event in r5, neither dispatch nor release has
 		 * a receiver. Both results are discarded before the loop
 		 * advances. Leave real events and their cleanup untouched. */
-		if (!addr && !c->r[5] && !c->r[0] && !c->r[1] && !c->r[2] &&
+		if (!addr && !c->r[5] && !c->r[1] && !c->r[2] &&
+		    (!c->r[0] || ((c->r[0] & 3u) && c->r[0] == c->r[4] && c->r[0] == c->r[6])) &&
 		    c->r[4] && c->r[14] &&
 		    (c->r[14] == game_addr("empty_event_dispatch_lr") ||
 		     c->r[14] == game_addr("empty_event_release_lr"))) {
@@ -555,9 +657,33 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 				fprintf(stderr, "    sh: skipped empty audio event (lr %#x)\n", c->r[14]);
 			return;
 		}
+		/* #17. This audio readiness query only uses a result of 1. A
+		 * receiver below the guest heap and equal to the unresolved method
+		 * cannot provide a valid result. Take the existing not-ready path. */
+		if (addr && addr < 0x10000000u && (addr & 3u) && addr == c->r[0] && addr == c->r[1] &&
+		    !c->r[2] && c->r[14] && c->r[14] == game_addr("audio_ready_query_lr")) {
+			c->r[0] = 0;
+			static int logged;
+			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "    audio readiness: missing method (lr %#x)\n", c->r[14]);
+			return;
+		}
 		/* PCSE00011 #8. The type query already treats a null descriptor as
 		 * a failed match. Take that path if its virtual getter is absent. */
-		if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[5] && !c->r[6] &&
+		/* US 1.01 only. Both threads saw a type getter inside the same
+         * game heap as the object. Already resolved calls never get here. */
+        if (c->r[14]==0x8133b93bu && game_addr("type_query_lr")==c->r[14] &&
+            c->r[0]==c->r[5] && !c->r[6] && c->r[1]==addr &&
+            addr>=0x10362000u && addr<0x30362000u &&
+            c->r[0]>=0x10362000u && c->r[0]<0x30362000u) {
+            static unsigned count;
+            unsigned n=__atomic_add_fetch(&count,1,__ATOMIC_RELAXED);
+            if(n<=12 || !(n&(n-1)))
+                fprintf(stderr,"Z7 type no match #%u object=%#x getter=%#x type=%#x\n",n,c->r[0],addr,c->r[4]);
+            c->r[0]=0;
+            return;
+        }
+        if (!addr && !c->r[1] && c->r[0] && c->r[0] == c->r[5] && !c->r[6] &&
 		    c->r[14] && c->r[14] == game_addr("type_query_lr")) {
 			static int logged;
 			if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))

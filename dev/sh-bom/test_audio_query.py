@@ -13,7 +13,7 @@ def section(path, start, end):
 
 
 lookup = section("runtime/core/hooks.c", "uint32_t game_addr(", "/* shared by every")
-render = section("runtime/core/main.c", "if (addr == 0x7fc00000u", "/* PCSE00011 v1.01, Zone 5.")
+render = section("runtime/core/main.c", "if ((addr == 0x7fc00000u", "/* PCSE00011 v1.01, Zone 5.")
 guard = render + section("runtime/core/main.c", 'if (addr == c->r[2] && c->r[1] == c->r[13]',
                 "/* PCSE00011 #10") + section(
     "runtime/core/main.c", "if (!addr && !c->r[3] && c->r[0]",
@@ -26,13 +26,18 @@ source = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-typedef struct {uint32_t r[16];} Cpu;
+typedef struct {uint32_t r[16]; struct { uint64_t d[32]; } vfp;} Cpu;
 static int missed;
 #define RECOMP_GAME_ADDRS CONFIG
 #define A0 c->r[0]
 #define A1 c->r[1]
 static uint32_t expected_slot, table, getter;
 static uint32_t RD32(uint32_t addr) {
+    if (addr == 0x1853fd38 + 0x18174) return 0x186e8260;
+    if (addr == 0x1853fd38 + 0x18178) return 0x186e9260;
+    if (addr == 0x185de638 + 0x18174) return 0x18735a20;
+    if (addr == 0x1857f6b8 + 0x18174) return 0x186f7240;
+    if (addr == 0x184fd630 + 0x17864) return 0;
     if (addr == 0x19bfbc28) return table;
     assert(table && addr == table + 0xd4);
     return getter;
@@ -120,6 +125,16 @@ int main(void) {
               [13] = 0x60450fc0, [14] = 0x813cddbb}};
     uint32_t lr = game_addr("optional_query_lr");
     check(c, c.r[2], lr != c.r[14]);
+    /* #17, doors.22, AK::EventManager. Preserve the default only for this query. */
+    Cpu zone7_audio = {{0xceaebac4, 0x60650fc0, 0xceaebac4, 0x1303,
+                  0xceaebac4, 0, 0, 0xceaebac4, [13] = 0x60650fc0, [14] = 0x813e98b3}};
+    check(zone7_audio, zone7_audio.r[2], lr != zone7_audio.r[14]);
+    for (int reg = 0; reg <= 14; ++reg) {
+        if (reg == 3 || (reg > 7 && reg < 13)) continue;
+        zone7_audio.r[reg]++;
+        check(zone7_audio, 0xceaebac4, 1);
+        zone7_audio.r[reg]--;
+    }
     Cpu room = {{0xc0fbb6d2, 0x60650fc0, 0xc0fbb6d2, 0, 0, 0, 0xc0fbb6d2,
                  [13] = 0x60650fc0, [14] = 0x813cddbb}};
     check(room, room.r[2], lr != room.r[14]);
@@ -168,6 +183,22 @@ int main(void) {
     check(c, c.r[0]+4, 1);
     c.r[0]++; check(c, 0x7fc00000, 1); c.r[0]--;
     c.r[14] += 2; check(c, c.r[0], 1);
+    Cpu infinite = {{0xff800000, 0xff800000, 0x23940, 0x23944, 0xff800000, 0xff800000,
+                      0xff800000, 0xff800000, [14] = 0x8123b0cf}};
+    check(infinite, infinite.r[0], !US_101);
+    infinite.r[4] = 0; check(infinite, infinite.r[0], 1); infinite.r[4] = infinite.r[0];
+    infinite.r[14] += 2; check(infinite, infinite.r[0], 1);
+    /* #17, doors.17 manual session, frame 7518. */
+    Cpu windowed = {{0xebff8000, 0x7f8000, 0x23940, 0x23944, 0x3e8994,
+                     0xeb3e8ecc, 0x283e8ecc, 0x3d855d, [14] = 0x8123b0cf}};
+    check(windowed, windowed.r[0], !US_101);
+    check(windowed, windowed.r[0]+4, 1);
+    for (int i = 0; i < 4; ++i) {
+        Cpu other = windowed;
+        other.r[i] += 4;
+        check(other, windowed.r[0], i == 0 || !US_101);
+    }
+    windowed.r[14] += 2; check(windowed, windowed.r[0], 1);
     /* Zone 18, null result in the listener loop after a Schism attack. */
     Cpu listener = {{0, 0x1a86dd78, 0, 0, 0x1a86dd78, 0, 0, 0,
                      [13] = 0x101037b0, [14] = 0x8118edff}};
@@ -178,6 +209,36 @@ int main(void) {
     listener.r[5]++; check(listener, 0, 1); listener.r[5]--;
     listener.r[7]++; check(listener, 0, 1); listener.r[7]--;
     listener.r[14] += 2; check(listener, 0, 1);
+    /* Zone 7, worker queue frame 12276. No result from this update
+     * is consumed. Other workers, nonzero targets and bad queue counts
+     * must still report their unresolved call. */
+    Cpu pending17 = {{0x1878ec40, 0, 0x8206e528, 0, 0x110d3938, 0x1878ec40,
+                      0x18, 6, [14] = 0x813218b3}};
+    check(pending17, 0, !US_101);
+    check(pending17, 1, 1);
+    pending17.r[1]++; check(pending17, 0, 1); pending17.r[1]--;
+    pending17.r[5]++; check(pending17, 0, 1); pending17.r[5]--;
+    pending17.r[6]++; check(pending17, 0, 1); pending17.r[6]--;
+    pending17.r[6] = 4 * 16000; pending17.r[7] = 16000;
+    check(pending17, 0, !US_101);
+    pending17.r[6] += 4; pending17.r[7]++; check(pending17, 0, 1);
+    pending17.r[6] = pending17.r[7] = 0;
+    pending17.r[14] += 2; check(pending17, 0, 1);
+    /* Zone 7, frame 12218. A failed predicate must not put the
+     * stale entry into the result set. Only the result can change. */
+    Cpu candidate17 = {{0x3f21b221, 0x1a5f2160, 0, 0x10, 0x10103a70,
+                         0x1a5f2160, 0, 0x3f21b221, [14] = 0x81010fdd}};
+    Cpu evaluated17 = candidate17;
+    if (US_101) evaluated17.r[0] = 0;
+    missed = 0;
+    Cpu request17 = candidate17;
+    unresolved(&request17, 0);
+    assert(missed == !US_101 && !memcmp(&request17, &evaluated17, sizeof request17));
+    check(candidate17, 4, 1);
+    candidate17.r[2]++; check(candidate17, 0, 1); candidate17.r[2]--;
+    candidate17.r[7]++; check(candidate17, 0, 1); candidate17.r[7]--;
+    candidate17.r[5]++; check(candidate17, 0, 1); candidate17.r[5]--;
+    candidate17.r[14] += 2; check(candidate17, 0, 1);
     /* Zone 16 Bloated Butcher, reporter's main thread. */
     Cpu hand = {{0x185a9e58, 0, 0x81d85890, 0x10103c10, 0x184fd630, 0x3f,
                  0x184fd630, 0x817a3c80, [13] = 0x10103c40, [14] = 0x810165a5}};
@@ -186,6 +247,42 @@ int main(void) {
     hand.r[1]++; check(hand, 0, 1); hand.r[1]--;
     hand.r[6]++; check(hand, 0, 1); hand.r[6]--;
     hand.r[14] += 2; check(hand, 0, 1);
+    /* Issue 17, US 1.01, Zone 7 frame 9974. Continue hand cleanup
+     * only for the absent method on this player and this call site. */
+    Cpu release = {{0x186f7240, 0, 0x81dabd60, 0x1857f902, 0x1857f6b8,
+                    0x4e, 0x1857f6b8, 0x817c9f4c, [14] = 0x81015c0b}};
+    check(release, 0, !US_101);
+    check(release, 4, 1);
+    release.r[1]++; check(release, 0, 1); release.r[1]--;
+    release.r[6]++; check(release, 0, !US_101); release.r[6]--;
+    release.r[14] += 2; check(release, 0, 1);
+    release.r[14] = 0; check(release, 0, 1);
+    /* Same release at frame 13003, reached from a different update.
+     * The item is still in the owner's hand even though r6 is zero. */
+    Cpu held_release_13003 = {{0x18735a20, 0, 0x185fea10, 0xc30, 0x185de638,
+                   0x185fea10, 0, 0, [14] = 0x81015c0b}};
+    check(held_release_13003, 0, !US_101);
+    held_release_13003.r[6] = 7; check(held_release_13003, 0, !US_101);
+    held_release_13003.r[0] += 4; check(held_release_13003, 0, 1); held_release_13003.r[0] -= 4;
+    held_release_13003.r[4] = 0xfffffffcu; check(held_release_13003, 0, 1);
+    held_release_13003.r[4] = 0; check(held_release_13003, 0, 1);
+    /* Zone 7, frame 9355. Both item releases discard their return
+     * values. A missing method on one side must leave the other live. */
+    Cpu two_hands = {{0x186e8260, 0, 0, 0x7a320, 0x1853fd38, 0,
+                      0x1853fd38, 0x817c9f78, [14] = 0x810b5677}};
+    uint32_t release_points[][2] = {
+        {0x810b5677, 0x810b568b}, {0x810b8e23, 0x810b8e3d},
+        {0x81015c0b, 0x81015c7f},
+    };
+    for (int i = 0; i < 3; ++i) for (int side = 0; side < 2; ++side) {
+        two_hands.r[14] = release_points[i][side];
+        two_hands.r[0] = side ? 0x186e9260 : 0x186e8260;
+        check(two_hands, 0, !US_101);
+        check(two_hands, 4, 1);
+        two_hands.r[1]++; check(two_hands, 0, 1); two_hands.r[1]--;
+        two_hands.r[0] ^= 0x1000; check(two_hands, 0, 1);
+        two_hands.r[14] += 2; check(two_hands, 0, 1);
+    }
     /* Zone 14 bridge, SwiftUpdate, after the Schism room. */
     Cpu pool = {{0x1c13b0e0, 0, 0x1c13b000, 0xffe, 0x1c13b0e0, 0x16, 0x18,
                  0x16, [13] = 0x603794e0, [14] = 0x814d1931}};
@@ -197,6 +294,15 @@ int main(void) {
     pool.r[6] += 4; check(pool, 0, 1); pool.r[6] -= 4;
     pool.r[14] += 2; check(pool, 0, 1);
     pool.r[14] = 0; check(pool, 0, 1);
+    /* #17, Zone 7 frame 7893. Use the reported caller independently of
+     * the pack lookup so an omitted 1.01 mapping cannot pass this case. */
+    Cpu zone7 = {{0x18774000, 0x10103c10, 0x10103c28, 0, 0x18774000,
+                  0x10103c28, 0, 0x817c9f78, [13] = 0x10103bf8, [14] = 0x8113d8c7}};
+    check(zone7, 0, !US_101);
+    check(zone7, 8, 1);
+    zone7.r[13] += 4;
+    check(zone7, 0, 1);
+
     Cpu transform = {{0x10208000, 0x10103018, 0x10103030, 0, 0x10208000,
                      0x10103030, [13] = 0x10103000, [14] = 0x81130369}};
     uint32_t transform_lr = game_addr("object_transform_lr");

@@ -339,23 +339,38 @@ static void draw(uint32_t cx, const uint32_t *stream, uint32_t prim, uint32_t in
 	memset(&d, 0, sizeof d);
 	uint32_t pv = RD32(cx + CX_PVSTATE), pf = RD32(cx + CX_PFSTATE);
 	uint32_t vp = pv ? RD32(pv) : RD32(cx + CX_VPROG), fp = pf ? RD32(pf) : RD32(cx + CX_FPROG);
-	if (!vp || !fp) return;
+	if (!vp || !fp || !mapped(vp, 0x68) || !mapped(fp, 0x6c)) return;
 	/* vertex program: GXP +0, attributes +0x58 (count +0x5c), streams {stride, index source} +0x60 (count +0x64) */
 	d.vprog = RD32(vp);
 	d.fprog = RD32(fp);
 	/* #10: even a bound wrapper can have an empty GXP slot. Skip this
 	 * draw before reading its streams or queuing either shader for compilation. */
-	if (!d.vprog || !d.fprog) {
+	/* #17. A nonzero wrapper can still hold an unrelated value.
+	 * Validate both programs before using the GXP tables or scheduling
+	 * a shader job. A later valid draw can use the same wrapper. */
+	int vertex_ok = is_gxp(d.vprog) && mapped(d.vprog, 0x98);
+	int fragment_ok = is_gxp(d.fprog) && mapped(d.fprog, 0x98);
+	if (!vertex_ok || !fragment_ok) {
 		static unsigned warned;
-		unsigned missing = (!d.vprog ? 1u : 0u) | (!d.fprog ? 2u : 0u);
+		unsigned missing = (!vertex_ok ? 1u : 0u) | (!fragment_ok ? 2u : 0u);
 		if (!(__atomic_fetch_or(&warned, 1u << missing, __ATOMIC_RELAXED) & (1u << missing)))
-			fprintf(stderr, "    gxm: skipping draw with missing shader data (vertex %#x, fragment %#x)\n", d.vprog, d.fprog);
+			fprintf(stderr, "    gxm: skipping draw with missing or invalid shader data (vertex %#x, fragment %#x)\n", d.vprog, d.fprog);
 		return;
 	}
 	d.nattr = (int)RD32(vp + 0x5c); if (d.nattr > 16) d.nattr = 16;
-	memcpy(d.attr, G(RD32(vp + 0x58)), 8 * d.nattr);
 	d.nstream = (int)RD32(vp + 0x64); if (d.nstream > 16) d.nstream = 16;
-	for (int i = 0; i < d.nstream; i++) d.stride[i] = RD16(RD32(vp + 0x60) + 4 * i);
+	uint32_t attrs = RD32(vp + 0x58), streams = RD32(vp + 0x60);
+	if (d.nattr < 0 || d.nstream < 0 ||
+	    (d.nattr && !mapped(attrs, 8u * (uint32_t)d.nattr)) ||
+	    (d.nstream && !mapped(streams, 4u * (uint32_t)d.nstream))) {
+		static int warned;
+		if (!__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED))
+			fprintf(stderr, "    gxm: skipping draw with invalid vertex layout (program %#x, attrs %#x/%d, streams %#x/%d)\n",
+			        vp, attrs, d.nattr, streams, d.nstream);
+		return;
+	}
+	if (d.nattr) memcpy(d.attr, G(attrs), 8 * d.nattr);
+	for (int i = 0; i < d.nstream; i++) d.stride[i] = RD16(streams + 4 * i);
 	memcpy(d.stream, stream, sizeof d.stream);
 	/* fragment program: GXP +0, the blend info copy at [+0x68] (0: no blending) */
 	if (RD32(fp + 0x68)) {
