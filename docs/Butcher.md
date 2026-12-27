@@ -2,7 +2,11 @@
 
 [Report results on issue #17](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/17). Our biggest unresolved bug is a crash or freeze around the Butcher fight and the next doorway. We keep hitting cybersecurity restrictions when asking AI tools for debugging help. You can still help by testing normal gameplay or comparing redacted logs. Please respect your tool’s limits.
 
-## Retest on v0.3.40
+## Retest on v0.3.41
+
+Please note whether **Cheats → No Keys Required** was enabled. This US 1.01 option is off by default. The single-player diagnostic test with keyless doors ended cleanly after two door attempts. We still need a full fight and exit with normal keys. Both modes now include the same cleanup protection.
+
+## Earlier v0.3.40 tests
 
 The US 1.01 update guards audio playback, missing textures and weapon trails. A diagnostic replay crossed the problem doorway and reached “Destroy Steel First”. That test bypassed the lock. The release keeps normal key requirements. Please confirm whether you can defeat the Butcher, cross the door and move in the next room in one run.
 

@@ -18,6 +18,8 @@ untouched, and with no --hooks the generated code is byte-identical to a plain r
 --insn-hooks "0xADDR:name ...": the same, after one instruction instead of at a function's entry:
 recomp_ihook_<name>(Cpu *c, int reg), reg = the instruction's destination core register (-1 if it
 has none) -- for a constant a function builds mid-body (a pack's IHOOKS).
+branch_if_<label>_<name> calls a read-only predicate before the instruction and jumps forward
+within this function if true. Keep registers in Cpu for these functions so the predicate sees current values.
 The reserved name skip_null_<label> checks an unconditional indexed word load for an empty
 entry. Only a forward label in the same function is allowed. No host callback is involved.
 --unordered-loads: plain loads everywhere (A/B only). By default a function that uses exclusives or
@@ -1700,6 +1702,7 @@ class Fn:
                 lines.append(f"\trecomp_hook_{hook}(c);   /* --hooks: before the body, can change c->r / c->vfp */")
         if self.insns and self.insns[0].address != self.entry:
             lines.append(f"\tgoto L_{self.entry:08x};   /* an entry inside another function's code */")
+        has_predicate = False
         for i in self.prefix + ([None] if self.prefix else []) + self.insns:
             if i is None:   # the end of the entry's own decode: it continues where it meets the body's (entry_prefix)
                 last = self.prefix[-1]
@@ -1708,13 +1711,20 @@ class Fn:
                 continue
             lines.append(f"L_{i.address:08x}: /* {i.mnemonic} {i.op_str} */")
             lines.append(f"\tTR(0x{i.address:x}u);")
+            ih = IHOOKS.get(i.address, "")
+            if ih.startswith("branch_if_"):
+                match = re.fullmatch(r"branch_if_([0-9a-f]{8})_([a-zA-Z_]\w*)", ih)
+                if not match or int(match[1], 16) not in self.addrs or int(match[1], 16) <= i.address or i.cc != ARM_CC_AL:
+                    raise ValueError(f"invalid conditional skip at {i.address:#x}: {ih}")
+                has_predicate = True
+                lines.append(f"\tif (recomp_ihook_{ih}(c)) goto L_{match[1]};")
+                ih = None
             try:
                 for s in self.translate(i):
                     lines.append("\t" + s)
             except Unsupported as e:
                 self.unimpl.append((i.address, f"{i.mnemonic} {i.op_str}", str(e)))
                 lines.append(f"\tUNIMPL(c, 0x{i.address:x}u);")
-            ih = IHOOKS.get(i.address)
             if ih:
                 ops = i.operands
                 reg = GPR.get(i.reg_name(ops[0].reg), -1) if ops and ops[0].type == ARM_OP_REG else -1
@@ -1746,7 +1756,7 @@ class Fn:
         # form there so Clang need not optimize a huge set of live locals.
         if len(self.insns) >= 10000:
             return lines
-        return reg_locals(lines, 3 if hook else 2) if REG_LOCALS[0] else lines
+        return reg_locals(lines, 3 if hook else 2) if REG_LOCALS[0] and not has_predicate else lines
 
 
 # Registers as C locals (on unless --no-reg-locals): each function keeps the general registers it uses (r0-r14; the pc
@@ -2171,13 +2181,15 @@ def main():
         print(f"warning: --hooks {a:#x}:{HOOKS[a]} is not a function entry; that hook will never run")
     insn_addrs = {i.address for f in fns for i in f.insns} if IHOOKS else set()   # (every instruction's: built only to check hooks)
     for a in sorted(set(IHOOKS) - insn_addrs):
-        if IHOOKS[a].startswith("skip_null_"):
-            raise ValueError(f"no instruction for empty-entry check at {a:#x}")
+        if IHOOKS[a].startswith(("skip_null_", "branch_if_")):
+            raise ValueError(f"no instruction for conditional skip at {a:#x}")
         print(f"warning: --insn-hooks {a:#x}:{IHOOKS[a]} is not an instruction of any function; that hook will never run")
     decls = [f"extern {'int' if n.startswith('guard_') else 'void'} recomp_hook_{n}(Cpu *c);"
              for n in sorted(set(HOOKS.values()))]
     decls += [f"extern void recomp_ihook_{n}(Cpu *c, int reg);" for n in sorted(set(IHOOKS.values()))
-              if not n.startswith("skip_null_")]
+              if not n.startswith(("skip_null_", "branch_if_"))]
+    decls += [f"extern int recomp_ihook_{n}(const Cpu *c);" for n in sorted(set(IHOOKS.values()))
+              if n.startswith("branch_if_")]
     decls += [f"void fn_{f.entry:08x}(Cpu *c);" for f in fns]
     # --split N: a game is ~100x a firmware library; N part files (plus this one, with the tables)
     # compile in parallel and keep each translation unit a size compilers handle well
