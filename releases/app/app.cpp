@@ -554,7 +554,7 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 	return exe;
 }
 static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
-static bool g_third_person, g_zones, g_ammo, g_modify_stats;
+static bool g_third_person, g_zones, g_no_keys, g_ammo, g_modify_stats;
 static bool g_teleport;
 static bool g_reward[4], g_instant, g_money, g_free_shop;
 static int g_destination = 1;
@@ -592,6 +592,7 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 	unsigned rewards = g_instant ? 15 : 0;
 	for (int i = 0; i < 4; ++i) if (g_reward[i]) rewards |= 1u << i;
 	env.push_back({"SH_EARLY_REWARDS", std::to_string(rewards)});
+	env.push_back({"SH_KEYLESS_DOORS", g_no_keys ? "1" : "0"});
 	if (g_ammo) env.push_back({"SH_UNLIMITED_AMMO", "1"});
 	if (g_modify_stats) {
 		for (int i = 0; i < 6; ++i)
@@ -602,7 +603,7 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 	g_game = plat::start_game(S(game / exe), args, S(game), env, S(game / "session.log"), err);
 	if (g_game) {
 		g_god_mode = g_durability = g_lock_karma = g_custom_karma = false;
-		g_zones = g_ammo = g_modify_stats = false;
+		g_zones = g_no_keys = g_ammo = g_modify_stats = false;
 		g_instant = g_money = g_free_shop = false;
 		g_teleport = false;
 		for (bool &option : g_reward) option = false;
@@ -1198,6 +1199,8 @@ static void page_play() {
 		ImGui::Checkbox("God mode (1 HP minimum)", &g_god_mode);
 		ImGui::Checkbox("Infinite weapon durability", &g_durability);
 		ImGui::Checkbox("Unlimited ammo", &g_ammo);
+		ImGui::Checkbox("No Keys Required (US 1.01, single-player)", &g_no_keys);
+		if (g_no_keys) dim("For this launch only. Open padlocks without spending keys. Back up Saves first.");
 		ImGui::Checkbox("Instant reward unlocks", &g_instant);
 		if (g_instant) dim("Max backpack, power attacks, artifacts and shop accessories. Includes all early rewards.");
 		ImGui::Checkbox("Unlimited money", &g_money);

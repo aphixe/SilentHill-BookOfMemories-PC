@@ -1,5 +1,7 @@
 # Silent Hill: Book of Memories for PC
 
+**[v0.3.41 — Zone 7 cleanup and optional keyless doors](releases/RELEASE-NOTES-v0.3.41.md)**
+
 An unofficial native port of the PS Vita game *Silent Hill: Book of Memories*, for Windows and Linux, including the Steam Deck, built with
 [Project Nativ](https://github.com/TheLostPantheon/nativ). The game's code is recompiled into a native program on your own
 machine, from your own copy of the game.
@@ -261,6 +263,8 @@ For normal play, follow the [European installation instructions](#installing-the
 ## Music and optional cheats
 
 Press **F10 â†’ Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
+
+**No Keys Required** is a separate single-player cheat. Normal locks remain the default. Open the installed launcher, expand **Cheats**, and check **No Keys Required** before starting the game. Interact with the padlock normally. This skips the key requirement and cost for this launch only. It does not give you inventory keys or skip other objectives. Back up **Saves** first because opened doors may stay open in your save.
 
 Open the installed launcher directly and expand **Cheats** before pressing **PLAY**. Select **God mode**, **Infinite weapon durability**, **Unlimited ammo**, **Unlock Zones 1-100**, **Modify attributes**, or **Lock karma** independently. God mode lets you take damage and react to hits, but keeps you at 1 HP when a hit would kill you. You can still heal normally. Karma can stay at its starting value or at a level you set from 0 to 100 (50 is neutral). Unlimited ammo keeps a loaded weapon from spending rounds. Load an empty gun first. Durability prevents wear on equipped weapons without repairing damage or adding ammunition.
 
