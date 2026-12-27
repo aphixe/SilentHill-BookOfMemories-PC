@@ -29,12 +29,17 @@ static int settings_int(const char *key, int fallback) {
     return mode < 0 ? fallback : mode;
 }
 static uint64_t display_frames(void) { return 100; }
-static float window_book_vertical_projection(void) { return tall ? 1.6f/(960.f/544.f) : 1; }
+static int book_output_wide = 1;
+static int book_controls(void) { return 1; }
+static const char *ratio_override;
+static void aspect_ratio_setting(char *out, const char *fallback) {
+    strcpy(out, ratio_override ? ratio_override : tall ? fallback : "native");
+}
 static float window_aspect_widen(void) { return 1; }
 static int overlay_is_open(void) { return 0; }
 static int overlay_dialog_active(void) { return 0; }
 """
-source += extract(window, "static uint64_t book_view_frame;", "/* the mouse (window points)")
+source += extract(window, "float window_book_vertical_projection(void) {", "/* the mouse (window points)")
 source += extract(window, "static int book_in_play(", "int window_book_custom_hud(")
 source += extract(gpu, "static float book_hud_y =", "static void hud_note_present(")
 source += r"""
@@ -64,7 +69,20 @@ int main(void) {
     assert(!book_hud_centered && book_hud_y==window_book_vertical_projection());
     mode=0;
     assert(window_book_hud_projection()==1);
+    ratio_override="16:9";
+    for(int camera=0; camera<=1; camera++) {
+        book_view_frame=camera ? 99 : 0;
+        check_rect(1280,800,40);
+        check_rect(1280,720,0);
+        check_rect(1920,1080,0);
+        assert(window_book_hud_projection()==1 && !book_center_menu());
+    }
+    book_output_wide=0;
+    ratio_override="16:10";
+    check_rect(1280,800,0);
+    ratio_override=NULL;
     tall=0; mode=2;
+    assert(fabsf(picture_aspect()-960.f/544.f)<.00001f);
     assert(window_book_hud_projection()==1 && !book_center_menu());
     return 0;
 }

@@ -586,12 +586,12 @@ static void page_display(void) {
 		int mode = window_get_book_display();
 		if (book_display_picker(mode)) choose_book_output(mode);
 		ui::row("Aspect ratio", "Auto uses the taller camera at 16:10.");
-		static const char *const ids[] = {"auto", "native", "16:10"};
-		static const char *const names[] = {"Auto##ar", "Original##ar", "16:10##ar"};
+		static const char *const ids[] = {"auto", "native", "16:9", "16:10"};
+		static const char *const names[] = {"Auto##ar", "Original##ar", "16:9##ar", "16:10##ar"};
 		char cur[16];
 		settings_str("aspect_ratio", "auto", cur, sizeof cur);
-		int v = !strcmp(cur, "16:10") ? 2 : !strcmp(cur, "native") ? 1 : 0;
-		if (ui::segmented(names, 3, &v)) {
+		int v = !strcmp(cur, "16:10") ? 3 : !strcmp(cur, "16:9") ? 2 : !strcmp(cur, "native") ? 1 : 0;
+		if (ui::segmented(names, 4, &v)) {
 			settings_set_own("aspect_ratio", ids[v]);
 			settings_save();
 		}
