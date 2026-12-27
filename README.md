@@ -1,5 +1,7 @@
 # Silent Hill: Book of Memories for PC
 
+**[v0.3.43 — Backpack shortcuts and exact 16:9](releases/RELEASE-NOTES-v0.3.43.md)**
+
 **[v0.3.42 — Centered HUD and menus on 16:10 displays](releases/RELEASE-NOTES-v0.3.42.md)**
 
 **[v0.3.41 — Zone 7 cleanup and optional keyless doors](releases/RELEASE-NOTES-v0.3.41.md)**
@@ -152,7 +154,7 @@ SteamVR should work with compatible headsets. Reports from other Quest models an
 
 The choice is saved per installation. Set it in Setup or the installed launcher under **Game resolution**, or change it in the game under **F10 → Display → Output resolution** or **View → Resolution**.
 
-In **F10 → Display**, **Aspect ratio → Auto** opens up the camera vertically at 16:10. Choose **16:10** to force that framing, or **Original** for the original camera. Use **Render scale** to adjust how finely the game draws the scene.
+In **F10 → Display**, **Aspect ratio → Auto** opens up the camera vertically at 16:10. Choose **16:10** to force that framing, **16:9** for exact widescreen or **Original** for the original camera. Use **Render scale** to adjust how finely the game draws the scene.
 
 Gameplay fills the taller screen. The minimap, health bars and inventory now share one centered 16:9 area. On a 1280×800 display the HUD uses the middle 1280×720, leaving 40 pixels of gameplay above and below. Standalone game menus use that same area with black bars. F10 keeps its independent layout.
 
@@ -426,6 +428,8 @@ Open F10 → Display → HUD editor → Edit layout. Drag a group in the preview
 Save layout enables the layout and stores it in Game/settings.ini alongside the existing settings. Resume gameplay to see the result. Turn off Use layout to keep your saved layout while returning to the default. On 16:10 displays choose 16:9 centered. The editor starts disabled. Group detection uses draw positions, so some scenes may behave differently.
 
 ## Backpack shortcuts
+
+**F10 → Controls → Backpack → Enable backpack shortcuts** is on by default. Turn it off to disable slot keys, backpack button shortcuts, badges and wheel selection together. Your normal attack bindings work with the bag open again. Saved remaps and the separate Quick heal option stay in place.
 
 Press 9 to open or close the backpack. The starter bag uses 1 for ammo, 2 for health and 3 for repair. As the bag grows, 1 through 4 run left to right along the bottom, and 5 through 8 run right to left along the top. The maximum upgrade has eight item slots and the backpack button. Only visible slots receive shortcuts. Closing the bag restores normal attack bindings.
 

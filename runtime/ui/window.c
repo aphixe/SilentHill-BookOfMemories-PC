@@ -1290,7 +1290,8 @@ static void pad_main(SDL_Gamepad *pad, int k, int dn) {
 }
 static int book_bag_slots(void) {
     uint64_t frame=display_frames(), seen=__atomic_load_n(&book_bag_frame,__ATOMIC_RELAXED);
-    return seen && frame-(seen>>4)<=2 && book_controls() && !display_pstv_active() && book_in_play(frame) ? (int)(seen&15) : 0;
+    if (!seen || frame-(seen>>4)>2 || !book_controls() || display_pstv_active() || !book_in_play(frame)) return 0;
+    return settings_int("book_backpack_shortcuts",1) ? (int)(seen&15) : 0;
 }
 /* Guest touch coordinates. The normal mouse path undoes layout transforms
  * before reaching this point, so synthetic taps use original slot centers. */

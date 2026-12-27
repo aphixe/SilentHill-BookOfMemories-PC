@@ -391,6 +391,8 @@ static const char *heal_pad_label() {
 	return combo;
 }
 static void book_backpack_options(void) {
+    book_camera_option("Enable backpack shortcuts","book_backpack_shortcuts",1);
+    if (!settings_int("book_backpack_shortcuts",1)) return;
     book_camera_option("Show backpack shortcuts","book_slot_labels",1);
     book_camera_option("Mouse wheel selects weapons","book_wheel_weapons",1);
 }

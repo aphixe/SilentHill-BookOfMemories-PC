@@ -24,7 +24,9 @@ static int book_custom, book_custom_layout;
 static int window_book_custom_hud(void) { return 0; }
 static int book_read_layout(void) { return 0; }
 static int aspect_mode, mode = -1, tall = 1;
+static int shortcuts=-1;
 static int settings_int(const char *key, int fallback) {
+    if (!strcmp(key,"book_backpack_shortcuts")) return shortcuts<0 ? fallback : shortcuts;
     assert(!strcmp(key, "book_hud_16_10"));
     return mode < 0 ? fallback : mode;
 }
@@ -61,7 +63,12 @@ int main(void) {
     book_bag_quad((float[]){.566f,.696f,-.943f,-.700f});
     book_bag_quad((float[]){.708f,.838f,-.944f,-.702f});
     assert(book_bag_capacity(book_bag_mask)==3);
+    shortcuts=0;
+    window_book_bag_drawn(1);
+    assert(!book_bag_slots());
     window_book_bag_drawn(3);
+    assert(!book_bag_slots());
+    shortcuts=-1;
     assert(book_bag_slots()==3);
     book_view_frame=0;
     assert(!book_bag_slots());
@@ -75,6 +82,10 @@ int main(void) {
         assert(book_bag_capacity(book_bag_mask)==n);
         assert(!book_bag_capacity(book_bag_mask&255));
         window_book_bag_drawn(n);
+        assert(book_bag_slots()==(int)n);
+        shortcuts=0;
+        assert(!book_bag_slots());
+        shortcuts=1;
         assert(book_bag_slots()==(int)n);
     }
     book_bag_frame=(96ULL<<4)|8;
