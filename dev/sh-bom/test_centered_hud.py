@@ -42,6 +42,12 @@ static int overlay_dialog_active(void) { return 0; }
 source += extract(window, "float window_book_vertical_projection(void) {", "/* the mouse (window points)")
 source += extract(window, "static int book_in_play(", "int window_book_custom_hud(")
 source += extract(gpu, "static float book_hud_y =", "static void hud_note_present(")
+source += "static int display_pstv_active(void) {return 0;}\n"
+source += extract(window, "static uint64_t book_bag_frame;", "static int book_in_play(")
+source += extract(window, "static int book_bag_slots(", "/* Guest touch coordinates.")
+source += "static void observe(const float *b) {\n"
+source += extract(gpu, "/* Backpack backplates", "    if (hud) memcpy").replace("hud && d->count == 5", "1")
+source += "}\n"
 source += r"""
 static void check_rect(int width, int height, int top) {
     float sx, sy, sw, sh, x, y, w, h;
@@ -51,6 +57,18 @@ static void check_rect(int width, int height, int top) {
     assert(!sx && !sy && sw==960 && sh==544);
 }
 int main(void) {
+    book_view_frame=99;
+    observe((float[]){.802f,1.058f,-1.063f,-.611f}); /* closed bag icon */
+    assert(!book_bag_slots());
+    observe((float[]){.409f,.851f,-.974f,-.678f}); /* Fire 1 */
+    assert(book_bag_slots()==3);
+    book_view_frame=0;
+    assert(!book_bag_slots());
+    book_view_frame=99;
+    observe((float[]){.242f,.859f,-.994f,-.429f}); /* Light 7 */
+    assert(book_bag_slots()==5);
+    book_bag_frame=(96ULL<<3)|5;
+    assert(!book_bag_slots());
     for (int k=2; k<=4; k++) {
         book_view_frame=0;
         check_rect(640*k,400*k,20*k);

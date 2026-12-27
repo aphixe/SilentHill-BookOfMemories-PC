@@ -838,7 +838,7 @@ static void page_controls(void) {
 			book_stick_slider(-FLT_MIN);
 			ui::row("Invert Y", "Flip vertical right-stick movement in third-person view.");
 			book_camera_option("Invert right stick Y", "book_invert_y");
-			ui::row("Backpack", "With the bag open, 1-4 tap the bottom row and 5 taps the upper weapon. Wheel up selects 5 and down selects 1. Remap below under Buttons.");
+			ui::row("Backpack", "Slots run left to right. The starter bag uses 1-3. With five slots, wheel up selects 5 and down selects 1. Remap under Buttons.");
             book_backpack_options();
             ui::row("Quick heal", "Tap the health pack in the open backpack. Change the shortcut below under Buttons.");
 			book_quick_heal_option();
@@ -1321,8 +1321,8 @@ int overlay_draws_hud(void) { return g_ctx && g_has_window; }
 static void book_slot_labels(ImDrawList *dl) {
     if (g_intro || !is_book_of_memories() || !settings_int("book_slot_labels",1)) return;
     float xs[5],ys[5],h;
-    if (!window_book_slot_points(xs,ys,&h)) return;
-    for (int i=0;i<5;i++) {
+    int slots=window_book_slot_points(xs,ys,&h);
+    for (int i=0;i<slots;i++) {
         float x=xs[i], y=ys[i];
         int pad=window_pad_input(PBA_SLOT1+i);
         const char *key=window_kb_key_name(window_kb_count()-5+i);
