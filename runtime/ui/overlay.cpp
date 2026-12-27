@@ -69,6 +69,7 @@
 extern "C" {
 #include "online/m2.h"   /* (online_status: the Game page's Online now) */
 #include "settings.h"
+#include "book_layout.h"
 int net_online(void); const char *net_online_needs(void);
 /* display.c */
 void display_set_paused(int on);
@@ -107,6 +108,7 @@ static bool g_has_window;      /* overlay_init was given a real SDL_Window: the 
 /* written by the window thread, read by the game thread (display.c's pause, window.c's audio): atomic,
  * like every other flag that crosses those threads (rscale_req, osd_level_v). g_paused: Game > Pause
  * in the menu bar -- the game held (display.c, as for the menu) with nothing but a banner on screen */
+static bool hud_editing;
 static std::atomic<bool> g_open, g_want_quit, g_want_capture, g_paused;
 static std::atomic<bool> g_intro;                 /* the touch card is up (the game paused under it) */
 static void intro_end(void); static void build_intro(void);
@@ -185,7 +187,7 @@ void overlay_close(void) {   /* closing the menu resumes: a Game > Pause doesn't
 	intro_end();
 	if (g_prep_card) { g_prep_card = false; gfx_gpu_shader_prep_skip(); }   /* (the card closed before the builds were done: Skip) */
 	conflict.action = -1; g_quit_card = false; g_rebind = g_prebind = -1; g_prebind_end = 0;
-	g_open = false; g_paused = false; apply_pause();
+	hud_editing = false; g_open = false; g_paused = false; apply_pause();
 }
 void overlay_toggle(void) { if (g_open) overlay_close(); else overlay_open(); }
 void overlay_set_paused(int on) { if (g_ctx) { g_paused = on != 0; apply_pause(); } }
@@ -479,6 +481,104 @@ static void choose_book_output(int mode) {
 		result == 0 ? "The display could not switch to that resolution." : "Applied for this session. Could not save the resolution.", 4);
 }
 
+/* The game is paused. Show draggable bounds rather than moving a frozen texture. */
+static BookLayout hud_draft;
+static int hud_pick;
+static void hud_edit_begin() {
+	hud_draft = book_read_layout();
+	hud_pick = 0;
+	hud_editing = true;
+}
+static void hud_editor() {
+	const ImGuiIO &io = ImGui::GetIO();
+	const float em = ImGui::GetFontSize();
+	const char *names[] = {"Health + weapon", "Karma", "Map + compass", "Inventory"};
+	ImGui::SetNextWindowPos(ImVec2(0,0));
+	ImGui::SetNextWindowSize(io.DisplaySize);
+	ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(19,16,29,240));
+	ImGui::Begin("##hud_layout", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+	ImGui::PopStyleColor();
+	ImGui::TextUnformatted("HUD editor");
+	ImGui::SameLine();
+	ImGui::TextColored(ImVec4(.82f,.68f,1,1), "EXPERIMENTAL");
+	ImGui::SameLine();
+	ImGui::TextDisabled("Drag a group, then adjust its size. Resume to see changes.");
+	const ImVec2 available=ImGui::GetContentRegionAvail();
+	float width=fminf(available.x-2*em, (available.y-6*em)*16/9);
+	if (width<12*em) width=12*em;
+	float height=width*9/16;
+	ImVec2 pos=ImGui::GetCursorScreenPos();
+	pos.x+=(available.x-width)*.5f; pos.y+=.5f*em;
+	auto *draw=ImGui::GetWindowDrawList();
+	draw->AddRectFilled(pos,ImVec2(pos.x+width,pos.y+height),IM_COL32(38,33,54,244),6);
+	for (int j=1;j<16;j++) {
+		float x=pos.x+width*j/16;
+		draw->AddLine(ImVec2(x,pos.y),ImVec2(x,pos.y+height),IM_COL32(210,190,255,j==8?78:20));
+		if (j<9) {
+			float y=pos.y+height*j/9;
+			draw->AddLine(ImVec2(pos.x,y),ImVec2(pos.x+width,y),IM_COL32(210,190,255,20));
+		}
+	}
+	draw->AddRect(pos,ImVec2(pos.x+width,pos.y+height),IM_COL32(151,126,194,225),6);
+	static int drag_x,drag_y;
+	for(int i=0;i<BOOK_GROUPS;i++) {
+		BookBox b=book_placed(&hud_draft,i);
+		ImVec2 a(pos.x+width*b.x/1000,pos.y+height*b.y/1000);
+		ImVec2 size(width*b.w/1000,height*b.h/1000);
+		ImGui::SetCursorScreenPos(a);
+		ImGui::PushID(i);
+		ImGui::InvisibleButton("##move",size);
+		if(ImGui::IsItemActivated()) {
+			hud_pick=i; drag_x=hud_draft.x[i]; drag_y=hud_draft.y[i];
+		}
+		const bool active=ImGui::IsItemActive(), hover=ImGui::IsItemHovered();
+		if(active && ImGui::IsMouseDragging(0)) {
+			ImVec2 d=ImGui::GetMouseDragDelta(0);
+			book_move(&hud_draft,i,drag_x+(int)roundf(d.x*1000/width),drag_y+(int)roundf(d.y*1000/height));
+		}
+		if(hover || active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+		ImVec2 z(a.x+size.x,a.y+size.y);
+		draw->AddRectFilled(a,z,i==hud_pick?IM_COL32(103,68,166,230):IM_COL32(64,56,88,235),6);
+		draw->AddRect(a,z,i==hud_pick||hover?IM_COL32(220,199,255,255):IM_COL32(151,129,195,255),6);
+		char text[64];
+		snprintf(text,sizeof text,"%s  %d%%",names[i],hud_draft.pct[i]);
+		if(ImGui::CalcTextSize(text).x>size.x-8) snprintf(text,sizeof text,"%d  %d%%",i+1,hud_draft.pct[i]);
+		ImVec2 t=ImGui::CalcTextSize(text);
+		draw->PushClipRect(a,z,true);
+		draw->AddText(ImVec2(a.x+(size.x-t.x)*.5f,a.y+(size.y-t.y)*.5f),IM_COL32_WHITE,text);
+		draw->PopClipRect();
+		ImGui::PopID();
+	}
+	ImGui::SetCursorScreenPos(ImVec2(pos.x,pos.y+height+.65f*em));
+	ImGui::SetNextItemWidth(10*em);
+	ImGui::Combo("##group",&hud_pick,names,BOOK_GROUPS);
+	ImGui::SameLine();
+	int size=hud_draft.pct[hud_pick];
+	ImGui::SetNextItemWidth(fminf(16*em,width*.36f));
+	if(ImGui::SliderInt("Scale",&size,50,150,"%d%%")) book_resize(&hud_draft,hud_pick,size);
+	ImGui::SameLine();
+	if(ImGui::Button("Reset group")) {
+		hud_draft.pct[hud_pick]=100;
+		book_move(&hud_draft,hud_pick,0,0);
+	}
+	ImGui::SetCursorScreenPos(ImVec2(pos.x,ImGui::GetCursorScreenPos().y+.3f*em));
+	bool overlap=book_overlap(&hud_draft);
+	ImGui::BeginDisabled(overlap);
+	if(ui::primary_button("Save layout")) {
+		book_save_layout(&hud_draft);
+		hud_editing=false;
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	if(ImGui::Button("Cancel")) hud_editing=false;
+	ImGui::SameLine();
+	if(ImGui::Button("Reset all")) hud_draft=book_defaults();
+	ImGui::SameLine();
+	if(overlap) ImGui::TextColored(ImVec4(1,.7f,.4f,1),"Separate overlapping groups to save.");
+	else ImGui::TextDisabled("Saved per game in settings.ini");
+	ImGui::End();
+}
+
 static void page_display(void) {
 	if (!ui::rows_begin("display")) return;
 	if (is_book_of_memories()) {
@@ -504,6 +604,16 @@ static void page_display(void) {
 			settings_set_own("book_hud_16_10", hud == 0 ? "2" : hud == 1 ? "1" : "0");
 			settings_save();
 		}
+		ui::row("HUD editor", "Experimental. Move and resize gameplay groups. Use 16:9 centered on taller screens.");
+		bool custom = settings_int("book_hud_custom", 0) != 0;
+		if (ImGui::Button("Edit layout...")) hud_edit_begin();
+		ImGui::SameLine();
+		if (ImGui::Checkbox("Use layout", &custom)) {
+			settings_set_own("book_hud_custom", custom ? "1" : "0");
+			settings_save();
+		}
+		if (custom && hud && window_book_vertical_projection() < 1.f)
+			ImGui::TextDisabled("Select 16:9 centered to apply.");
 	}
 	ui::row("Render scale", "How finely the game draws the scene. Higher values are sharper and use more GPU power.");
 	{	int rs = gfx_gpu_render_scale_wanted(), mx = gfx_gpu_render_scale_max(), v = rs - 1;   /* (a pick shows at once: it applies at the game's next scene) */
@@ -824,6 +934,7 @@ static int g_select_tab = -1;   /* the bar asked for this page (open_page): sele
 static int g_section = TAB_DISPLAY;
 static void open_page(int tab) { g_select_tab = tab; overlay_open(); }
 static void build_ui(void) {
+	if (hud_editing) { hud_editor(); return; }
 	ImGuiIO &io = ImGui::GetIO();
 	const bool book = is_book_of_memories();
 	const float em = ImGui::GetFontSize();
@@ -1867,7 +1978,7 @@ static void build_prep(void) {
 	if (g_prep_demo[0] >= 0) { done = g_prep_demo[0]; total = g_prep_demo[1]; eta = g_prep_demo[2]; }
 	else ps = gfx_gpu_shader_prep(&done, &total, &eta);
 	if (ps != 1) {   /* the builds are done (or the card was never meant): back to the game */
-		g_prep_card = false; g_open = false; g_paused = false; apply_pause();
+		g_prep_card = false; hud_editing = false; g_open = false; g_paused = false; apply_pause();
 		if (ps == 3) overlay_toast_titled("Shaders ready", "Built for this computer: no more pauses to build them.", 4.0);
 		return;
 	}
@@ -1906,7 +2017,7 @@ static void build_prep(void) {
 static void layout_choose(int v) {
 	if (g_layout_remember) { settings_set_int("controller_layout", v); settings_save(); }
 	g_layout_card = false; g_layout_ask = 0; g_layout_answer = v;
-	g_open = false; g_paused = false; apply_pause();
+	hud_editing = false; g_open = false; g_paused = false; apply_pause();
 }
 static void build_layout(void) {
 	const ImGuiViewport *vp = ImGui::GetMainViewport(); const float em = ImGui::GetFontSize();
@@ -2002,6 +2113,12 @@ static void forced_frame(SDL_GPUDevice *device, SDL_GPUTexture *target, uint32_t
 void overlay_render_forced(SDL_GPUDevice *device, SDL_GPUTexture *target, uint32_t w, uint32_t h, const char *ui) {
 	if (!g_ctx || !device) return;
 	g_nmarks = 0; g_rear[2] = 0; g_nosd = 0;
+	if (ui && !strcmp(ui,"hud-editor")) {
+		hud_edit_begin();
+		for (int i=0;i<3;i++) forced_frame(device,target,w,h,i==2,build_ui);
+		hud_editing=false;
+		return;
+	}
 	if (!ui || !*ui || !strncmp(ui, "menu", 4)) {
 		/* "menu:<tab>" opens the full menu on that page (the tab bar applies a selection on its next layout) */
 		if (ui && ui[4] == ':') for (int i = 0; i < TAB_N; i++) if (!strcmp(ui + 5, g_tab_names[i])) g_select_tab = i;

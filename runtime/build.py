@@ -258,7 +258,7 @@ def main(argv):
     CXXFLAGS += ["-I", IMGUIOBJ]
     for s in imgui_srcs:
         o = os.path.join(IMGUIOBJ, os.path.splitext(os.path.basename(s))[0] + ".o")
-        rec = made_from([s, os.path.join(RT, "ui", "overlay.h")] + ([PROMPTS_H] if s.endswith("overlay.cpp") else []))
+        rec = made_from([s, os.path.join(RT, "ui", "overlay.h")] + ([PROMPTS_H, os.path.join(RT, "core", "book_layout.h")] if s.endswith("overlay.cpp") else []))
         if not object_current(o, rec):
             work.append(([CXX, "-c"] + CXXFLAGS + [s, "-o", f"{o}.{os.getpid()}"], s, o, CXX, True, rec))
 

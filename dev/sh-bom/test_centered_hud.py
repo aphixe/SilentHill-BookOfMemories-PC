@@ -20,6 +20,9 @@ source = r"""
 #include <stdlib.h>
 #include <string.h>
 enum { ASPECT_FIT, ASPECT_STRETCH, ASPECT_FILL };
+static int book_custom, book_custom_layout;
+static int window_book_custom_hud(void) { return 0; }
+static int book_read_layout(void) { return 0; }
 static int aspect_mode, mode = -1, tall = 1;
 static int settings_int(const char *key, int fallback) {
     assert(!strcmp(key, "book_hud_16_10"));
@@ -32,7 +35,7 @@ static int overlay_is_open(void) { return 0; }
 static int overlay_dialog_active(void) { return 0; }
 """
 source += extract(window, "static uint64_t book_view_frame;", "/* the mouse (window points)")
-source += extract(window, "static int book_in_play(", "static int last_touch_key")
+source += extract(window, "static int book_in_play(", "int window_book_custom_hud(")
 source += extract(gpu, "static float book_hud_y =", "static void hud_note_present(")
 source += r"""
 static void check_rect(int width, int height, int top) {

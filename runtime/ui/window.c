@@ -43,6 +43,7 @@
 #include "gfx.h"
 #include "metrics.h"
 #include "settings.h"
+#include "book_layout.h"
 #include "overlay.h"
 #include "padbind.h"
 #include "framegen/framegen.h"
@@ -638,6 +639,10 @@ float window_book_hud_projection(void) {
 	if (!book_camera_recent(display_frames())) return 1.0f;
 	return 0.9f;  /* (16:10) / (16:9), independent of the 960x544 camera */
 }
+int window_book_custom_hud(void) {
+	return book_controls() && book_camera_recent(display_frames()) && settings_int("book_hud_custom",0) &&
+	       (window_book_vertical_projection() >= 1.f || settings_int("book_hud_16_10",2) == 2);
+}
 static int last_touch_key[2];   /* the input behind each panel's latest contact (window_last_touch_key) */
 int window_last_touch_key(int port) { return last_touch_key[port & 1]; }
 int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
@@ -655,6 +660,15 @@ int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
 		if (n && window_book_hud_projection() < 1.0f)
 			for (int i = 0; i < n; i++)
 				if (keys[i] != 4 && keys[i] != 5 && keys[i] != 6) ys[i] = gfx_book_hud_touch_y(xs[i], ys[i]);
+		if (n && window_book_custom_hud()) {
+			BookLayout layout = book_read_layout();
+			int kept = 0;
+			for (int i=0;i<n;i++) {
+				if ((keys[i]<4 || keys[i]>6) && !book_unmove(&layout,&xs[i],&ys[i])) continue;
+				xs[kept]=xs[i]; ys[kept]=ys[i]; keys[kept++]=keys[i];
+			}
+			n=kept;
+		}
 		uint64_t start = __atomic_load_n(&book_heal_frame, __ATOMIC_RELAXED);
 		if (start) {
 			uint64_t frame = display_frames();
