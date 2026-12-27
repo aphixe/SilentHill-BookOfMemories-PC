@@ -210,7 +210,7 @@ extern "C" { int window_key_action(SDL_Keycode); int window_kb_count(void); cons
 static const char *pad_input_label(int in);   /* (below, with pad_names) */
 /* the Controls page's name for a controller action: the keyboard table's own words, then the four a keyboard has no use for */
 static const char *pad_action_label(int a) {
-	if (a>=PBA_SLOT1) return window_kb_label(window_kb_count()-5+a-PBA_SLOT1);
+	if (a>=PBA_SLOT1) return window_kb_label(window_kb_count()-9+a-PBA_SLOT1);
 	static const char *const extra[6] = {"Front touch cursor (PS TV: L2)", "Rear touch cursor (PS TV: R2)", "PS TV: L3", "PS TV: R3 (also recentres the gyro)", "Toggle mouse look", "Quick heal"};
 	return a >= PBA_L2 ? extra[a - PBA_L2] : window_kb_label(a + 4);
 }
@@ -838,7 +838,7 @@ static void page_controls(void) {
 			book_stick_slider(-FLT_MIN);
 			ui::row("Invert Y", "Flip vertical right-stick movement in third-person view.");
 			book_camera_option("Invert right stick Y", "book_invert_y");
-			ui::row("Backpack", "Slots run left to right. The starter bag uses 1-3. With five slots, wheel up selects 5 and down selects 1. Remap under Buttons.");
+			ui::row("Backpack", "1-4 along the bottom, 5-8 from the upper right. 9 toggles the bag. Scroll to cycle weapon slots. Remap under Buttons.");
             book_backpack_options();
             ui::row("Quick heal", "Tap the health pack in the open backpack. Change the shortcut below under Buttons.");
 			book_quick_heal_option();
@@ -1320,12 +1320,14 @@ static char g_osd[7][40]; static int g_nosd;   /* the overlay's lines this frame
 int overlay_draws_hud(void) { return g_ctx && g_has_window; }
 static void book_slot_labels(ImDrawList *dl) {
     if (g_intro || !is_book_of_memories() || !settings_int("book_slot_labels",1)) return;
-    float xs[5],ys[5],h;
+    float xs[9],ys[9],h;
     int slots=window_book_slot_points(xs,ys,&h);
-    for (int i=0;i<slots;i++) {
+    if (!slots) return;
+    for (int i=0;i<9;i++) {
+        if (i!=8 && (slots==1 || i>=slots)) continue;
         float x=xs[i], y=ys[i];
         int pad=window_pad_input(PBA_SLOT1+i);
-        const char *key=window_kb_key_name(window_kb_count()-5+i);
+        const char *key=window_kb_key_name(window_kb_count()-9+i);
         const char *label=pad>=0 && (!window_kbm_active() || !key || !*key) ? pad_input_label(pad) : key;
         if (!label || !*label) continue;
         ImFont *font=ImGui::GetFont();

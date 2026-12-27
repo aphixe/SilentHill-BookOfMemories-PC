@@ -2854,7 +2854,31 @@ int gfx_gpu_book_hud_touch_y(int x, int y) {
 	}
 	return y;
 }
+/* Collect the distinct slot frames before custom HUD transforms. Empty
+ * weapon cells have frames too. Ignore item art and duplicate passes. */
+static unsigned book_bag_mask;
+static void book_bag_quad(const float *b) {
+    float w=b[1]-b[0], h=b[3]-b[2];
+    float x=(b[0]+b[1])*.5f, y=-(b[2]+b[3])*.5f;
+    if (fabsf(w-.256f)<.008f && fabsf(h-.452f)<.008f &&
+        fabsf(x-.93f)<.025f && fabsf(y-.837f)<.025f) book_bag_mask |= 256;
+    if (fabsf(w-.134f)>.009f || fabsf(h-.242f)>.009f) return;
+    int col=(int)roundf((x-.315f)/.15f);
+    if (col<0 || col>3 || fabsf(x-(.315f+col*.15f))>.044f) return;
+    if (fabsf(y-.835f)<.035f) book_bag_mask |= 1u<<col;
+    if (fabsf(y-.58f)<.035f) book_bag_mask |= 1u<<(7-col);
+}
+static unsigned book_bag_capacity(unsigned mask) {
+    if (!(mask&256)) return 0;
+    if ((mask&255)==14) return 3;
+    for (unsigned n=4;n<=8;n++) if ((mask&255)==(1u<<n)-1) return n;
+    return 1; /* just the backpack button */
+}
 static void hud_note_present(uint32_t base) {
+    extern void window_book_bag_drawn(unsigned slots);
+    unsigned bag=book_bag_capacity(book_bag_mask);
+    book_bag_mask=0;
+    if (bag) window_book_bag_drawn(bag);
 	for (int i = 0; i < 4; i++) if (presented_ring[i] == base) goto mode;
 	presented_ring[presented_n++ & 3] = base;
 mode:;
@@ -2908,16 +2932,7 @@ static int book_hud_draw(const GfxDraw *d, float out[4]) {
 	int hud = ok && b[4] > 0.999f && b[5] < 1.001f &&
 	          (book_hud_centered ? (b[1] - b[0] < 1.98f || b[3] - b[2] < 1.98f)
 	                             : (b[1] - b[0] < 1.8f && b[3] - b[2] < 1.8f));
-	/* Backpack backplates vary with capacity. Match before layout transforms. */
-    if (hud && d->count == 5) {
-        extern void window_book_bag_drawn(unsigned slots);
-        if (fabsf(b[0]-.409f)<.006f && fabsf(b[1]-.851f)<.006f &&
-            fabsf(b[2]+.974f)<.006f && fabsf(b[3]+.678f)<.006f)
-            window_book_bag_drawn(3);
-        else if (fabsf(b[0]-.242f)<.006f && fabsf(b[1]-.859f)<.006f &&
-                 fabsf(b[2]+.994f)<.006f && fabsf(b[3]+.429f)<.006f)
-            window_book_bag_drawn(5);
-    }
+	if (hud && d->count == 5) book_bag_quad(b);
     if (hud) memcpy(out, b, 4 * sizeof(float));
 	static int log = -1; if (log < 0) log = getenv("RECOMP_HUD_LOG") != 0;
 	if (log && ok) fprintf(stderr, "    book hud: vprog %#x %u verts %s viewport %d x %.3f..%.3f y %.3f..%.3f w %.3f..%.3f\n",

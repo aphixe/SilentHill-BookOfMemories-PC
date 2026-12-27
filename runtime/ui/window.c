@@ -222,8 +222,12 @@ static KbBind kb_binds[] = {
     {"bind_slot3", "Backpack slot 3", "3", 0},
     {"bind_slot4", "Backpack slot 4", "4", 0},
     {"bind_slot5", "Backpack slot 5", "5", 0},
+    {"bind_slot6", "Backpack slot 6", "6", 0},
+    {"bind_slot7", "Backpack slot 7", "7", 0},
+    {"bind_slot8", "Backpack slot 8", "8", 0},
+    {"bind_slot9", "Toggle backpack", "9", 0},
 };
-enum { KB_N = (int)(sizeof kb_binds / sizeof kb_binds[0]), KB_SLOT1 = KB_N - 5, KB_MOUSE_LOOK = KB_SLOT1 - 2, KB_QUICK_HEAL = KB_SLOT1 - 1 };
+enum { KB_N = (int)(sizeof kb_binds / sizeof kb_binds[0]), KB_SLOT1 = KB_N - 9, KB_MOUSE_LOOK = KB_SLOT1 - 2, KB_QUICK_HEAL = KB_SLOT1 - 1 };
 static void tilt_section_update(void) {
 	uint64_t t = __atomic_load_n(&tilt_tick_ns, __ATOMIC_RELAXED);
 	int on = t && SDL_GetTicksNS() - t < 250000000ull;
@@ -641,12 +645,12 @@ static int cursor_panel_y(int port, int y) {
 /* A health pack is a normal front-panel tap. Only accept the chord while
  * the game has recently updated the local player's gameplay camera. */
 /* One atomic value keeps the start frame and the requested slot together.
- * Low four bits hold slots 0..4, 5 for Quick heal, or 6..8 for the starter bag. */
+ * Low four bits hold slots 0..7, the bag button, Quick heal or starter slots. */
 static uint64_t book_tap_state;
 static int book_heal_held;
 static uint64_t book_bag_frame;
 void window_book_bag_drawn(unsigned slots) {
-    __atomic_store_n(&book_bag_frame, (display_frames()<<3) | slots, __ATOMIC_RELAXED);
+    __atomic_store_n(&book_bag_frame, (display_frames()<<4) | slots, __ATOMIC_RELAXED);
 }
 static int book_in_play(uint64_t frame) {
 	return book_camera_recent(frame) && !overlay_is_open() && !overlay_dialog_active();
@@ -696,8 +700,8 @@ int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
 			uint64_t frame = display_frames();
 			if (!n && frame - (start>>4) < 5 && book_in_play(frame)) {
                 int slot=(int)(start&15);
-                static const int tx[]={1270,1415,1560,1705,1705,1550,1430,1565,1700};
-                static const int ty[]={1000,1000,1000,1000,860,995,992,992,992};
+                static const int tx[]={1270,1415,1560,1705,1705,1560,1415,1270,1810,1550,1430,1565,1700};
+                static const int ty[]={1000,1000,1000,1000,860,860,860,860,1000,995,992,992,992};
                 ADD(7,tx[slot],ty[slot]);
             }
 			else __atomic_compare_exchange_n(&book_tap_state, &start, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
@@ -1286,17 +1290,17 @@ static void pad_main(SDL_Gamepad *pad, int k, int dn) {
 }
 static int book_bag_slots(void) {
     uint64_t frame=display_frames(), seen=__atomic_load_n(&book_bag_frame,__ATOMIC_RELAXED);
-    return seen && frame-(seen>>3)<=2 && book_controls() && !display_pstv_active() && book_in_play(frame) ? (int)(seen&7) : 0;
+    return seen && frame-(seen>>4)<=2 && book_controls() && !display_pstv_active() && book_in_play(frame) ? (int)(seen&15) : 0;
 }
 /* Guest touch coordinates. The normal mouse path undoes layout transforms
  * before reaching this point, so synthetic taps use original slot centers. */
 static int book_tap_slot(int slot) {
     int slots=book_bag_slots();
-    if (slot<0 || slot>=slots || cur_down || cursor_lock || ltrig_on || rtrig_on || touch_down || mouse_rear_down) return 0;
+    if (!slots || slot<0 || (slot!=8 && (slots==1 || slot>=slots)) || cur_down || cursor_lock || ltrig_on || rtrig_on || touch_down || mouse_rear_down) return 0;
     uint64_t frame=display_frames();
     uint64_t last=__atomic_load_n(&book_tap_state,__ATOMIC_RELAXED);
     if (last && frame-(last>>4)<7) return 0;
-    __atomic_store_n(&book_tap_state, (frame<<4) | (unsigned)(slots==3 ? slot+6 : slot), __ATOMIC_RELAXED);
+    __atomic_store_n(&book_tap_state, (frame<<4) | (unsigned)(slots==3 && slot<3 ? slot+10 : slot), __ATOMIC_RELAXED);
     return 1;
 }
 int window_book_slot_points(float *xs, float *ys, float *size) {
@@ -1308,9 +1312,11 @@ int window_book_slot_points(float *xs, float *ys, float *size) {
     float x0,y0,x1,y1;
     touch_to_point(0,0,&x0,&y0);
     touch_to_point(1920,1088,&x1,&y1);
-    for (int slot=0;slot<slots;slot++) {
-        float u=(slots==3 ? 775+71*slot : slot==4 ? 922 : 698+75*slot)*.001f;
-        float v=slots==3 ? .852f : slot==4 ? .730f : .865f;
+    for (int slot=0;slot<9;slot++) {
+        float u=(slots==3 ? 775+71*slot : slot>=4 ? 922-75*(slot-4) : 698+75*slot)*.001f;
+        float v=slots==3 ? .852f : slot>=4 ? .730f : .865f;
+        if (slot==8) { u=.988f; v=.851f; }
+        else if (slots==8) { u-=.008f; v-=.003f; }
         u=.6f+p.x[3]*.001f+(u-.6f)*k;
         v=.72f+p.y[3]*.001f+(v-.72f)*k;
         v=anchor+(v-anchor)*sy;
@@ -1324,7 +1330,7 @@ static int book_quick_heal(void) {
 	    rtrig_on || touch_down || mouse_rear_down || !settings_int("book_quick_heal", 1)) return 0;
 	uint64_t frame = display_frames();
 	if (!book_in_play(frame)) return 0;
-	__atomic_store_n(&book_tap_state, (frame<<4) | 5, __ATOMIC_RELAXED);
+	__atomic_store_n(&book_tap_state, (frame<<4) | 9, __ATOMIC_RELAXED);
 	return 1;
 }
 static void pad_second(SDL_Gamepad *pad, int k, int dn) {
@@ -1588,17 +1594,26 @@ void window_run(void *(*fn)(void *), void *arg) {
 			 * the input to keyboard + mouse */
 			if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) { screen_finger(&e); continue; }
 			if ((e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID) || ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.which == SDL_TOUCH_MOUSEID)) continue;
-			if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y && book_bag_slots()==5 &&
+			if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y && book_bag_slots()>=4 &&
                 settings_int("book_wheel_weapons",1)) {
                 float dy=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
-                book_tap_slot(dy>0 ? 4 : 0);
+                static int last_weapon;
+                int count=book_bag_slots()-3;
+                if (count>0) {
+                    int next=(last_weapon+(dy>0 ? 1 : count-1))%count;
+                    if (book_tap_slot(next ? next+3 : 0)) last_weapon=next;
+                }
                 continue;
             }
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.key) {
                 int slots=book_bag_slots();
+                if (slots && kb_binds[KB_SLOT1+8].kc==e.key.key) {
+                    if (!e.key.repeat) { kbm_used(); kbm_auto=1; book_tap_slot(8); }
+                    continue;
+                }
                 int slot=0;
-                while (slot<slots && kb_binds[KB_SLOT1+slot].kc!=e.key.key) ++slot;
-                if (slot<slots) {
+                while (slots>=3 && slot<slots && kb_binds[KB_SLOT1+slot].kc!=e.key.key) ++slot;
+                if (slots>=3 && slot<slots) {
                     if (!e.key.repeat) { kbm_used(); kbm_auto=1; book_tap_slot(slot); }
                     continue;
                 }
