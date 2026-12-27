@@ -11,7 +11,7 @@ the game. Setup never downloads it for you.
 
 **[Windows VR preview](#windows-vr-preview)** — Try the floating stereo screen on Quest 3 with Virtual Desktop, or test SteamVR with a copy of your save.
 
-**v0.3.39 VR** adds quicker loading on US 1.01. [Help test the Zone 7 Butcher issue](docs/Butcher.md).
+**v0.3.40 VR** adds Zone 7 combat and doorway fixes and keeps quicker loading on US 1.01. [Help test the Zone 7 Butcher issue](docs/Butcher.md).
 
 **v0.3.38** — [16:10 HUD proportions and a larger F10 menu at 4K](#startup-resolution).
 
@@ -122,7 +122,7 @@ tools, the firmware and everything else it no longer needs.
 
 ## Windows VR preview
 
-VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.39-vr.1)
+VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.40-vr.1)
 
 ### Quest 3 with Virtual Desktop
 

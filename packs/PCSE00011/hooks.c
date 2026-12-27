@@ -20,13 +20,14 @@ static void sh_check_dispatch(uint32_t base, uint32_t index, const uint16_t *off
 	if (index >= count) return;
 	uint32_t slot = base + 2 * index;
 	uint16_t value = RD16(slot);
-	if (base + 2u * value != 0x813c2e52u) return;
+	if (value == offsets[index]) return;
+	if ((base == 0x813aa8aeu || base == 0x813aad0cu) && base + 2u * value != 0x813c2e52u) return;
 	WR16(slot, offsets[index]);
-	fprintf(stderr, "    command table %#x[%u]: restored target %#x\n",
-	        base, index, base + 2u * offsets[index]);
+	fprintf(stderr, "    command table %#x[%u]: restored target %#x (was %#x)\n",
+	        base, index, base + 2u * offsets[index], base + 2u * value);
 }
 
-void recomp_ihook_sh_command_table(Cpu *c, int reg) {
+static void sh_check_audio_command(uint32_t base, uint32_t index) {
 	static const uint16_t offsets[] = {
 		0x26, 0x6f0, 0x164, 0x14d, 0x1bf, 0x128, 0x115, 0x2d5,
 		0x4a9, 0x1bf, 0x13c, 0x474, 0x102, 0x2c3, 0x467, 0x1bf,
@@ -34,12 +35,27 @@ void recomp_ihook_sh_command_table(Cpu *c, int reg) {
 		0x397, 0x227, 0x2ef, 0x1d3, 0x455, 0x2f9, 0x5cc, 0x42c,
 		0x29f, 0x425, 0x52f, 0x54, 0x1bf, 0x259
 	};
-	sh_check_dispatch(0x813aa8ae, c->r[0], offsets, sizeof offsets / sizeof *offsets);
+	sh_check_dispatch(base, index, offsets, sizeof offsets / sizeof *offsets);
+}
+
+void recomp_ihook_sh_command_table(Cpu *c, int reg) {
+	sh_check_audio_command(0x813aa8ae, c->r[0]);
+}
+
+void recomp_ihook_sh_audio_command_table(Cpu *c, int reg) {
+	sh_check_audio_command(0x813c63a6, c->r[0]);
 }
 
 void recomp_ihook_sh_subcommand_table(Cpu *c, int reg) {
 	static const uint16_t offsets[] = {0x7, 0x15f, 0x156, 0x12e, 0x148, 0x143, 0x151};
 	sh_check_dispatch(0x813aad0c, c->r[3], offsets, sizeof offsets / sizeof *offsets);
+}
+
+/* #17, US 1.01. The effect initializer switches on its type in r1.
+ * Restore its constant branch offset before the inline table is read. */
+void recomp_ihook_sh_effect_type_table(Cpu *c, int reg) {
+	static const uint16_t offsets[] = {0x8, 0x21, 0x21, 0xa, 0x13, 0x1d};
+	sh_check_dispatch(0x8124eff4, c->r[1], offsets, sizeof offsets / sizeof *offsets);
 }
 
 /* Zone 18, US 1.00. A child in the recursive bounds calculation can
@@ -286,6 +302,8 @@ void recomp_ihook_sh_view(Cpu *c, int reg) {
 }
 
 #include "book_shop.h"
+#include "spatial.h"
+#include "combat.h"
 extern void sh_room_poll(Cpu *c);
 static void sh_player_poll(Cpu *c) {
 	if (!c->stop) sh_room_poll(c);
@@ -380,6 +398,86 @@ static void sh_trace(const char *what, Cpu *c) {
 	static int on = -1; if (on < 0) on = getenv("SH_TRACE") != 0;
 	if (on) fprintf(stderr, "sh: %-12s t%x r0 %x lr %x | loading %d logo %d done %d stop %d tex+4 %d\n", what, recomp_cur_tid(), c->r[0], c->r[14], RD8(sh.logo_active - 4), RD8(sh.logo_active), RD8(sh.logo_active + 8), RD8(sh.loading_stop), (int)RD32(sh.loading_texture + 4));
 }
+/* US 1.01, Zone 7. The trail interpolator uses a 128-byte scratch
+ * array for (steps - 1) floats, followed by its saved indices. The
+ * first update appends an extra group of points. Drop invalid updates
+ * before either the point writer or the mesh builder sees them. */
+int recomp_hook_guard_sh_trail(Cpu *c) {
+	const uint32_t o = c->r[0];
+	if (!o || (o & 3u)) return 1;
+	const uint32_t steps = RD32(o + 12), cap = RD32(o + 44);
+	const uint32_t cursor = RD32(o + 40);
+	if (steps && steps <= 33 && steps < cap && cursor < cap &&
+		RD32(o + 96) && RD32(o + 16) && RD32(o + 20)) {
+		if (!RD8(o + 32)) return 0;
+		if (RD32(o + 92)) {
+			/* After wrap the interpolator still tries to use three prior
+			 * groups. Restart as at creation before those indices go negative.
+			 * A normal final point may advance past capacity and wrap. */
+			if (!cursor && RD32(o + 108) >= 3) {
+				WR32(o + 104, 1);
+				WR32(o + 108, 0);
+				WR32(o + 112, 0);
+				static unsigned resets;
+				unsigned n = __atomic_add_fetch(&resets, 1, __ATOMIC_RELAXED);
+				if (n <= 5 || !(n & (n-1)))
+					fprintf(stderr,"Z7 trail restart #%u obj=%#x steps=%u capacity=%u\n",n,o,steps,cap);
+			}
+			const uint32_t first = RD32(o + 104) != 0;
+			if ((!first || steps < cap - cursor) &&
+				(RD32(o + 108) < 3u - first || cursor + first * steps >= 3u * steps))
+				return 0;
+		}
+	}
+	static unsigned hits;
+	unsigned n = __atomic_add_fetch(&hits, 1, __ATOMIC_RELAXED);
+	if (n <= 5 || !(n & (n-1)))
+		fprintf(stderr,"Z7 trail skipped #%u obj=%#x steps=%u cursor=%u capacity=%u lr=%#x\n",
+				n,o,steps,cursor,cap,c->r[14]);
+	return 1;
+}
+
+/* The view list sits between the count and the next global. A view
+ * owns word-aligned fields. Validate the pass before setting viewports. */
+int recomp_hook_guard_sh_views(Cpu *c) {
+	const uint32_t count = RD32(0x81c11ca0u);
+	if (!count) return 0;
+	uint32_t view = RD32(0x81c11ca4u);
+	if (count <= 2 && c->r[0] && !(c->r[0] & 3u) && view && !(view & 3u)) {
+		if (count == 1) return 0;
+		view = RD32(0x81c11ca8u);
+		if (view && !(view & 3u)) return 0;
+	}
+	static unsigned hits;
+	unsigned n = __atomic_add_fetch(&hits, 1, __ATOMIC_RELAXED);
+	if (n <= 5 || !(n & (n-1)))
+		fprintf(stderr,"Z7 view pass skipped #%u owner=%#x count=%u view=%#x lr=%#x\n",
+				n,c->r[0],count,view,c->r[14]);
+	return 1;
+}
+
+/* US 1.01 #17. A door transition can submit an unnamed texture with
+ * no cache slot. Borrow the engine's built-in texture for this selection
+ * only. Never assign a slot to the original or change cache ownership. */
+void recomp_hook_sh_texture_select(Cpu *c) {
+	const uint32_t object = c->r[0], fallback = 0x816cdeb8u;
+	if (!object || object == fallback) return;
+	const uint32_t slot = RD32(object + 4), count = RD32(0x81da230cu);
+	if (slot && slot < count) return;
+	if (RD8(object + 8) != 0 || !count) return;
+	const uint32_t index = RD32(fallback + 4);
+	const uint32_t table = RD32(0x816cdeb4u);
+	if (!table || !index || index >= count) return;
+	const uint32_t entry = table + index * 0x94u;
+	if (RD32(entry + 0x84) == 1 && !RD32(entry + 0x78)) return;
+	static unsigned hits;
+	unsigned n = __atomic_add_fetch(&hits, 1, __ATOMIC_RELAXED);
+	if (n <= 10 || !(n & (n - 1)))
+		fprintf(stderr, "Z7 texture fallback #%u object=%#x slot=%#x count=%u builtin=%u unit=%u lr=%#x\n",
+				n, object, slot, count, index, c->r[1], c->r[14]);
+	c->r[0] = fallback;
+}
+
 void recomp_hook_sh_t_cache(Cpu *c) { if (c->r[0] == sh.loading_texture) sh_trace("cache", c); }
 void recomp_hook_sh_t_uncache(Cpu *c) { if (c->r[0] == sh.loading_texture) sh_trace("uncache", c); }
 void recomp_hook_sh_t_prep(Cpu *c) { sh_trace("prep(c2c)", c); }

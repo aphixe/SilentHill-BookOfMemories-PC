@@ -2,7 +2,11 @@
 
 [Report results on issue #17](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/17). Our biggest unresolved bug is a crash or freeze around the Butcher fight and the next doorway. We keep hitting cybersecurity restrictions when asking AI tools for debugging help. You can still help by testing normal gameplay or comparing redacted logs. Please respect your tool’s limits.
 
-## What we know
+## Retest on v0.3.40
+
+The US 1.01 update guards audio playback, missing textures and weapon trails. A diagnostic replay crossed the problem doorway and reached “Destroy Steel First”. That test bypassed the lock. The release keeps normal key requirements. Please confirm whether you can defeat the Butcher, cross the door and move in the next room in one run.
+
+## Earlier reports
 
 On a US 1.01 diagnostic build, a player defeated the Butcher, moved again, then crashed at the next door. A second test froze on room entry at “Destroy Steel First”. We don’t know whether these failures share a cause. Neither run confirmed control in the next room. v0.3.39 changes loading timing only.
 
@@ -13,7 +17,7 @@ On a US 1.01 diagnostic build, a player defeated the Butcher, moved again, then 
 3. After defeating him, move, cross the next doorway and try moving in the new room. Report the last successful step even if the whole run works.
 4. For a freeze, note how long you waited and whether sound or animation continued. For a crash, note if the window closed. Include the last relevant log lines and a short clip if possible. Remove usernames and personal paths. Keep game files, keys and firmware private.
 
-If you can compare v0.3.38 and v0.3.39, use separate installs and copies of the same save. Note any route differences and successes per attempt.
+If you can compare v0.3.39 and v0.3.40, use separate installs and copies of the same save. Note any route differences and successes per attempt.
 
 ## Prompt to give an AI assistant
 
