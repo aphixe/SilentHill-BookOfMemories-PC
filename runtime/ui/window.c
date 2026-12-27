@@ -464,6 +464,7 @@ float window_book_vertical_projection(void) {
 	char ratio[16];
 	if (!book_controls()) return 1.0f;
 	aspect_ratio_setting(ratio, "auto");
+	if (!strcmp(ratio, "16:9")) return (16.0f / 9.0f) / (960.0f / 544.0f);
 	int wide = !strcmp(ratio, "16:10") ||
 	           (!strcmp(ratio, "auto") && __atomic_load_n(&book_output_wide, __ATOMIC_RELAXED));
 	return wide ? (16.0f / 10.0f) / (960.0f / 544.0f) : 1.0f;
