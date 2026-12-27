@@ -2942,12 +2942,15 @@ static int book_hud_draw(const GfxDraw *d, float out[4]) {
 	int hud = ok && b[4] > 0.999f && b[5] < 1.001f &&
 	          (book_hud_centered ? (b[1] - b[0] < 1.98f || b[3] - b[2] < 1.98f)
 	                             : (b[1] - b[0] < 1.8f && b[3] - b[2] < 1.8f));
-	/* The open backpack background is one quad. Its clip bounds precede
-     * all custom layout transforms and are independent of render scale. */
-    if (hud && d->count == 5 && fabsf(b[0]-.242f)<.006f && fabsf(b[1]-.859f)<.006f &&
-        fabsf(b[2]+.994f)<.006f && fabsf(b[3]+.429f)<.006f) {
-        extern void window_book_bag_drawn(void);
-        window_book_bag_drawn();
+	/* Backpack backplates vary with capacity. Match before layout transforms. */
+    if (hud && d->count == 5) {
+        extern void window_book_bag_drawn(unsigned slots);
+        if (fabsf(b[0]-.409f)<.006f && fabsf(b[1]-.851f)<.006f &&
+            fabsf(b[2]+.974f)<.006f && fabsf(b[3]+.678f)<.006f)
+            window_book_bag_drawn(3);
+        else if (fabsf(b[0]-.242f)<.006f && fabsf(b[1]-.859f)<.006f &&
+                 fabsf(b[2]+.994f)<.006f && fabsf(b[3]+.429f)<.006f)
+            window_book_bag_drawn(5);
     }
     if (hud) memcpy(out, b, 4 * sizeof(float));
 	static int log = -1; if (log < 0) log = getenv("RECOMP_HUD_LOG") != 0;

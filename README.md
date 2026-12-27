@@ -423,6 +423,6 @@ Save layout enables the layout and stores it in Game/settings.ini alongside the 
 
 ## Backpack shortcuts
 
-With the backpack open, use 1 for the lower weapon, 2 for ammo, 3 for health, 4 for repair and 5 for the upper weapon. Scroll up for the upper weapon or down for the lower one. The wheel skips supplies. The game decides whether the item is available. Closing the backpack restores the normal attack bindings.
+The starter backpack uses 1 for ammo, 2 for health and 3 for repair. Scrolling is disabled until weapon slots are available. With the five-slot backpack open, use 1 for the lower weapon, 2 for ammo, 3 for health, 4 for repair and 5 for the upper weapon. Scroll up for the upper weapon or down for the lower one. The wheel skips supplies. The game decides whether the item is available. Closing the backpack restores the normal attack bindings.
 
 Under F10 > Controls > Buttons, change the five Backpack keyboard or controller bindings. Badges follow the inventory layout and show the active controller binding when available, otherwise the keyboard key. Under Controls, turn off Show backpack shortcuts to hide badges or Mouse wheel selects weapons to disable scrolling.
