@@ -45,9 +45,6 @@ source += extract(gpu, "static float book_hud_y =", "static void hud_note_presen
 source += "static int display_pstv_active(void) {return 0;}\n"
 source += extract(window, "static uint64_t book_bag_frame;", "static int book_in_play(")
 source += extract(window, "static int book_bag_slots(", "/* Guest touch coordinates.")
-source += "static void observe(const float *b) {\n"
-source += extract(gpu, "/* Backpack backplates", "    if (hud) memcpy").replace("hud && d->count == 5", "1")
-source += "}\n"
 source += r"""
 static void check_rect(int width, int height, int top) {
     float sx, sy, sw, sh, x, y, w, h;
@@ -58,16 +55,29 @@ static void check_rect(int width, int height, int top) {
 }
 int main(void) {
     book_view_frame=99;
-    observe((float[]){.802f,1.058f,-1.063f,-.611f}); /* closed bag icon */
-    assert(!book_bag_slots());
-    observe((float[]){.409f,.851f,-.974f,-.678f}); /* Fire 1 */
+    book_bag_quad((float[]){.802f,1.058f,-1.063f,-.611f});
+    assert(book_bag_capacity(book_bag_mask)==1);
+    book_bag_quad((float[]){.424f,.554f,-.943f,-.701f});
+    book_bag_quad((float[]){.566f,.696f,-.943f,-.700f});
+    book_bag_quad((float[]){.708f,.838f,-.944f,-.702f});
+    assert(book_bag_capacity(book_bag_mask)==3);
+    window_book_bag_drawn(3);
     assert(book_bag_slots()==3);
     book_view_frame=0;
     assert(!book_bag_slots());
     book_view_frame=99;
-    observe((float[]){.242f,.859f,-.994f,-.429f}); /* Light 7 */
-    assert(book_bag_slots()==5);
-    book_bag_frame=(96ULL<<3)|5;
+    book_bag_quad((float[]){.255f,.393f,-.969f,-.727f});
+    for (unsigned n=4;n<=8;n++) {
+        if (n>4) {
+            float x=.708f-.15f*(n-5);
+            book_bag_quad((float[]){x,x+.137f,-.703f,-.461f});
+        }
+        assert(book_bag_capacity(book_bag_mask)==n);
+        assert(!book_bag_capacity(book_bag_mask&255));
+        window_book_bag_drawn(n);
+        assert(book_bag_slots()==(int)n);
+    }
+    book_bag_frame=(96ULL<<4)|8;
     assert(!book_bag_slots());
     for (int k=2; k<=4; k++) {
         book_view_frame=0;
