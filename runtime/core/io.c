@@ -129,6 +129,16 @@ const char *host_path_str(const char *p, char *buf, size_t n) {
 	}
 	for (char *q = buf + keep; *q; q++) if (*q == '\\') *q = '/';   /* a separator on the console (exFAT forbids it in names): Uncharted saves "slot_000/saves\checkpoint.bin" */
 	host_path_fold(buf, keep);
+    /* Redirect only artwork files in the verified optional overlay. */
+    const char *hd = getenv("BOM_TEXTURES");
+    if (hd && *hd && keep == strlen(host_app0()) && !strncmp(buf,host_app0(),keep)
+        && buf[keep]=='/' && !strstr(buf+keep,"..")) {
+        const char *ext = strrchr(buf+keep,'.');
+        char alt[PATH_MAX];
+        if (ext && (!strcasecmp(ext,".pod") || !strcasecmp(ext,".swf")) &&
+            snprintf(alt,sizeof alt,"%s/app0%s",hd,buf+keep)<(int)sizeof alt &&
+            !access(alt,R_OK)) { snprintf(buf,n,"%s",alt); return buf; }
+    }
 	if (book_text && !strncasecmp(p, "app0:", 5)) {
 		const char *path = buf + keep;
 		if (!strcasecmp(path, "/language.pod"))

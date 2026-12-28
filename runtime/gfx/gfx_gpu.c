@@ -1028,7 +1028,7 @@ typedef struct { uint32_t addr, format, width, height; int layout; int stale, bc
 	 * watched (streak/calm count the frames towards and back out of that); full: the next check
 	 * re-hashes every page (and closes them again); nchk: re-checks in frame chk_frame */
 	uint32_t span, wclock, nph; uint64_t *ph; int hot, streak, calm, full, nchk; uint64_t big_frame, chk_frame;
-	uint64_t chash; int levels; uint64_t bytes;
+	uint64_t chash; int levels; uint64_t bytes; int hd_cloth;
 	uint32_t palette; uint64_t phash;   /* P4 / P8: the palette's address (part of the key: the same indices under another palette are
 	                                     * another texture) and a hash of its entries (rewritten in place: decoded again) */
 	uint8_t sx, sy; } TexEntry;   /* sx, sy: a view's texels a guest pixel (its source's scale: target_scale) */   /* chash/levels: the uploaded bytes' hash over the whole span and its mip count (get_texture: a texture that moved) */   /* samp[min][mag][addrmode_u][addrmode_v]; layout: GfxTexture's (3 = cube: a 6-layer cube texture) */
@@ -1102,6 +1102,8 @@ static int aniso_want(void) {
 	return n >= 16 ? 16 : n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
 }
 static SDL_GPUSampler *tex_sampler(TexEntry *e, int minf, int magf, int addru, int addrv, int miplin) {
+	/* Replacement maps have three host levels even when the guest binds a single level. */
+	if (e->hd_cloth) minf = magf = miplin = 1;
 	int trilinear = (minf & 3) == 2 || miplin;   /* SCE_GXM_TEXTURE_FILTER_MIPMAP_LINEAR or the mip filter (gfx.h GFX_TEX_MIP_LINEAR): blend the two nearest levels */
 	int mi = minf ? (trilinear ? 2 : 1) : trilinear ? 3 : 0;   /* the cache key keeps the mip mode too (it didn't: a texture sampled first with nearest mips kept that sampler for its trilinear draws) */
 	minf = minf ? 1 : 0; magf = magf ? 1 : 0;
@@ -1114,6 +1116,14 @@ static SDL_GPUSampler *tex_sampler(TexEntry *e, int minf, int magf, int addru, i
 	ci.mipmap_mode = trilinear ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
 	ci.address_mode_u = mu; ci.address_mode_v = mv; ci.address_mode_w = mu;
 	ci.max_lod = 1000.0f;
+	if (e->hd_cloth) {
+		ci.max_lod = 2.0f;
+		ci.mip_lod_bias = -0.35f;
+		ci.enable_anisotropy = true;
+		ci.max_anisotropy = aniso_cur > 4 ? (float)aniso_cur : 4.0f;
+		static int reported;
+		if (!reported++) fprintf(stderr,"[hd] host sampler 3 levels trilinear anisotropy %.0f bias %.2f\n",ci.max_anisotropy,ci.mip_lod_bias);
+	}
 	if (minf && aniso_cur > 1 && e->levels > 1) {   /* (mipmapped textures only, above) with trilinear mips: Apple GPUs filter anisotropically only between levels (with nearest mips, 16x changed no pixel of a replay), and blending levels removes the mip bands the Vita's nearest-mip sampling shows on floors */
 		ci.enable_anisotropy = true; ci.max_anisotropy = (float)aniso_cur; ci.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
 	}
@@ -1209,12 +1219,13 @@ static uint32_t n_tex_uploads, n_tex_bc;   /* this frame's texture uploads, and 
  * bufferRowLength/ImageHeight, in texels and a multiple of the block size) are the padded block
  * grid -- Metal derives the row pitch from the region's width itself. */
 static uint8_t *tring_begin(uint32_t bytes, uint32_t *off); static void tring_end(SDL_GPUCommandBuffer *cmd, uint32_t lo, uint32_t hi); static SDL_GPUTransferBuffer *tring_map_buffer(void);   /* (the staging ring, below) */
-static int upload_texture_bc(TexEntry *e, const GfxTexture *t, int cube, int levels, int layers) {
+static int upload_texture_bc(TexEntry *e, const GfxTexture *t, int cube, int levels, int layers, const unsigned char *hd) {
 	size_t total = 0; uint32_t bsz = (t->format >> 24) == 0x85 || (t->format >> 24) == 0x88 ? 8 : 16;   /* UBC1/UBC4: 8-byte blocks */
 	GfxTexture lv[16 * 6]; int n = 0;
 	size_t off[16 * 6];
 	for (int l = 0; l < levels && n < 16 * 6; l++) for (int f = 0; f < layers && n < 16 * 6; f++, n++) {
-		if (cube) gfx_texture_face_level(t, f, l, &lv[n]); else gfx_texture_level(t, l, &lv[n]);
+		if (hd) { lv[n] = *t; lv[n].width = lv[n].height = 2048u >> l; }
+		else if (cube) gfx_texture_face_level(t, f, l, &lv[n]); else gfx_texture_level(t, l, &lv[n]);
 		off[n] = total; total += ((size_t)bsz * ((lv[n].width + 3u) / 4) * ((lv[n].height + 3u) / 4) + 15) & ~(size_t)15;
 	}
 	/* through the staging ring as the decoded uploads go (a transfer buffer created and released per upload was Killzone's
@@ -1228,7 +1239,8 @@ static int upload_texture_bc(TexEntry *e, const GfxTexture *t, int cube, int lev
 		if (!(map = SDL_MapGPUTransferBuffer(gpu(), xb, false))) { SDL_ReleaseGPUTransferBuffer(gpu(), xb); return 0; }
 		src_buf = xb;
 	}
-	for (int i = 0; i < n; i++) gfx_texture_blocks(&lv[i], map + base + off[i]);
+	if (hd) memcpy(map + base, hd, total);
+	else for (int i = 0; i < n; i++) gfx_texture_blocks(&lv[i], map + base + off[i]);
 	if (xb) SDL_UnmapGPUTransferBuffer(gpu(), xb);
 	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu()); SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
 	for (int i = 0; i < n; i++) {
@@ -1243,7 +1255,7 @@ static int upload_texture_bc(TexEntry *e, const GfxTexture *t, int cube, int lev
 	{	/* RECOMP_GPU_DUMP_TEX for a BC texture: the GPU gets blocks, not texels -- write the software decode of level 0 (what those blocks hold, to the hardware decoder's rounding), RGBA8 as for any texture */
 		static const char *dt = 0; static int dti = 0; if (!dti) { dti = 1; dt = getenv("RECOMP_GPU_DUMP_TEX"); }
 		const char *path = dt ? strchr(dt, ':') : 0;
-		if (path && strtoul(dt, 0, 16) == t->data) {
+		if (!hd && path && strtoul(dt, 0, 16) == t->data) {
 			uint8_t *rgba = malloc(4u * lv[0].width * lv[0].height); gfx_decode_texture_rgba8(&lv[0], rgba);
 			FILE *fo = fopen(path + 1, "wb"); if (fo) { fwrite(rgba, 4, (size_t)lv[0].width * lv[0].height, fo); fclose(fo); }
 			free(rgba); fprintf(stderr, "gpu: texture %#x went up as BC blocks: dumped their software decode\n", t->data);
@@ -1285,6 +1297,30 @@ static void tring_end(SDL_GPUCommandBuffer *cmd, uint32_t lo, uint32_t hi) {   /
 	if (ntring_use == NTRING_USE) { SDL_WaitForGPUFences(gpu(), true, &tring_use[0].f, 1); SDL_ReleaseGPUFence(gpu(), tring_use[0].f); memmove(tring_use, tring_use + 1, sizeof tring_use[0] * (size_t)--ntring_use); }
 	tring_use[ntring_use++] = (TringUse){ f, lo, hi, tring_lap };
 }
+/* PC-only linear BC3 sidecars. Guest cache keys and page tracking stay at the original extent. */
+#include "compact_loader.h"
+static uint32_t hd_beard_addr;
+static unsigned char *hd_sidecar(const GfxTexture *t, uint32_t span, uint64_t *key) {
+	const char *root = getenv("BOM_TEXTURES");
+	uint32_t fmt=t->format>>24;
+	if (!root || (fmt!=0x87 && fmt!=0x83) || t->width<64 || t->height<64 ||
+	    t->width>1024 || t->height>1024 || ((t->u_mode>>4)&3)!=1) return NULL;
+	uint32_t bytes=t->width*t->height/(fmt==0x83?2:1);
+	if(span<bytes) return NULL;
+	const unsigned char *p = G(t->data);
+	uint64_t h = 14695981039346656037ull;
+	for (uint32_t i=0; i<bytes; i+=17) h = (h ^ p[i]) * 1099511628211ull;
+	*key=h;
+	char path[1024];
+	if (snprintf(path,sizeof path,"%s/%s/%016llx.bc3",root,t->width<=256?"room2k":"cloth2k",(unsigned long long)h) >= (int)sizeof path) return NULL;
+	FILE *fp = fopen(path,"rb");
+	if (!fp) return hd_inflate(path);
+	size_t len = 4194304+1048576+262144;
+	unsigned char *data = malloc(len);
+	if (!data || fread(data,1,len,fp)!=len || fgetc(fp)!=EOF) { free(data); data=NULL; }
+	fclose(fp);
+	return data;
+}
 static void upload_texture(TexEntry *e, const GfxTexture *t) {
 	int cube = ((t->u_mode >> 4) & 3) == 3, levels = cube ? gfx_texture_cube_levels(t) : gfx_texture_levels(t), layers = cube ? 6 : 1;
 	const int had_mips = e->levels > 1;
@@ -1295,6 +1331,24 @@ static void upload_texture(TexEntry *e, const GfxTexture *t) {
 	e->layout = (t->u_mode >> 4) & 3;
 	n_tex_uploads++;
 	SDL_GPUTextureFormat bc = tex_bc_format(t, cube);
+	uint64_t hdkey=0;
+	unsigned char *hd = !cube && (bc != SDL_GPU_TEXTUREFORMAT_INVALID || (t->format>>24)==0x83) ? hd_sidecar(t,e->span,&hdkey) : NULL;
+	if (e->tex && (e->hd_cloth || hd)) { SDL_ReleaseGPUTexture(gpu(),e->tex); e->tex=NULL; }
+	if (e->hd_cloth || hd) tex_release_samplers(e);
+	e->hd_cloth=0;
+	if (hd) {
+		SDL_GPUTextureCreateInfo info = { .type=SDL_GPU_TEXTURETYPE_2D, .format=SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM, .usage=SDL_GPU_TEXTUREUSAGE_SAMPLER,
+			.width=2048,.height=2048,.layer_count_or_depth=1,.num_levels=3,.sample_count=SDL_GPU_SAMPLECOUNT_1 };
+		e->tex=SDL_CreateGPUTexture(gpu(),&info);
+		if (e->tex && upload_texture_bc(e,t,0,3,1,hd)) {
+			free(hd); e->bc=e->hd_cloth=1; n_tex_bc++;
+			if (hdkey == 0x6c914e0f02fb6aafULL) hd_beard_addr = t->data;
+            fprintf(stderr,"[%s] uploaded 2048x2048 BC3 at %#x file %016llx.bc3\n",t->width<=256?"room2k":"cloth2k",t->data,(unsigned long long)hdkey);
+			return;
+		}
+		if(e->tex) SDL_ReleaseGPUTexture(gpu(),e->tex);
+		e->tex=NULL; free(hd);
+	}
 	if (bc != SDL_GPU_TEXTUREFORMAT_INVALID) {
 		/* the cache re-uploads in place only for the same address/format/size, which makes the same
 		 * decision -- unless creating the BC object failed the first time and the entry went RGBA */
@@ -1307,7 +1361,7 @@ static void upload_texture(TexEntry *e, const GfxTexture *t) {
 			e->bc = e->tex != 0;
 		}
 		if (e->tex) {   /* (a failed upload -- no transfer memory -- leaves it unfilled, as the decode path's would) */
-			if (upload_texture_bc(e, t, cube, levels, layers)) n_tex_bc++;
+			if (upload_texture_bc(e, t, cube, levels, layers, NULL)) n_tex_bc++;
 			else fprintf(stderr, "    gpu: BC texture %#x: no transfer buffer (%s)\n", t->data, SDL_GetError());
 			return;
 		}
@@ -1389,7 +1443,7 @@ decode:
 /* TexEntry.bytes, and the table's total: its GPU texture's size, about (BC counted at a byte a texel, the most it takes; mips
  * a third more) */
 static void tex_account(TexEntry *e) {
-	const uint64_t px = (uint64_t)e->width * e->height * (e->layout == 3 ? 6 : 1);
+	const uint64_t px = e->hd_cloth ? 4194304 : (uint64_t)e->width * e->height * (e->layout == 3 ? 6 : 1);
 	const uint64_t b = e->tex ? (e->bc ? px : px * (tex_wide(e->format) ? 16 : 4)) * 4 / 3 : 0;
 	tex_bytes += b - e->bytes; e->bytes = b;
 }
@@ -6185,6 +6239,19 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	/* render scale > 1: the units that read a GPU render target's bytes at another texel size,
 	 * point-sampled (usse_spirv.c's snap_fetch: their reads at the 1x pixel centre) */
 	uint32_t snap_mask = 0;
+    /* High 16 bits select alpha cutout for the Postman HD hair atlas only.
+     * Check the content again because guest texture addresses are recycled. */
+    if (hd_beard_addr) for (int i = 0; i < 16; ++i) {
+        const GfxTexture *tx = &d->tex[i];
+        if (tx->data != hd_beard_addr || tx->width != 64 || tx->height != 64) continue;
+        unsigned fmt = tx->format >> 24;
+        if (fmt != 0x87 && fmt != 0x83) continue;
+        const unsigned char *src = G(tx->data);
+        uint64_t key = 14695981039346656037ULL;
+        for (unsigned j=0; j < (fmt==0x83 ? 2048u : 4096u); j+=17)
+            key = (key ^ src[j]) * 1099511628211ULL;
+        if (key == 0x6c914e0f02fb6aafULL) snap_mask |= 1u << (16+i);
+    }
 	if (any_scaled()) for (int i = 0; i < 16; i++) {
 		const GfxTexture *tx = &d->tex[i]; uint32_t tb;
 		if (!tx->data || (cube_mask >> i & 1) || tx->min_filter || tx->mag_filter || !(tb = (uint32_t)gfx_texture_bpp(tx))) continue;

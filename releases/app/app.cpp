@@ -521,7 +521,28 @@ static void install_thread(Job *jp, Footer f) {
 	fs::path icon = j.target / "Game" / "fs" / "app0" / "sce_sys" / "icon0.png";
 	if (!plat::set_exe_icon(S(launcher), S(icon))) j.say("(the launcher keeps the plain icon)");
 	if (j.shortcut && !plat::desktop_shortcut_make(S(launcher))) j.say("(could not make the desktop shortcut)");
-	fs::remove_all(work, ec);
+    try {
+        auto home = j.target / "Textures";
+        fs::create_directories(home);
+        for(auto file : {"textures.py","hd_delta.py"})
+            fs::copy_file(work/"releases"/file,home/file,fs::copy_options::overwrite_existing);
+#ifdef _WIN32
+        for(auto &e : fs::recursive_directory_iterator(work/"python")) {
+            auto rel=e.path().lexically_relative(work);
+            auto path=rel.generic_u8string();
+            if (!e.is_regular_file() || path.find("site-packages")!=std::string::npos ||
+                path.find("__pycache__")!=std::string::npos || e.path().extension()==".pdb") continue;
+            if(path.find("python/Lib/")!=0 && path.find("python/DLLs/")!=0 && rel.parent_path()!="python")continue;
+            fs::create_directories((home/rel).parent_path());
+            fs::copy_file(e.path(), home/rel,fs::copy_options::overwrite_existing);
+        }
+#else
+        // Keep the bundled interpreter and its relative library layout for offline imports.
+        fs::create_directories(home/"python");
+        fs::copy(work/"python", home/"python", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+#endif
+    } catch (...) { j.fail("Could not install texture tools. Check disk space."); return; }
+    fs::remove_all(work, ec);
 	if (ec) j.say("(could not remove " + S(work) + ": delete it by hand)");
 	j.say("Setup finished.");
 	j.done = true;
@@ -551,7 +572,10 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 			if (eq != std::string::npos) env.push_back({line.substr(4, eq - 4), line.substr(eq + 1)});
 		}
 	}
-	return exe;
+	std::error_code texture_ec;
+    if (fs::exists(root/"Textures"/"enabled",texture_ec) && fs::exists(root/"Textures"/"Current"/"ready",texture_ec))
+        env.push_back({"BOM_TEXTURES","../Textures/Current"});
+    return exe;
 }
 static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
 static bool g_third_person, g_zones, g_no_keys, g_ammo, g_modify_stats;
@@ -781,8 +805,10 @@ void app_init() {
 	snprintf(g_license, sizeof g_license, "%s", g_pre_extras.license.c_str());
 	if (g_page == P_PLAY) plat::desktop_shortcut_refresh(S(g_root / P(LAUNCHER_NAME)));
 }
-bool app_animating() { return g_page == P_PROGRESS && g_job && !g_job->failed; }
+#include "texture_panel.h"
+bool app_animating() { return texture_busy() || g_page == P_PROGRESS && g_job && !g_job->failed; }
 bool app_can_close() {
+    if(texture_busy()) return false;
 	if (g_job && !g_job->done && !g_job->failed && g_page == P_PROGRESS) {
 		if (!plat::ask_yes_no(APP_TITLE, "Setup is still running. Stop it and close?")) return false;
 		g_job->cancelled = true;
@@ -906,6 +932,13 @@ static void page_setup() {
 		end_card();
 	}
 	{
+        begin_card("optional_artwork");
+        heading("Optional HD textures");
+        texture_download_button();
+        ImGui::SameLine();
+        dim("4.48 GB  |  Google Drive  |  US v1.01");
+        dim("Keep the ZIP intact. After setup, choose Import texture ZIP under Artwork in the launcher.");
+        end_card();
 		begin_card("firmware");
 		heading("2.  Vita firmware");
 		float small = px(150);
@@ -1154,6 +1187,7 @@ static void multiplayer_panel(){
     }
 }
 static void page_play() {
+    if(texture_busy()) { ImGui::BeginDisabled(); texture_panel(); ImGui::EndDisabled(); return; }
     if(room){multiplayer_panel();return;}
 	bool running = g_game != 0;
 	if (g_finished_banner) {
@@ -1180,7 +1214,9 @@ static void page_play() {
 	ImGui::Spacing();
 	ImGui::BeginDisabled(running);
 	multiplayer_panel();
-	begin_card("play_display");
+    texture_panel();
+    if(texture_busy()) { ImGui::EndDisabled(); return; }
+    begin_card("play_display");
 	heading("Game resolution");
 	int display = g_play_display;
 	if (book_display_picker(display)) {

@@ -1,4 +1,12 @@
+![Book of Memories HD](assets/book-of-memories-hd.png)
+
 # Silent Hill: Book of Memories for PC
+
+**[Download the optional HD texture pack from Google Drive (4.48 GB)](https://drive.google.com/file/d/1mOfGEwSDoWtjG3qkVVy-zv2vptlHnosJ/view?usp=sharing)**
+
+For Windows, Linux and the Windows VR preview, use the US v1.01 game. Keep the ZIP intact. After setup, open **Artwork** in the launcher, choose **Import texture ZIP**, and select **Book-of-Memories-HD-v2.zip**. The launcher verifies the pack and enables it automatically. Turn off **High-resolution textures** to use the original artwork on your next launch.
+
+**[v0.3.44 — Optional HD artwork](releases/RELEASE-NOTES-v0.3.44.md)**
 
 **[v0.3.43 — Backpack shortcuts and exact 16:9](releases/RELEASE-NOTES-v0.3.43.md)**
 
@@ -132,7 +140,7 @@ tools, the firmware and everything else it no longer needs.
 
 ## Windows VR preview
 
-VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.43-vr.1)
+VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.44-vr.1)
 
 ### Quest 3 with Virtual Desktop
 
