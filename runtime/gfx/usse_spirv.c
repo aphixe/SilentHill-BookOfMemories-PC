@@ -1129,7 +1129,7 @@ void usse_spirv_key(const UsseProgram *prog, const UsseFragLayout *fl, const uin
 	}
 	if (fl) for (int i = 0; i < fl->niters; i++) if (fl->iters[i].is_tex && fl->iters[i].tex_unit >= 0 && fl->iters[i].tex_unit < 16) used |= 1u << fl->iters[i].tex_unit;
 	if (cube_mask) *cube_mask &= used;
-	if (snap_mask) *snap_mask &= used;
+	if (snap_mask) *snap_mask &= used | (used << 16);
 	if (color_kind && *color_kind >= 0) *color_kind = *color_kind == 5 || *color_kind == 6 ? *color_kind : fl && (fl->color_type == TY_U32 || fl->color_type == TY_S32) && (*color_kind == 1 || *color_kind == 2) ? *color_kind : 0;   /* (emit_frag_epilogue: raw words by kind 1, 2, else bytes; kind 5 packs every colour; kind 6: half floats packed in an F32F32 surface's words) */
 }
 uint32_t usse_spirv_predict_cube(const UsseProgram *prog, const UsseFragLayout *fl, const uint32_t sa_tex_unit[256]) {
@@ -1346,6 +1346,16 @@ static uint32_t srgb_fixup(Gen *g, int unit, uint32_t texel) {
 	uint32_t enc = result2(s, &s->func, SpvOpINotEqual, tb, result2(s, &s->func, SpvOpBitwiseAnd, tu, srgb_mask_comp(g, 1), bit), c_uint(s, 0));
 	uint32_t ch[4];
 	for (int c = 0; c < 4; c++) ch[c] = composite_extract1(s, tf, texel, (uint32_t)c);
+    /* Only the HD hair variant. The lower eye region has solid midrange alpha. */
+    if (g->is_fragment && (g->snap_mask & (1u << (16 + (unit & 15))))) {
+        uint32_t cond = result2(s, &s->func, SpvOpFOrdLessThanEqual, tb, ch[3], c_float(s, 0.13f));
+        uint32_t killblk = nid(s), merge = nid(s);
+        INS(&s->func, SpvOpSelectionMerge, merge, 0);
+        INS(&s->func, SpvOpBranchConditional, cond, killblk, merge);
+        INS(&s->func, SpvOpLabel, killblk);
+        INS0(&s->func, SpvOpKill);
+        INS(&s->func, SpvOpLabel, merge);
+    }
 	for (int c = 0; c < 3; c++) {
 		uint32_t x = fclamp(s, ch[c], 0.0f, 1.0f);
 		uint32_t lin = result3(s, &s->func, SpvOpSelect, tf, result2(s, &s->func, SpvOpFOrdLessThanEqual, tb, x, c_float(s, 0.04045f)),

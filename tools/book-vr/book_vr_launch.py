@@ -203,6 +203,11 @@ def launch(install, runtime="virtual-desktop", copy_save=False):
             display.write_text("1280x720\n", encoding="ascii")
         env = dict(os.environ)
         env.update(options)
+        # SteamVR and isolated save tests have their own working directories.
+        textures = install / "Textures"
+        env.pop("BOM_TEXTURES", None)
+        if (textures / "enabled").is_file() and (textures / "Current/ready").is_file():
+            env["BOM_TEXTURES"] = str((textures / "Current").resolve())
         if copy_save:
             env["SDL_AUDIO_DRIVER"] = "dummy"
         env.update(RECOMP_SETTINGS=str(settings),
