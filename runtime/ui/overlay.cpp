@@ -56,6 +56,7 @@
 #define STBI_NO_STDIO
 #include "third_party/stb/stb_image.h"   /* (its implementation: runtime/media/jpeg.c) */
 #include "prompts_png.h"                 /* third_party/kenney-prompts/prompts.png as bytes (runtime/build.py writes it) */
+#include "backpack_glyphs_png.h"
 #include <atomic>
 #include <cfloat>
 #include <cmath>
@@ -65,6 +66,7 @@
 #include <strings.h>
 #include <ctype.h>
 #include <mutex>
+#include <string>
 
 extern "C" {
 #include "online/m2.h"   /* (online_status: the Game page's Online now) */
@@ -96,12 +98,16 @@ int window_aspect_supported(void);
 float window_aspect_widen(void);
 float window_book_vertical_projection(void);
 int window_book_slot_points(float *, float *, float *);
+int window_book_bag_chord_slots(void);
+int window_gamepad_connected(void);
 /* metrics.c: the F1 overlay's level, direct (not just cycling) and F1's cycle, and the live fps for the Performance page */
 int metrics_osd_level(void); void metrics_osd_set(int level); void metrics_osd_cycle(void);
 double metrics_fps(void);
 unsigned metrics_frame_gen_shown(void);
 int metrics_osd_lines(char (*out)[40], int max);   /* the F1 overlay's text, drawn here as the HUD (overlay_marks) */
 }
+
+#include "book_backpack.h"
 
 static ImGuiContext *g_ctx;
 static SDL_Window *g_window;   /* the window text input starts on (the text-input dialog) */
@@ -395,6 +401,46 @@ static void book_backpack_options(void) {
     if (!settings_int("book_backpack_shortcuts",1)) return;
     book_camera_option("Show backpack shortcuts","book_slot_labels",1);
     book_camera_option("Mouse wheel selects weapons","book_wheel_weapons",1);
+}
+static void book_backpack_controller_options(void) {
+	if (!settings_int("book_backpack_shortcuts", 1)) return;
+	ui::row("Controller backpack shortcuts", "Hold the button shown beside the backpack to reveal the available slot buttons.");
+	book_camera_option("Enable controller shortcuts", "book_bag_chords", 1);
+	if (!settings_int("book_bag_chords", 1)) return;
+
+	ui::row("Hold button");
+	const char *modifiers[BOOK_BAG_MODIFIERS];
+	for (int i = 0; i < BOOK_BAG_MODIFIERS; i++) modifiers[i] = pad_input_label(book_bag_modifiers[i]);
+	int modifier = book_bag_modifier();
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	if (ImGui::Combo("##book_bag_modifier", &modifier, modifiers, BOOK_BAG_MODIFIERS)) {
+		settings_set_own("book_bag_modifier", std::to_string(modifier).c_str());
+		settings_save();
+	}
+
+	static const char *const targets[BOOK_BAG_TARGETS] = {
+		"Unassigned", "Health", "Reload", "Repair", "Weapon slot 1", "Weapon slot 2",
+		"Weapon slot 3", "Weapon slot 4", "Weapon slot 5", "Toggle backpack"
+	};
+	for (int i = 0; i < BOOK_BAG_BUTTONS; i++) {
+		const auto &binding = book_bag_bindings[i];
+		ui::row(pad_input_label(binding.input));
+		int target = book_bag_target(i);
+		ImGui::PushID(binding.key);
+		ImGui::SetNextItemWidth(-FLT_MIN);
+		if (ImGui::Combo("##target", &target, targets, BOOK_BAG_TARGETS)) {
+			settings_set_own(binding.key, std::to_string(target).c_str());
+			settings_save();
+		}
+		ImGui::PopID();
+	}
+	ui::row("Controller defaults");
+	if (ImGui::Button("Restore backpack defaults")) {
+		settings_set_own("book_bag_modifier", "0");
+		for (const auto &binding : book_bag_bindings)
+			settings_set_own(binding.key, std::to_string(binding.target).c_str());
+		settings_save();
+	}
 }
 static void book_quick_heal_option(void) {
 	char label[128];
@@ -840,8 +886,6 @@ static void page_controls(void) {
 			book_stick_slider(-FLT_MIN);
 			ui::row("Invert Y", "Flip vertical right-stick movement in third-person view.");
 			book_camera_option("Invert right stick Y", "book_invert_y");
-			ui::row("Backpack", "1-4 along the bottom, 5-8 from the upper right. 9 toggles the bag. Scroll to cycle weapon slots. Remap under Buttons.");
-            book_backpack_options();
             ui::row("Quick heal", "Tap the health pack in the open backpack. Change the shortcut below under Buttons.");
 			book_quick_heal_option();
 			ui::row("Camera shortcuts", "L3 switches cameras. R3 resets the view. Hold LB with L3 or RB with R3 to lock touch cursors.");
@@ -850,6 +894,15 @@ static void page_controls(void) {
 		ui::row("Stick deadzone", "How far a controller's stick moves before the game sees it: raise it if the camera or your character drifts on its own.");
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##dz", &P.deadzone, 0.0f, 50.0f, "%.0f%%")) set_deadzone(P.deadzone);
 		ui::rows_end();
+	}
+	if (is_book_of_memories()) {
+		section_label("Backpack");
+		if (ui::rows_begin("backpack")) {
+			ui::row("Keyboard and mouse", "1-4 along the bottom, 5-8 from the upper right. 9 toggles the bag. Scroll to cycle weapon slots. Remap under Buttons.");
+			book_backpack_options();
+			book_backpack_controller_options();
+			ui::rows_end();
+		}
 	}
 	section_label("Motion");
 	if (ui::rows_begin("motion")) {
@@ -1320,27 +1373,91 @@ static const OverlayMark *g_marks; static int g_nmarks;
 static float g_rear[4];   /* the rear panel's rows on the picture, in window points (x, y, w, h); w 0: none */
 static char g_osd[7][40]; static int g_nosd;   /* the overlay's lines this frame (metrics_osd_lines) */
 int overlay_draws_hud(void) { return g_ctx && g_has_window; }
+static bool book_backpack_glyph(ImDrawList *dl, int cell_index, ImVec2 a, float size) {
+	if (cell_index < 0) return false;
+	ImFontAtlas *atlas = ImGui::GetIO().Fonts;
+	static ImFontAtlasRectId id = ImFontAtlasRectId_Invalid;
+	static bool tried;
+	if (!tried) {
+		tried = true;
+		int w, h, channels;
+		auto *pixels = stbi_load_from_memory(backpack_glyphs_png, sizeof backpack_glyphs_png, &w, &h, &channels, 4);
+		if (pixels) {
+			ImFontAtlasRect r;
+			id = atlas->AddCustomRect(w, h, &r);
+			if (id != ImFontAtlasRectId_Invalid) {
+				ImTextureData *tex = atlas->TexData;
+				atlas->TexPixelsUseColors = tex->UseColors = true;
+				ImFontAtlasTextureBlockConvert(pixels, ImTextureFormat_RGBA32, 4 * w,
+					(unsigned char *)tex->GetPixelsAt(r.x, r.y), tex->Format, tex->GetPitch(), w, h);
+			}
+			stbi_image_free(pixels);
+		}
+	}
+	ImFontAtlasRect r;
+	if (id == ImFontAtlasRectId_Invalid || !atlas->GetCustomRect(id, &r)) return false;
+	ImVec2 cell((r.uv1.x - r.uv0.x) / 4, (r.uv1.y - r.uv0.y) / 4);
+	ImVec2 uv(r.uv0.x + cell_index % 4 * cell.x, r.uv0.y + cell_index / 4 * cell.y);
+	dl->AddImage(atlas->TexRef, a, ImVec2(a.x + size, a.y + size), uv, ImVec2(uv.x + cell.x, uv.y + cell.y));
+	return true;
+}
+static int book_backpack_named_glyph(const char *label) {
+	static const char *const names[] = {"X", "Y", "A", "B", "LB", "RB", "LT", "RT", "L1", "R1", "L2", "R2"};
+	for (int i = 0; i < IM_ARRAYSIZE(names); i++)
+		if (!strcmp(label, names[i])) return 4 + i;   /* first four cells are the D-pad */
+	return -1;
+}
+static void book_backpack_label(ImDrawList *dl, float x, float y, float h, const char *label) {
+	ImFont *font = ImGui::GetFont();
+	float fs = h * .81f;
+	ImVec2 sz = font->CalcTextSizeA(fs, FLT_MAX, 0, label);
+	if (sz.x > h * 2.8f) { fs *= h * 2.8f / sz.x; sz = font->CalcTextSizeA(fs, FLT_MAX, 0, label); }
+	float w = fmaxf(h, sz.x + h * .4f);
+	ImVec2 a(roundf(x - w), roundf(y)), b(a.x + w, a.y + h);
+	dl->AddRectFilled(a, b, IM_COL32(20,14,31,235), h * .2f);
+	dl->AddRect(a, b, IM_COL32(197,162,255,240), h * .2f);
+	dl->AddText(font, fs, ImVec2(roundf(a.x + (w - sz.x) * .5f), roundf(a.y + (h - sz.y) * .5f)), IM_COL32_WHITE, label);
+}
 static void book_slot_labels(ImDrawList *dl) {
-    if (g_intro || !is_book_of_memories() || !settings_int("book_slot_labels",1)) return;
+    if (g_intro || !is_book_of_memories()) return;
+	int chord = window_book_bag_chord_slots();
+	bool show_idle = settings_int("book_slot_labels", 1) != 0;
+	if (!chord && !show_idle) return;
     float xs[9],ys[9],h;
     int slots=window_book_slot_points(xs,ys,&h);
     if (!slots) return;
+	if (chord) {
+		const float size = h * 1.25f;
+		float badge_y[9] = {};
+		bool drew_slot = false;
+		for (int i = 0; i < BOOK_BAG_BUTTONS; i++) {
+			int slot = book_bag_slot(slots, book_bag_target(i));
+			if (slot < 0) continue;
+			const char *label = pad_input_label(book_bag_bindings[i].input);
+			float y = ys[slot] - badge_y[slot];
+			int cell = i < 4 ? i : book_backpack_named_glyph(label);
+			if (!book_backpack_glyph(dl, cell, ImVec2(xs[slot] - size, y), size))
+				book_backpack_label(dl, xs[slot], y, h, label);
+			badge_y[slot] += size;
+			drew_slot = true;
+		}
+		if (drew_slot || !show_idle) return;
+	}
+	if (chord || (settings_int("book_bag_chords", 1) && !window_kbm_active() && window_gamepad_connected())) {
+		const float size = h * 1.5f;
+		const char *label = pad_input_label(book_bag_modifiers[book_bag_modifier()]);
+		int cell = book_backpack_named_glyph(label);
+		if (!book_backpack_glyph(dl, cell, ImVec2(xs[8] - size, ys[8]), size))
+			book_backpack_label(dl, xs[8], ys[8], h, label);
+		return;
+	}
     for (int i=0;i<9;i++) {
         if (i!=8 && (slots==1 || i>=slots)) continue;
-        float x=xs[i], y=ys[i];
         int pad=window_pad_input(PBA_SLOT1+i);
         const char *key=window_kb_key_name(window_kb_count()-9+i);
         const char *label=pad>=0 && (!window_kbm_active() || !key || !*key) ? pad_input_label(pad) : key;
         if (!label || !*label) continue;
-        ImFont *font=ImGui::GetFont();
-        float fs=h*.81f;
-        ImVec2 sz=font->CalcTextSizeA(fs,FLT_MAX,0,label);
-        if (sz.x>h*2.8f) { fs*=h*2.8f/sz.x; sz=font->CalcTextSizeA(fs,FLT_MAX,0,label); }
-        float w=fmaxf(h,sz.x+h*.4f);
-        ImVec2 a(roundf(x-w),roundf(y)), b(a.x+w,a.y+h);
-        dl->AddRectFilled(a,b,IM_COL32(20,14,31,235),h*.2f);
-        dl->AddRect(a,b,IM_COL32(197,162,255,240),h*.2f);
-        dl->AddText(font,fs,ImVec2(roundf(a.x+(w-sz.x)*.5f),roundf(a.y+(h-sz.y)*.5f)),IM_COL32_WHITE,label);
+        book_backpack_label(dl, xs[i], ys[i], h, label);
     }
 }
 static void build_marks(void) {

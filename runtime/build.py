@@ -247,18 +247,25 @@ def main(argv):
     CXXFLAGS = ["-O2", "-std=c++17", "-w", "-I", IMGUI, "-I", os.path.join(IMGUI, "backends")] + INCLUDES + sdl_cflags
     if WIN: CXXFLAGS += ["-D_FILE_OFFSET_BITS=64", "-include", os.path.join(RT, "platform", "win32_compat.h")]
     imgui_srcs = [os.path.join(IMGUI, f) for f in ("imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp", os.path.join("backends", "imgui_impl_sdl3.cpp"), os.path.join("backends", "imgui_impl_sdlgpu3.cpp"))] + [os.path.join(RT, "ui", "overlay.cpp")]
-    # the touch card's input icons (third_party/kenney-prompts/prompts.png) as bytes overlay.cpp includes: a game's binary
-    # carries them, wherever it runs from
-    PROMPTS = os.path.join(ROOT, "third_party", "kenney-prompts", "prompts.png"); PROMPTS_H = os.path.join(IMGUIOBJ, "prompts_png.h")
-    if not os.path.isfile(PROMPTS_H) or newer(PROMPTS, PROMPTS_H):
-        data = open(PROMPTS, "rb").read()
-        with open(f"{PROMPTS_H}.{os.getpid()}", "w") as f:
-            f.write("static const unsigned char prompts_png[] = {\n" + ",\n".join(",".join(map(str, data[i:i + 40])) for i in range(0, len(data), 40)) + "\n};\n")
-        os.replace(f"{PROMPTS_H}.{os.getpid()}", PROMPTS_H)
+    # Embed the controller art in the host so no loose files are needed at runtime.
+    overlay_art = []
+    for name, relative in (("prompts_png", "third_party/kenney-prompts/prompts.png"),
+                           ("backpack_glyphs_png", "assets/backpack-glyphs.png")):
+        source = os.path.join(ROOT, relative)
+        header = os.path.join(IMGUIOBJ, name + ".h")
+        overlay_art.append(header)
+        if not os.path.isfile(header) or newer(source, header):
+            with open(source, "rb") as f:
+                data = f.read()
+            with open(f"{header}.{os.getpid()}", "w") as f:
+                f.write(f"static const unsigned char {name}[] = {{\n" + ",\n".join(",".join(map(str, data[i:i + 40])) for i in range(0, len(data), 40)) + "\n};\n")
+            os.replace(f"{header}.{os.getpid()}", header)
     CXXFLAGS += ["-I", IMGUIOBJ]
     for s in imgui_srcs:
         o = os.path.join(IMGUIOBJ, os.path.splitext(os.path.basename(s))[0] + ".o")
-        rec = made_from([s, os.path.join(RT, "ui", "overlay.h")] + ([PROMPTS_H, os.path.join(RT, "core", "book_layout.h")] if s.endswith("overlay.cpp") else []))
+        rec = made_from([s, os.path.join(RT, "ui", "overlay.h")] +
+                        (overlay_art + [os.path.join(RT, "core", "book_layout.h"),
+                                        os.path.join(RT, "ui", "book_backpack.h")] if s.endswith("overlay.cpp") else []))
         if not object_current(o, rec):
             work.append(([CXX, "-c"] + CXXFLAGS + [s, "-o", f"{o}.{os.getpid()}"], s, o, CXX, True, rec))
 

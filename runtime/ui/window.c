@@ -46,6 +46,7 @@
 #include "book_layout.h"
 #include "overlay.h"
 #include "padbind.h"
+#include "book_backpack.h"
 #include "framegen/framegen.h"
 
 enum { SELECT = 0x1, START = 0x8, UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80, LTRIG = 0x100, RTRIG = 0x200,
@@ -648,6 +649,8 @@ static int cursor_panel_y(int port, int y) {
  * Low four bits hold slots 0..7, the bag button, Quick heal or starter slots. */
 static uint64_t book_tap_state;
 static int book_heal_held;
+static int book_bag_held, book_bag_modifier_consumed;
+static unsigned book_bag_consumed;
 static uint64_t book_bag_frame;
 void window_book_bag_drawn(unsigned slots) {
     __atomic_store_n(&book_bag_frame, (display_frames()<<4) | slots, __ATOMIC_RELAXED);
@@ -716,6 +719,8 @@ static int touchpad_active(void) { for (int i = 0; i < TP_FINGERS; i++) if (tp_d
 /* everything gamepad touch holds, let go: the menu opened, or the pad went away */
 static void gamepad_touch_release(void) {
 	book_heal_held = 0;
+	book_bag_held = book_bag_modifier_consumed = 0;
+	book_bag_consumed = 0;
 	__atomic_store_n(&book_tap_state, 0, __ATOMIC_RELAXED);
 	motion_pause();   /* (and the gyro: the next sample starts a fresh interval) */
 	for (int i = 0; i < TP_FINGERS; i++) tp_down[i] = 0;
@@ -1326,6 +1331,9 @@ int window_book_slot_points(float *xs, float *ys, float *size) {
     *size=fmaxf(12.f,(y1-y0)*sy*.027f*k);
     return slots;
 }
+int window_book_bag_chord_slots(void) {
+	return book_bag_held ? book_bag_slots() : 0;
+}
 static int book_quick_heal(void) {
 	if (!book_controls() || display_pstv_active() || cur_down || cursor_lock || ltrig_on ||
 	    rtrig_on || touch_down || mouse_rear_down || !settings_int("book_quick_heal", 1)) return 0;
@@ -1383,6 +1391,34 @@ static int book_shortcut(SDL_Keycode key, int repeat) {
 static void pad_input(SDL_Gamepad *pad, int in, int dn) {
 	if (!pb_loaded) kb_reload();
 	const int a = pb_find(&pbind, in);
+	if (book_controls()) {
+		if (in == book_bag_modifiers[book_bag_modifier()]) {
+			if (dn) {
+				book_bag_held = settings_int("book_bag_chords", 1) && book_bag_slots();
+				book_bag_modifier_consumed = book_bag_held && a != PBA_L2 && a != PBA_R2;
+				if (book_bag_modifier_consumed) return;
+			} else {
+				book_bag_held = 0;
+				if (book_bag_modifier_consumed) { book_bag_modifier_consumed = 0; return; }
+			}
+		}
+		for (int i = 0; i < BOOK_BAG_BUTTONS; i++) {
+			if (in != book_bag_bindings[i].input) continue;
+			unsigned bit = 1u << i;
+			if (!dn && (book_bag_consumed & bit)) {
+				book_bag_consumed &= ~bit;
+				return;
+			}
+			int capacity = dn ? window_book_bag_chord_slots() : 0;
+			int slot = capacity ? book_bag_slot(capacity, book_bag_target(i)) : -1;
+			if (slot >= 0) {
+				book_bag_consumed |= bit;
+				book_tap_slot(slot);
+				return;
+			}
+			break;
+		}
+	}
 	if (a < 0) return;
 	if (a >= PBA_SLOT1) { if (dn) book_tap_slot(a-PBA_SLOT1); return; }
 	if (a == PBA_QUICK_HEAL) { if (dn) book_quick_heal(); return; }

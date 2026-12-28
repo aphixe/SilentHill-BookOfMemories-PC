@@ -6,6 +6,8 @@
 
 For Windows, Linux and the Windows VR preview, use the US v1.01 game. Keep the ZIP intact. After setup, open **Artwork** in the launcher, choose **Import texture ZIP**, and select **Book-of-Memories-HD-v2.zip**. The launcher verifies the pack and enables it automatically. Turn off **High-resolution textures** to use the original artwork on your next launch.
 
+**[v0.3.45 — Controller backpack shortcuts](releases/RELEASE-NOTES-v0.3.45.md)**
+
 **[v0.3.44 — Optional HD artwork](releases/RELEASE-NOTES-v0.3.44.md)**
 
 **[v0.3.43 — Backpack shortcuts and exact 16:9](releases/RELEASE-NOTES-v0.3.43.md)**
@@ -440,6 +442,8 @@ Save layout enables the layout and stores it in Game/settings.ini alongside the 
 **F10 → Controls → Backpack → Enable backpack shortcuts** is on by default. Turn it off to disable slot keys, backpack button shortcuts, badges and wheel selection together. Your normal attack bindings work with the bag open again. Saved remaps and the separate Quick heal option stay in place.
 
 Press 9 to open or close the backpack. The starter bag uses 1 for ammo, 2 for health and 3 for repair. As the bag grows, 1 through 4 run left to right along the bottom, and 5 through 8 run right to left along the top. The maximum upgrade has eight item slots and the backpack button. Only visible slots receive shortcuts. Closing the bag restores normal attack bindings.
+
+With a controller, hold **LB** to swap the backpack's LB hint for the buttons assigned to the visible slots. **D-pad Up** uses health, **Left** reloads, and **Right** repairs. **Down, X, Y, A, and B** select weapon slots as you unlock them. In **F10 → Controls → Backpack**, you can change the hold button, remap the slot buttons, or turn off the controller shortcuts.
 
 Scroll to cycle through weapon slots in the open bag. The wheel skips supplies and may land on empty weapon slots. Scrolling is inactive with the starter bag.
 
