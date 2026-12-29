@@ -19,7 +19,8 @@ if TITLE not in ("PCSE00011", "PCSB00115"):
 target = os.path.abspath(sys.argv[1])
 g = vitarecomp.Game(TITLE, "run")
 patched = g.VERSION == "1.01"
-content = os.path.join(g.W, "app0_patched" if patched else "app0")
+# A prepared Mac import has already merged its update into app0.
+content = os.path.join(g.W, "app0_patched" if patched and sys.platform != "darwin" else "app0")
 addon = os.path.join(g.W, "expansion.dat")
 if not os.path.isfile(os.path.join(content, "eboot.bin.elf")):
     sys.exit("The selected game files are missing. Please import the game again.")

@@ -45,6 +45,8 @@ bash releases/mac/update.sh
 
 This fetches and merges the latest main branch from origin, then runs the same build. A conflict stops the build for review. The command never pushes or publishes. Keep the Windows and Linux release workflow unchanged.
 
+Make changes to the installer screens and step order once in `releases/app/app.cpp`. All three platforms use `compile_ui` in `releases/build_app.py`, the pipeline in `pipeline/vitarecomp.py` and the portable layout in `releases/make_portable.py`. Keep prepared-folder validation and app publication in `releases/mac/install.py`. The Mac build script packages and signs the bundle. Rebuild the ZIP after pulling changes.
+
 Before distributing an update, check the ZIP contents, run the four regional builds, test expansion on both 1.01 builds, verify stock and HD launch, controller input, sound, a playable room, and save reload. Check signing and platform requirements on a second Mac.
 
 ## Runtime check without game files

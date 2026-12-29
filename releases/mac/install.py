@@ -4,7 +4,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 
 if sys.version_info < (3, 11):
     sys.exit("Setup requires Python 3.11 or newer.")
@@ -43,12 +42,10 @@ def prepare(firmware, title, base, patch, expansion, dump):
                 break
         else:
             raise ValueError("Choose a matching prepared Expansion Pack")
-    print("STEP 1", flush=True)
     for rel in FIRMWARE:
         dest = dump / "firmware/vita3k" / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(firmware / rel, dest)
-    print("STEP 2", flush=True)
     # Merge case-insensitively in staging, never modifying the source folders.
     names = {}
     for folder in (base, patch):
@@ -78,8 +75,6 @@ def publish(stage, target, app, version):
             shutil.copy2(target / "Game" / file, game / file)
     textures = target / "Textures"
     textures.mkdir(exist_ok=True)
-    for file in ("textures.py", "hd_delta.py"):
-        shutil.copy2(ROOT / "releases" / file, textures / file)
     shutil.copytree(stage / "Saves", target / "Saves", dirs_exist_ok=True)
     for file in ("LICENSE", "THIRD_PARTY.md"):
         shutil.copy2(stage / file, target / file)
@@ -117,7 +112,7 @@ def publish(stage, target, app, version):
             print("Region or version changed. Import the full HD ZIP again under Artwork.")
 
 
-def install(firmware, target, title, base, patch, expansion, app):
+def validate_target(target, firmware, base, patch, expansion):
     target = target.resolve()
     for source in (firmware, base, patch, expansion):
         if source and (target.is_relative_to(source.resolve()) or source.resolve().is_relative_to(target)):
@@ -128,29 +123,25 @@ def install(firmware, target, title, base, patch, expansion, app):
         raise ValueError("Choose a new installation folder")
     if any((target / name).is_symlink() for name in ("Textures", "Saves", "Book of Memories.app")):
         raise ValueError("Select a portable folder with local app, textures and saves")
-    with tempfile.TemporaryDirectory(dir=target, prefix=".mac-build-") as temp:
-        stage = Path(temp)
-        dump = stage / "dump"
-        work = prepare(firmware, title, base, patch, expansion, dump)
-        env = dict(os.environ, ATIV_DUMP=str(dump), ATIV_MAC_TOOLCHAIN=str(ROOT / "toolchain"),
-                   PYTHONPATH=str(ROOT / "vendor"), PYTHONDONTWRITEBYTECODE="1",
-                   PYTHONUNBUFFERED="1", RECOMP_CPU="generic")
-        def run(script, *args):
-            subprocess.run([sys.executable, str(ROOT / script), *args], check=True, env=env, cwd=ROOT)
-        for step, command in [(2,"import"), (3,"analyze"), (3,"recompile"), (4,"build")]:
-            print("STEP", step, flush=True)
-            run("pipeline/vitarecomp.py", command, title)
-        print("STEP 5", flush=True)
-        if patch:
-            (work / "app0").rename(work / "app0_patched")
-        run("releases/make_portable.py", str(stage), title)
-        publish(stage, target, app, (ROOT / "version.txt").read_text())
+
+
+def main(action, target, *args):
+    dump = Path(os.environ["ATIV_DUMP"])
+    if action == "prepare":
+        firmware, title, base, patch, expansion = args
+        firmware, base = Path(firmware), Path(base)
+        patch = Path(patch) if patch else None
+        expansion = Path(expansion) if expansion else None
+        validate_target(target, firmware, base, patch, expansion)
+        prepare(firmware, title, base, patch, expansion, dump)
+    elif action == "publish":
+        publish(dump.parent, target, Path(args[0]), (ROOT / "version.txt").read_text())
+    else:
+        raise ValueError("Unknown Mac setup step")
 
 
 if __name__ == "__main__":
-    firmware, target, title, base, patch, expansion, app = sys.argv[1:]
     try:
-        install(Path(firmware), Path(target), title, Path(base),
-                Path(patch) if patch else None, Path(expansion) if expansion else None, Path(app))
+        main(sys.argv[1], Path(sys.argv[2]), *sys.argv[3:])
     except (ValueError, OSError) as error:
         sys.exit(f"Setup error: {error}")

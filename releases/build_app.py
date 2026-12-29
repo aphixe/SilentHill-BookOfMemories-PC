@@ -61,25 +61,50 @@ def write_resources():
     return res
 
 
+def compile_ui(platform, version, cxx, obj, flags, env=None):
+    """Build the same desktop UI with the native renderer and platform backend."""
+    os.makedirs(obj, exist_ok=True)
+    win = platform == "windows"
+    backend = ("win32", "dx11") if win else ("sdl3", "sdlrenderer3")
+    sources = [os.path.join(IM, name + ".cpp") for name in
+               ("imgui", "imgui_draw", "imgui_tables", "imgui_widgets")]
+    sources += [os.path.join(IM, "backends", "imgui_impl_" + name + ".cpp") for name in backend]
+    sources += [os.path.join(APP, name) for name in
+                ("app.cpp", "platform_win32.cpp" if win else "platform_linux.cpp")]
+    common = ["-O2", "-std=c++17", "-I", IM, "-I", os.path.join(IM, "backends"),
+              "-I", os.path.join(ROOT, "third_party", "stb"), "-I", APP,
+              '-DAPP_VERSION="' + version + '"']
+    objects = []
+    for source in sources:
+        name = os.path.basename(source)
+        output = os.path.join(obj, name + ".o")
+        objects.append(output)
+        # Always recompile the app so changes to shared headers and the release version apply.
+        if (os.path.dirname(source) != APP and os.path.isfile(output)
+                and os.path.getmtime(output) >= max(os.path.getmtime(source), os.path.getmtime(os.path.join(IM, "imgui.h")))):
+            continue
+        language = ["-x", "objective-c++"] if platform == "mac" and name == "platform_linux.cpp" else []
+        print("  c++", name)
+        subprocess.run([cxx, "-c", *common, *flags, *language, source, "-o", output], check=True, env=env)
+    return objects
+
+
+def build_mac_program(version, out, toolchain):
+    sdl = os.path.join(toolchain, "SDL3")
+    flags = ["-arch", "arm64", "-mmacosx-version-min=13.0"]
+    objs = compile_ui("mac", version, "clang++", os.path.join(OUT, "objmac"),
+                      flags + ["-I", os.path.join(sdl, "include")])
+    subprocess.run(["clang++", *flags, *objs, "-framework", "AppKit", "-lz",
+                    "-L", os.path.join(sdl, "lib"), "-lSDL3", "-Wl,-rpath,@executable_path",
+                    "-o", out], check=True)
+
+
 def build_program(version, out):
     os.makedirs(OBJ, exist_ok=True)
     env = dict(os.environ, PATH=BIN + os.pathsep + os.environ["PATH"])
-    flags = ["-O2", "-std=c++17", "-w", "-I", IM, "-I", os.path.join(IM, "backends"), "-I", os.path.join(ROOT, "third_party", "stb"), "-I", APP,
-             "-I", os.path.join(TC, "zlib", "include"), "-DAPP_VERSION=\"%s\"" % version, "-DUNICODE", "-D_UNICODE", "-D_WIN32_WINNT=0x0A00", "-DWINVER=0x0A00", "-municode"]
-    objs = [write_resources()]
-    for s in [os.path.join(IM, n) for n in ("imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp")] + \
-             [os.path.join(IM, "backends", n) for n in ("imgui_impl_win32.cpp", "imgui_impl_dx11.cpp")]:
-        o = os.path.join(OBJ, os.path.basename(s) + ".o")
-        objs.append(o)
-        if not os.path.isfile(o) or os.path.getmtime(s) > os.path.getmtime(o):
-            print("  c++", os.path.basename(s))
-            subprocess.run([CXX, "-c"] + flags + [s, "-o", o], check=True, env=env)
-    for n in ("app.cpp", "platform_win32.cpp"):
-        s = os.path.join(APP, n)
-        o = os.path.join(OBJ, n + ".o")
-        objs.append(o)
-        print("  c++", n)
-        subprocess.run([CXX, "-c"] + flags + [s, "-o", o], check=True, env=env)
+    flags = ["-w", "-I", os.path.join(TC, "zlib", "include"), "-DUNICODE", "-D_UNICODE",
+             "-D_WIN32_WINNT=0x0A00", "-DWINVER=0x0A00", "-municode"]
+    objs = [write_resources()] + compile_ui("windows", version, CXX, OBJ, flags, env)
     libs = [os.path.join(TC, "zlib", "lib", "libz.a"), "-ld3d11", "-ldxgi", "-ld3dcompiler", "-ldwmapi", "-lole32", "-lshell32", "-luuid", "-luser32", "-lgdi32", "-limm32", "-lws2_32", "-liphlpapi", "-lbcrypt"]
     subprocess.run([CXX, "-municode", "-mwindows", "-static", "-s", "-o", out] + objs + libs, check=True, env=env)
 
@@ -88,16 +113,8 @@ def build_linux_parts(version):
     """the stub, and the app built against the toolchain's SDL; the app looks for SDL beside itself, then in Game/"""
     os.makedirs(OBJ, exist_ok=True)
     cxx, sdl = os.path.join(TC, "bin", "c++"), os.path.join(TC, "SDL3")
-    flags = ["-O2", "-std=c++17", "-w", "-I", IM, "-I", os.path.join(IM, "backends"), "-I", os.path.join(ROOT, "third_party", "stb"), "-I", APP,
-             "-I", os.path.join(TC, "zlib", "include"), "-I", os.path.join(sdl, "include"), "-DAPP_VERSION=\"%s\"" % version]
-    objs = []
-    for s in [os.path.join(IM, n) for n in ("imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp")] + \
-             [os.path.join(IM, "backends", n) for n in ("imgui_impl_sdl3.cpp", "imgui_impl_sdlrenderer3.cpp")] + [os.path.join(APP, n) for n in ("app.cpp", "platform_linux.cpp")]:
-        o = os.path.join(OBJ, os.path.basename(s) + ".o")
-        objs.append(o)
-        if s.startswith(APP) or not os.path.isfile(o) or os.path.getmtime(s) > os.path.getmtime(o):
-            print("  c++", os.path.basename(s))
-            subprocess.run([cxx, "-c"] + flags + [s, "-o", o], check=True)
+    flags = ["-w", "-I", os.path.join(TC, "zlib", "include"), "-I", os.path.join(sdl, "include")]
+    objs = compile_ui("linux", version, cxx, OBJ, flags)
     app = os.path.join(OBJ, "shbom-app")
     subprocess.run([cxx, "-s", "-o", app] + objs + [os.path.join(TC, "zlib", "lib", "libz.a"), "-L", os.path.join(sdl, "lib"), "-lSDL3", "-Wl,-rpath,$ORIGIN:$ORIGIN/Game", "-lpthread"], check=True)
     stub = os.path.join(OBJ, "stub")
@@ -146,6 +163,11 @@ def append_payload(path, version, parts=b""):
 
 
 def main():
+    if sys.platform == "darwin":
+        if len(sys.argv) == 5 and sys.argv[1] == "--mac-program":
+            build_mac_program(*sys.argv[2:])
+            return
+        sys.exit("For the Apple Silicon package, run bash releases/mac/build.sh")
     version = sys.argv[1] if len(sys.argv) > 1 else "dev"
     out = os.path.join(OUT, f"SilentHillBoM-Linux-Setup-{version}" if LINUX else f"SilentHillBoM-PC-Setup-{version}.exe")
     os.makedirs(OUT, exist_ok=True)

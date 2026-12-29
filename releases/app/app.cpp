@@ -405,11 +405,14 @@ struct Extras {
 
 // ---- setup, on its own thread
 enum Step { S_UNPACK, S_FIRMWARE, S_DECRYPT, S_RECOMPILE, S_COMPILE, S_FINISH, S_COUNT };
+static const char *const STEP_NAME[S_COUNT] = {
 #ifdef __APPLE__
-static const char *const STEP_NAME[S_COUNT] = {"Checking your archives","Preparing game files","Checking the regional build","Recompiling the game","Compiling for Apple Silicon","Making the portable folder"};
+    "Checking the build tools", "Preparing game files", "Checking the regional build",
 #else
-static const char *const STEP_NAME[S_COUNT] = {"Unpacking the build tools", "Reading the firmware", "Decrypting your game", "Recompiling the game's code", "Compiling for this PC", "Making the portable folder"};
+    "Unpacking the build tools", "Reading the firmware", "Decrypting your game",
 #endif
+    "Recompiling the game's code", "Compiling the game", "Making the portable folder"
+};
 static const float STEP_WEIGHT[S_COUNT] = {0.03f, 0.01f, 0.03f, 0.38f, 0.53f, 0.02f};   // of the whole, as measured
 static const int COMPILE_JOBS = 55;
 
@@ -442,7 +445,14 @@ struct Job {
 static Job *g_job;
 
 #ifdef __APPLE__
-#include "mac_setup.h"
+// Never write into the signed bundle. Discard staging on failure or cancellation.
+struct MacStage {
+    fs::path path;
+    ~MacStage() {
+        std::error_code ec;
+        if (!path.empty()) fs::remove_all(path, ec);
+    }
+};
 #endif
 static bool unpack(Job &j, const std::string &exe, const Footer &f, const fs::path &dir) {
 	std::vector<Entry> entries;
@@ -501,23 +511,34 @@ static bool unpack(Job &j, const std::string &exe, const Footer &f, const fs::pa
 }
 static void install_thread(Job *jp, Footer f) {
 	Job &j = *jp;
-#ifdef __APPLE__
-	mac_install(j); return;
-#endif
 	std::error_code ec;
 	fs::create_directories(j.target, ec);
 	if (ec) { j.fail("Could not create " + S(j.target) + ": " + ec.message()); return; }
 	std::string exe = plat::exe_path();
-	fs::path work = j.target / "_setup";
-	j.step = S_UNPACK;
-	if (!unpack(j, exe, f, work)) return;
-	fs::create_directories(work / "dump", ec);   // (the tools use <folder>/dump only if it exists)
+    j.step = S_UNPACK;
+#ifdef __APPLE__
+    std::string pattern = S(j.target / ".mac-build-XXXXXX");
+    if (!mkdtemp(pattern.data())) { j.fail("Could not create a temporary build folder."); return; }
+    MacStage stage{P(pattern)};
+    const auto work = stage.path;
+    const auto source = P(exe) / "Contents/Resources/source";
+    const auto destination = work;
+#else
+    const auto work = j.target / "_setup";
+    const auto source = work;
+    const auto destination = j.target;
+    if (!unpack(j, exe, f, work)) return;
+#endif
+    fs::create_directories(work / "dump", ec);
+    if (ec) { j.fail("Could not create the build library."); return; }
 
 	// (nothing of this PC's own Python or compilers can get in the way)
 	plat::ToolPaths tools = plat::tool_paths(S(work));
 	plat::Env env = {{"PATH", tools.path}, {"PYTHONHOME", ""}, {"PYTHONPATH", ""}, {"PYTHONUNBUFFERED", "1"}, {"PYTHONUTF8", "1"}, {"PYTHONDONTWRITEBYTECODE", "1"},
 	                 {"ATIV_DUMP", S(work / "dump")}, {"RECOMP_CPU", tools.cpu}};
-	std::string py = tools.python, driver = S(work / "pipeline" / "vitarecomp.py");
+	std::string py = tools.python, driver = S(source / "pipeline" / "vitarecomp.py");
+    const auto scripts = source / "releases";
+    const auto title = base_title(j.game);
 	int compiled = 0;
 	auto tool = [&](std::vector<std::string> argv, const char *what) {
 		if (j.cancelled) return false;
@@ -531,18 +552,25 @@ static void install_thread(Job *jp, Footer f) {
 	};
 	auto step = [&](Step s) { j.step = s; j.part = -1; };
 
-	step(S_FIRMWARE);
+    step(S_FIRMWARE);
+#ifdef __APPLE__
+    auto adapter = S(scripts / "mac/install.py");
+    if (!tool({py, adapter, "prepare", S(j.target), j.firmware, title, game_root(j.game),
+               game_root(j.extras.patch), j.extras.dlc}, "Preparing your folders")) return;
+    step(S_DECRYPT);
+    if (!tool({py, driver, "import", title}, "Importing your game")) return;
+#else
 	if (fs::is_regular_file(P(j.firmware), ec)) { if (!tool({py, driver, "firmware", j.firmware}, "Reading the firmware")) return; }
 	else if (!tool({py, S(work / "releases" / "vita3k_firmware.py"), j.firmware, S(work / "dump")}, "Reading the firmware")) return;
 
 	step(S_DECRYPT);
-	const auto title = base_title(j.game);
 	std::vector<std::string> content{py, S(work / "releases" / "game_content.py"), game_root(j.game)};
 	if (!j.extras.base_license.empty()) content.insert(content.end(), {"--base-license", j.extras.base_license});
 	if (!j.extras.patch.empty()) content.insert(content.end(), {"--patch", j.extras.patch});
 	if (!j.extras.dlc.empty()) content.insert(content.end(), {"--dlc", j.extras.dlc});
 	if (!j.extras.license.empty()) content.insert(content.end(), {"--dlc-license", j.extras.license});
 	if (!tool(content, "Importing your game and selected content")) return;
+#endif
 	step(S_RECOMPILE);
 	if (!tool({py, driver, "analyze", title}, "Analyzing the game's code")) return;
 	if (!tool({py, driver, "recompile", title}, "Recompiling the game's code")) return;
@@ -550,20 +578,24 @@ static void install_thread(Job *jp, Footer f) {
 	j.part = 0;
 	if (!tool({py, driver, "build", title}, "Compiling the game")) return;
 	step(S_FINISH);
-	if (!tool({py, S(work / "releases" / "make_portable.py"), S(j.target), title}, "Making the portable folder")) return;
+	if (!tool({py, S(scripts / "make_portable.py"), S(destination), title}, "Making the portable folder")) return;
 
-	// the launcher: this program without the payload, with the icon from the player's own copy
+#ifdef __APPLE__
+    if (!tool({py, adapter, "publish", S(j.target), exe}, "Installing the app bundle")) return;
+#else
+    // the launcher: this program without the payload, with the icon from the player's own copy
 	fs::path launcher = j.target / P(LAUNCHER_NAME);
 	if (!plat::install_launcher(S(launcher), f.data_off)) { j.fail("Could not write " + S(launcher)); return; }
-	if (j.display >= 0 && !save_display(j.target, j.display)) { j.fail("Could not save the display resolution."); return; }
 	fs::path icon = j.target / "Game" / "fs" / "app0" / "sce_sys" / "icon0.png";
 	if (!plat::set_exe_icon(S(launcher), S(icon))) j.say("(the launcher keeps the plain icon)");
 	if (j.shortcut && !plat::desktop_shortcut_make(S(launcher))) j.say("(could not make the desktop shortcut)");
+#endif
+	if (j.display >= 0 && !save_display(j.target, j.display)) { j.fail("Could not save the display resolution."); return; }
     try {
         auto home = j.target / "Textures";
         fs::create_directories(home);
         for(auto file : {"textures.py","hd_delta.py"})
-            fs::copy_file(work/"releases"/file,home/file,fs::copy_options::overwrite_existing);
+            fs::copy_file(scripts/file,home/file,fs::copy_options::overwrite_existing);
 #ifdef _WIN32
         for(auto &e : fs::recursive_directory_iterator(work/"python")) {
             auto rel=e.path().lexically_relative(work);
@@ -574,14 +606,16 @@ static void install_thread(Job *jp, Footer f) {
             fs::create_directories((home/rel).parent_path());
             fs::copy_file(e.path(), home/rel,fs::copy_options::overwrite_existing);
         }
-#else
+#elif !defined(__APPLE__)
         // Keep the bundled interpreter and its relative library layout for offline imports.
         fs::create_directories(home/"python");
         fs::copy(work/"python", home/"python", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
 #endif
     } catch (...) { j.fail("Could not install texture tools. Check disk space."); return; }
+#ifndef __APPLE__
     fs::remove_all(work, ec);
 	if (ec) j.say("(could not remove " + S(work) + ": delete it by hand)");
+#endif
 	j.say("Setup finished.");
 	j.done = true;
 }
@@ -1077,20 +1111,18 @@ static void page_setup() {
 	dim("Saved for this installation when setup finishes.");
 	end_card();
 	ImGui::Spacing();
-#ifdef __APPLE__
     bool update = installed_at(target);
-    uint64_t have = plat::free_bytes(g_target), needed = 10ull << 30;
-    bool space = have >= needed;
-    bool ready = g_target[0] && target.is_absolute() && space && selected.ok && check_firmware(g_firmware).ok && check_game(g_game_path).ok;
+    uint64_t have = plat::free_bytes(g_target);
+#ifdef __APPLE__
+    uint64_t needed = 10ull << 30;
+    bool valid_target = target.is_absolute();
 #else
-	ImGui::Checkbox("Add a desktop shortcut", &g_shortcut);
-
-	bool update = installed_at(target);
-	uint64_t have = plat::free_bytes(g_target);
-	uint64_t needed = NEEDED_BYTES + (g_patch[0] ? PATCH_BYTES : 0);
-	bool space = have >= needed;
-	bool ready = g_target[0] && space && selected.ok && check_firmware(g_firmware).ok && check_game(g_game_path).ok;
+    ImGui::Checkbox("Add a desktop shortcut", &g_shortcut);
+    uint64_t needed = NEEDED_BYTES + (g_patch[0] ? PATCH_BYTES : 0);
+    bool valid_target = g_target[0] != 0;
 #endif
+    bool space = have >= needed;
+    bool ready = valid_target && space && selected.ok && check_firmware(g_firmware).ok && check_game(g_game_path).ok;
 	if (!space && g_target[0]) {
 		char b[160];
 		snprintf(b, sizeof b, "That drive has %.1f GB free. Setup needs about %.0f GB while it runs.", have / 1073741824.0, needed / 1073741824.0);

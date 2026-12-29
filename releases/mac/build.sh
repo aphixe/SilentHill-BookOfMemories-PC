@@ -25,26 +25,13 @@ versions = [tuple(map(int,m.groups())) for f in Path("releases").glob("RELEASE-N
 print(".".join(map(str, max(versions))))
 PYVER
 )
-mkdir -p releases/out/objmac
-obj=releases/out/objmac
-im=third_party/imgui
-flags=(-arch arm64 -mmacosx-version-min=13.0 -O2 -std=c++17 -I"$im" -I"$im/backends" -Ithird_party/stb -I"$tc/SDL3/include" "-DAPP_VERSION=\"v$version\"")
-objs=()
-for src in "$im"/imgui{,_draw,_widgets,_tables}.cpp "$im"/backends/imgui_impl_sdl{3,renderer3}.cpp releases/app/{app,platform_linux}.cpp; do
-  o="$obj/${src##*/}.o"
-  objs+=("$o")
-  opt=()
-  if [[ $src == *platform_linux.cpp ]]; then opt=(-x objective-c++); fi
-  if [[ $src == releases/* || $src -nt $o || $im/imgui.h -nt $o ]]; then
-    clang++ "${flags[@]}" ${opt[@]+"${opt[@]}"} -c "$src" -o "$o"
-  fi
-done
+mkdir -p releases/out
 stage=$(mktemp -d "$PWD/releases/out/setup.XXXXXX")
 app="$stage/Book of Memories.app"
 bin="$app/Contents/MacOS"
 res="$app/Contents/Resources"
 mkdir -p "$bin" "$res"
-clang++ "${flags[@]}" "${objs[@]}" -framework AppKit -lz -L"$tc/SDL3/lib" -lSDL3 -Wl,-rpath,@executable_path -o "$bin/Book"
+.venv/bin/python releases/build_app.py --mac-program "v$version" "$bin/Book" "$tc"
 cp "$tc/SDL3/lib/libSDL3.0.dylib" "$bin/"
 source="$res/source"
 mkdir -p "$source"/{toolchain,vendor,releases/mac}
