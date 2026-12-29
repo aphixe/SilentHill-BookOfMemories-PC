@@ -11,7 +11,7 @@ os.environ.setdefault("PYTHONUTF8", "1")
 import vitarecomp  # noqa: E402
 sys.path.insert(0, HERE)
 from pathlib import Path
-from game_content import prepare_text, ADDON, DLC_HASH, sha256  # noqa: E402
+from prepared_content import prepare_text, ADDON, DLC_HASH, sha256  # noqa: E402
 
 TITLE = sys.argv[2] if len(sys.argv) > 2 else "PCSE00011"
 if TITLE not in ("PCSE00011", "PCSB00115"):
@@ -33,7 +33,7 @@ os.makedirs(game, exist_ok=True)
 os.makedirs(saves, exist_ok=True)
 
 # the program and what it loads
-sdl = "SDL3.dll" if os.name == "nt" else "libSDL3.so.0"
+sdl = {"darwin": "libSDL3.0.dylib", "win32": "SDL3.dll"}.get(sys.platform, "libSDL3.so.0")
 for f in [g.EXE, sdl, g.BASE + ".img"] + [m + ".img" for m in g.MODS]:
     shutil.copy2(os.path.join(g.OUT, f), os.path.join(game, f))
 
