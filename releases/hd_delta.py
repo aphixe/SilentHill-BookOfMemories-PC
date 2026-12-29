@@ -150,13 +150,16 @@ def make_delta(stock_fs,target_fs,recipe_dir):
     tmp.replace(dst/'manifest.json')
     return list(manifest)
 
-def apply_delta(fs_root,recipe_dir,progress=None):
+def apply_delta(fs_root,recipe_dir,progress=None,*,update=False):
     root=Path(fs_root).resolve()
     folder=Path(recipe_dir)
     manifest=json.loads((folder/'manifest.json').read_text(encoding='utf8'))
-    require(set(manifest)==set(FILES),'Unexpected recipe paths')
+    allowed=['app0/pp2general.pod'] if update else FILES
+    if not update and set(manifest)==set(PODS)-{'app0/PP2ART1.POD'}:
+        allowed=[p for p in PODS if p!='app0/PP2ART1.POD']
+    require(set(manifest)==set(allowed),'Unexpected recipe paths')
     todo=[]
-    for rel in FILES:
+    for rel in allowed:
         path=root/rel
         require(path.resolve().is_relative_to(root),'Unexpected file link')
         sha=digest(path)

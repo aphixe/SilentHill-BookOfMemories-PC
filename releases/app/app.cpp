@@ -967,11 +967,10 @@ static void page_setup() {
 	}
 	{
         begin_card("optional_artwork");
-        heading("Optional HD textures");
+        heading("Optional HD textures v3");
+        dim("US and Europe 1.00 / 1.01, with or without DLC. The expansion requires regional update 1.01.");
         texture_download_button();
-        ImGui::SameLine();
-        dim("4.48 GB  |  Google Drive  |  US v1.01");
-        dim("Keep the ZIP intact. After setup, choose Import texture ZIP under Artwork in the launcher.");
+        dim("After setup, import the intact ZIP under Artwork in the launcher.");
         end_card();
 		begin_card("firmware");
 		heading("2.  Vita firmware");

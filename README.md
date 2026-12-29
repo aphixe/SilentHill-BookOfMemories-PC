@@ -2,9 +2,14 @@
 
 # Silent Hill: Book of Memories for PC
 
-**[Download the optional HD texture pack from Google Drive (4.48 GB)](https://drive.google.com/file/d/1mOfGEwSDoWtjG3qkVVy-zv2vptlHnosJ/view?usp=sharing)**
+**Current HD texture pack — v3 (optional)**
 
-For Windows, Linux and the Windows VR preview, use the US v1.01 game. Keep the ZIP intact. After setup, open **Artwork** in the launcher, choose **Import texture ZIP**, and select **Book-of-Memories-HD-v2.zip**. The launcher verifies the pack and enables it automatically. Turn off **High-resolution textures** to use the original artwork on your next launch.
+The same pack works with **US and European versions 1.00 and 1.01**, with or without DLC installed. Playing the expansion requires the **1.01 update for your region**.
+
+- **New installation** — [Full HD v3 ZIP (4.50 GB)](https://drive.google.com/file/d/1wR-VYGb5KDVeU9MXKT8hyoW8MmasvIbW/view?usp=sharing) includes all texture updates.
+- **Earlier HD pack installed** — [Texture Update Pack 1 (23.4 MB)](https://drive.google.com/file/d/12aN_K0zroBCRJzBc0-QFr0jzjO_5VxFx/view?usp=sharing) adds the latest shop and shopkeeper textures. Skip this if you installed the full v3 ZIP.
+
+Back up **Saves** before updating an existing installation. Run the latest Setup for your platform. Import your chosen ZIP intact under **Artwork** in the launcher. To use original artwork, skip the download or turn off **High-resolution textures**.
 
 **[v0.3.44-vr.1 — Optional HD artwork](releases/RELEASE-NOTES-v0.3.44-vr.1.md)**
 
@@ -140,7 +145,7 @@ VR is in public testing. The floating stereo screen, grip controls, depth settin
 
 ### Quest 3 with Virtual Desktop
 
-1. Run the preview Setup with your own game files and the US v1.01 update.
+1. Run the preview Setup with your own game files and, for the expansion, the matching regional 1.01 update.
 2. Run Virtual Desktop Streamer on your PC. Open Virtual Desktop on the Quest 3 and connect to the PC on the same network. [Virtual Desktop setup and downloads](https://www.vrdesktop.net/)
 3. In the Book of Memories launcher, tick **Play in VR**, choose **Virtual Desktop (VDXR)**, and click **PLAY**. For a trial run, click **Test VR with a copied save** instead.
 
