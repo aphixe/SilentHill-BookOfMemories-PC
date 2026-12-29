@@ -2,6 +2,8 @@
 
 # Silent Hill: Book of Memories for PC
 
+**[Mac build and portable setup](docs/MAC.md)** — Experimental Apple Silicon build using Metal and prepared regional archives.
+
 **Current HD texture pack — v3 (optional)**
 
 The same pack works with **US and European versions 1.00 and 1.01**, with or without DLC installed. Playing the expansion requires the **1.01 update for your region**.

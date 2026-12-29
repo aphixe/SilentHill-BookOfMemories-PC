@@ -377,7 +377,11 @@ struct Extras {
 
 // ---- setup, on its own thread
 enum Step { S_UNPACK, S_FIRMWARE, S_DECRYPT, S_RECOMPILE, S_COMPILE, S_FINISH, S_COUNT };
+#ifdef __APPLE__
+static const char *const STEP_NAME[S_COUNT] = {"Checking your archives","Preparing game files","Checking the regional build","Recompiling the game","Compiling for Apple Silicon","Making the portable folder"};
+#else
 static const char *const STEP_NAME[S_COUNT] = {"Unpacking the build tools", "Reading the firmware", "Decrypting your game", "Recompiling the game's code", "Compiling for this PC", "Making the portable folder"};
+#endif
 static const float STEP_WEIGHT[S_COUNT] = {0.03f, 0.01f, 0.03f, 0.38f, 0.53f, 0.02f};   // of the whole, as measured
 static const int COMPILE_JOBS = 55;
 
@@ -409,6 +413,9 @@ struct Job {
 };
 static Job *g_job;
 
+#ifdef __APPLE__
+#include "mac_setup.h"
+#endif
 static bool unpack(Job &j, const std::string &exe, const Footer &f, const fs::path &dir) {
 	std::vector<Entry> entries;
 	if (!read_index(exe, f, &entries)) { j.fail("The setup program is damaged. Download it again."); return false; }
@@ -466,6 +473,9 @@ static bool unpack(Job &j, const std::string &exe, const Footer &f, const fs::pa
 }
 static void install_thread(Job *jp, Footer f) {
 	Job &j = *jp;
+#ifdef __APPLE__
+	mac_install(j); return;
+#endif
 	std::error_code ec;
 	fs::create_directories(j.target, ec);
 	if (ec) { j.fail("Could not create " + S(j.target) + ": " + ec.message()); return; }
@@ -706,10 +716,15 @@ int app_command_line(int argc, char **argv) {
 		if (!exe.empty()) plat::replace_with_game(S(game / exe), args, S(game), env);
 	}
 	if (install) {
-		Footer f;
-		if (!read_footer(exe, &f) || !check_firmware(firmware).ok || !check_game(game).ok || target.empty()) return 2;
+		Footer f{};
+#ifdef __APPLE__
+        if (target.empty() || !P(target).is_absolute() || firmware.empty() ||
+            (game != "US" && game != "EU") || (!extras.dlc.empty() && extras.patch.empty())) return 2;
+#else
+        if (!read_footer(exe, &f) || !check_firmware(firmware).ok || !check_game(game).ok || target.empty()) return 2;
 		Check c = extras.check(base_title(game) == EU_ID);
 		if (!c.ok) { fprintf(stderr, "%s\n", c.text.c_str()); return 2; }
+#endif
 		start_install(P(target), firmware, game, extras, shortcut, f);
 		g_job->thread.join();
 		return g_job->done ? 0 : 1;
@@ -759,6 +774,10 @@ static void show_setup() {
 }
 
 void app_set_scale(float s) {
+#ifdef __APPLE__
+    // SDL sizes the window in points. ImGui already scales its framebuffer for Retina.
+    s = 1.0f;
+#endif
 	g_scale = s;
 	ImGuiStyle &st = ImGui::GetStyle();
 	st = ImGuiStyle();
@@ -790,7 +809,11 @@ void app_init() {
 
 	std::string exe = plat::exe_path();
 	fs::path dir = P(exe).parent_path();
+#ifdef __APPLE__
+	g_has_payload = true;
+#else
 	g_has_payload = read_footer(exe, &g_footer);
+#endif
 	fs::path def = dir / P(DEFAULT_FOLDER);
 	snprintf(g_target, sizeof g_target, "%s", S(installed_at(dir) ? dir : def).c_str());
 	if (installed_at(dir)) show_play(dir);
@@ -798,6 +821,25 @@ void app_init() {
 	else g_page = g_has_payload ? P_SETUP : P_BROKEN;
 	if (!g_pre_target.empty()) snprintf(g_target, sizeof g_target, "%s", g_pre_target.c_str());
 	snprintf(g_firmware, sizeof g_firmware, "%s", g_pre_firmware.c_str());
+#ifdef __APPLE__
+    for (auto path = dir; !g_firmware[0] && path != path.parent_path(); path = path.parent_path()) {
+        for (bool patched : {true, false}) for (bool eu : {false, true}) {
+            if (!g_firmware[0] && fs::is_regular_file(mac_archive(path,eu,patched,false),ec)) {
+                snprintf(g_firmware,sizeof g_firmware,"%s",S(path).c_str());
+                mac_eu = eu;
+                mac_patch = patched;
+            }
+        }
+    }
+    if (installed_at(dir)) {
+        std::ifstream cfg(dir / "Game" / "launch.cfg");
+        std::string line;
+        while (std::getline(cfg,line)) if (line.find("env=RECOMP_TITLE=")==0)
+            mac_eu = line.find(EU_ID)!=std::string::npos;
+        mac_expansion = fs::is_regular_file(dir/"Game/fs/addcont0/SILENTHILLBOOKD1/data.dat",ec);
+        mac_patch = mac_expansion || fs::exists(dir/"Game/fs/app0/common1.pod",ec);
+    }
+#endif
 	snprintf(g_game_path, sizeof g_game_path, "%s", g_pre_game.c_str());
 	snprintf(g_base_license, sizeof g_base_license, "%s", g_pre_extras.base_license.c_str());
 	snprintf(g_patch, sizeof g_patch, "%s", g_pre_extras.patch.c_str());
@@ -877,7 +919,11 @@ static void header() {
 	d->AddRectFilled(ImVec2(o.x, o.y + h - px(2)), ImVec2(o.x + w, o.y + h), ImGui::ColorConvertFloat4ToU32(book_ui::accent));
 	ImFont *f = g_font_big ? g_font_big : ImGui::GetFont();
 	float size = px(30), line = px(18);
+#ifdef __APPLE__
+    const char *sub = "Apple Silicon  |  Metal  |  " APP_VERSION;
+#else
 	const char *sub = "Unofficial PC port  |  " APP_VERSION;
+#endif
 	if (g_art) {   // (the picture says the title)
 		ImVec2 t = ImGui::GetFont()->CalcTextSizeA(px(15), FLT_MAX, 0, sub);
 		d->AddText(ImGui::GetFont(), px(15), ImVec2(o.x + w - t.x - px(14), o.y + h - t.y - px(10)), ImGui::ColorConvertFloat4ToU32(book_ui::muted), sub);
@@ -886,6 +932,7 @@ static void header() {
 		d->AddText(f, size, ImVec2(o.x + px(22), top), IM_COL32(255, 255, 255, 255), APP_TITLE);
 		d->AddText(ImGui::GetFont(), line, ImVec2(o.x + px(23), top + px(35)), ImGui::ColorConvertFloat4ToU32(book_ui::muted), sub);
 	}
+
 	ImGui::SetCursorScreenPos(ImVec2(o.x + px(22), o.y + h + px(16)));
 }
 static void path_row(const char *id, char *buf, size_t n, int buttons, float button_w) {
@@ -928,7 +975,7 @@ static void page_setup() {
 				snprintf(g_target, sizeof g_target, "%s", S(p).c_str());
 			}
 		}
-		dim("Everything goes in this one folder. You can move or copy it later, to another drive or another PC.");
+		dim("Everything goes in this one folder. You can move or copy it later, to another drive or compatible computer.");
 		end_card();
 	}
 	{
@@ -938,6 +985,9 @@ static void page_setup() {
         texture_download_button();
         dim("After setup, import the intact ZIP under Artwork in the launcher.");
         end_card();
+#ifdef __APPLE__
+#include "mac_options.h"
+#else
 		begin_card("firmware");
 		heading("2.  Vita firmware");
 		float small = px(150);
@@ -997,6 +1047,7 @@ static void page_setup() {
 	Check selected = extras.check(eu);
 	dot_text(selected.ok ? GOOD : BAD, selected.text);
 	end_card();
+#endif
 	fs::path target = P(g_target);
 	static int display = BOOK_DISPLAY_NATIVE;
 	static bool display_edited = false;
@@ -1011,6 +1062,12 @@ static void page_setup() {
 	dim("Saved for this installation when setup finishes.");
 	end_card();
 	ImGui::Spacing();
+#ifdef __APPLE__
+    bool update = installed_at(target);
+    uint64_t have = plat::free_bytes(g_target), needed = 10ull << 30;
+    bool space = have >= needed;
+    bool ready = g_target[0] && target.is_absolute() && space && archives_ok;
+#else
 	ImGui::Checkbox("Add a desktop shortcut", &g_shortcut);
 
 	bool update = installed_at(target);
@@ -1018,13 +1075,18 @@ static void page_setup() {
 	uint64_t needed = NEEDED_BYTES + (g_patch[0] ? PATCH_BYTES : 0);
 	bool space = have >= needed;
 	bool ready = g_target[0] && space && selected.ok && check_firmware(g_firmware).ok && check_game(g_game_path).ok;
+#endif
 	if (!space && g_target[0]) {
 		char b[160];
 		snprintf(b, sizeof b, "That drive has %.1f GB free. Setup needs about %.0f GB while it runs.", have / 1073741824.0, needed / 1073741824.0);
 		dot_text(BAD, b);
 	} else if (update) dot_text(GOOD, "Rebuilding replaces game content with the selections above. Select the patch and DLC again to keep them. Saves and settings stay.");
 	else if (!plat::has_file_dialogs()) dim("This system has no file dialog program (kdialog or zenity), so type the paths above.");
+#ifdef __APPLE__
+    else dim("Requires Python 3.11+, Apple Command Line Tools and 10 GB free. Keep your Mac plugged in.");
+#else
 	else dim("Allow 5 GB while building the base game or 8 GB with the patch. Keep a Steam Deck plugged in during setup.");
+#endif
 	ImGui::Spacing();
 	if (accent_button(update ? "Update" : "Install", ImVec2(px(220), px(46)), ready)) {
 		g_root = target;
@@ -1037,7 +1099,7 @@ static void page_setup() {
 		if (ImGui::Button("Back", ImVec2(px(100), px(46)))) show_play(target);
 	}
 	ImGui::Spacing();
-	dim("The port is built on this PC from your own files. Nothing is uploaded, and no game or firmware files are included in this program.");
+	dim("The port is built locally from your own files. Nothing is uploaded, and no game or firmware files are included in this program.");
 }
 
 static void page_progress() {
@@ -1328,11 +1390,13 @@ static void page_play() {
 	float b2 = (ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().ItemSpacing.x) / 3;
 	if (ImGui::Button("Open folder", ImVec2(b2, px(36)))) plat::open_folder(S(g_root));
 	ImGui::SameLine();
+#ifndef __APPLE__
 	if (ImGui::Button("Desktop shortcut", ImVec2(b2, px(36)))) {
 		bool ok = plat::desktop_shortcut_make(S(g_root / P(LAUNCHER_NAME)));
 		set_status(ok ? "Desktop shortcut made." : "Could not make the desktop shortcut.", !ok);
 	}
 	ImGui::SameLine();
+#endif
 	ImGui::BeginDisabled(running);
 	if (g_has_payload) {
 		if (ImGui::Button("Reinstall or update...", ImVec2(b2, px(36)))) show_setup();

@@ -1,3 +1,6 @@
+#ifdef __APPLE__
+#import <AppKit/AppKit.h>
+#endif
 // Linux and Steam Deck side of the app: an SDL3 window, SDL's renderer, native file dialogs through kdialog or zenity, processes.
 // SDL3 is the game's own copy: beside the launcher (stub_linux.c puts it there) or in Game/, found through this program's run path.
 #include <SDL3/SDL.h>
@@ -61,6 +64,9 @@ static std::string pattern_of(const char *spec) {   // "*.PUP" also matches "*.p
 }
 
 namespace plat {
+#ifdef __APPLE__
+#include "mac_dialogs.h"
+#else
 std::string exe_path() {
 	// (the file the player runs: stub_linux.c says which, since this program itself was unpacked from it)
 	if (const char *self = getenv("SHBOM_SELF")) return self;
@@ -87,6 +93,7 @@ std::string pick_save(const char *title, const char *default_name, const char *f
 bool has_file_dialogs() { return have("kdialog") || have("zenity"); }
 void open_folder(const std::string &path) { std::system(("env -u LD_LIBRARY_PATH -u LD_PRELOAD xdg-open " + shell_quote(path) + " >/dev/null 2>&1 &").c_str()); }
 void open_url(const char *url) { open_folder(url); }
+#endif
 uint64_t free_bytes(const std::string &path) {
 	fs::path p = fs::u8path(path);
 	std::error_code ec;
@@ -142,6 +149,13 @@ void kill_tools() {
 	std::lock_guard<std::mutex> g(g_tools_m);
 	for (pid_t p : g_tools) kill(-p, SIGKILL);
 }
+#ifdef __APPLE__
+ToolPaths tool_paths(const std::string &) {
+    for (auto p : {"/usr/local/bin/python3","/opt/homebrew/bin/python3","/usr/bin/python3"})
+        if (!access(p, X_OK)) return {p,"/usr/bin:/bin:/usr/sbin:/sbin","native"};
+    return {"python3","/usr/bin:/bin","native"};
+}
+#else
 ToolPaths tool_paths(const std::string &work) {
 	fs::path w = fs::u8path(work);
 	ToolPaths t;
@@ -151,6 +165,7 @@ ToolPaths tool_paths(const std::string &work) {
 	return t;
 }
 
+#endif
 struct Game { pid_t pid; };
 static void exec_game_now(const std::string &exe, const std::vector<std::string> &args, const std::string &cwd, const Env &env) {
 	std::vector<char *> a;
@@ -190,6 +205,20 @@ bool replace_with_game(const std::string &exe, const std::vector<std::string> &a
 	return false;
 }
 
+#ifdef __APPLE__
+bool install_launcher(const std::string &, uint64_t) { return false; }
+void finish_file(const std::string &, int) {}
+bool desktop_shortcut_exists() { return false; }
+bool desktop_shortcut_make(const std::string &) { return false; }
+void desktop_shortcut_refresh(const std::string &) {}
+bool set_exe_icon(const std::string &,const std::string &) { return false; }
+bool can_add_to_steam() { return false; }
+bool add_to_steam(const std::string &) { return false; }
+std::vector<std::string> font_paths() {
+    return {"/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf"};
+}
+#else
 // ---- the launcher file: this very program, which was unpacked beside its SDL
 bool install_launcher(const std::string &dest, uint64_t) {
 	std::error_code ec;
@@ -239,6 +268,7 @@ std::vector<std::string> font_paths() {
 	        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"};
 }
 
+#endif
 // ---- pictures
 void *load_texture(const std::string &path, int *w, int *h) {
 	std::ifstream in(fs::u8path(path), std::ios::binary);
@@ -263,6 +293,9 @@ bool ask_yes_no(const char *title, const char *text) {
 }   // namespace plat
 
 int main(int argc, char **argv) {
+#ifdef __APPLE__
+	SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
+#else
 	// (stub_linux.c unpacked this program and its SDL for this run; loaded now, they can go)
 	if (const char *tmp = getenv("SHBOM_TMP")) {
 		std::error_code ec;
@@ -270,6 +303,7 @@ int main(int argc, char **argv) {
 		unsetenv("SHBOM_TMP");
 	}
 	unsetenv("LD_LIBRARY_PATH");
+#endif
 	signal(SIGPIPE, SIG_IGN);
 	int rc = app_command_line(argc, argv);
 	if (rc >= 0) return rc;
