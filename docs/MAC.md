@@ -2,31 +2,38 @@
 
 ## Install and play
 
-This experimental installer targets Apple Silicon on macOS 13 or later. Setup requires Apple Command Line Tools and native Python 3.11 or newer at `/usr/local/bin/python3` or `/opt/homebrew/bin/python3`. Allow at least 10 GB free for each build, with extra space for HD artwork. The local app is ad-hoc signed and has no Apple notarization.
+This experimental installer targets Apple Silicon on macOS 13 or later. Install Apple Command Line Tools if needed. Setup includes its own Python runtime and uses local folders. Allow at least 10 GB free per installation, plus space for optional HD artwork. The app is ad-hoc signed and has no Apple notarization.
 
-1. Extract the installer ZIP into a writable location. Open **Book of Memories.app**.
-2. Choose a separate destination for each version you want to keep. Browse to the folder of prepared private ZIPs if Setup has not found it. Keep them intact.
-3. Select **US** or **Europe**. Clear **Use update 1.01** to install 1.00. Enable **Expansion Pack** only with the matching 1.01 archive. Scroll to resolution and **Install**.
-4. Choose **Play**. Under **Artwork**, import the full v3 texture ZIP for a new installation. An earlier HD installation can use Update Pack 1. Toggle high-resolution textures before launching.
+1. Extract the installer ZIP and open **Book of Memories.app**. Choose a writable destination separate from your input folders.
+2. Under **Vita firmware**, choose the prepared firmware folder containing both `os0` and `vs0`.
+3. Under **Your game**, choose the prepared 1.00 game folder. The installer identifies US PCSE00011 or European PCSB00115 from `sce_sys/param.sfo`.
+4. Under **Update and Expansion Pack**, optionally select the matching 1.01 update folder and the expansion folder. The expansion requires the matching update. Leave both blank for 1.00.
+5. Choose the resolution and click **Install**. When the build finishes, choose **Play**. To add HD artwork, use **Artwork → Import texture ZIP** with the intact v3 pack.
 
-| Region | Base 1.00 | Updated 1.01 | Optional expansion |
-| --- | --- | --- | --- |
-| US | Mac-US-100-private.zip | Mac-US-101-private.zip | Mac-US-Expansion-101-private.zip |
-| Europe | Mac-EU-100-private.zip | Mac-EU-101-private.zip | Mac-EU-Expansion-101-private.zip |
+### Supported inputs
 
-Each prepared archive includes its complete game revision under `fs/app0` and modules under `firmware/vita3k`. Setup validates the executable against the version in the corresponding pack. The Windows reference files stay in the ZIP. Raw Vita backup folders are outside this Mac workflow.
+The Mac build accepts already-decrypted folders. It cannot import encrypted backups, PUP files or licenses. No private ZIP naming scheme is required.
+
+| Folder | Required contents |
+| --- | --- |
+| Firmware | `os0/us/libgpu_es4.suprx.elf`, `os0/us/libgxm_es4.suprx.elf`, `vs0/sys/external/libscemp4.suprx.elf` |
+| Base | `eboot.bin.elf`, `sce_sys/param.sfo`, game data and the libc, libfios2 and libult .suprx.elf files in `sce_module` |
+| Update | Matching 1.01 `eboot.bin.elf`, patch metadata and updated game files |
+| Expansion | Prepared `SILENTHILLBOOKD1/data.dat` |
+
+Setup checks the executable against the regional pack and merges update files into a temporary copy. Your input folders stay unchanged.
 
 Move the whole portable folder together. Keep all installed copies private. Back up **Saves** before updating. Choose the existing destination in the newer installer to rebuild. The launcher keeps settings and saves. Switching region or game revision disables the previous artwork overlay. Reimport the matching full pack before enabling HD again. Check `setup.log` and `Game/session.log` for errors.
 
 ## Build from this repository
 
-Use CMake and the tools listed above. Run the following from the repository root.
+Developers need CMake and a universal python.org framework installation of Python 3.11 or newer in addition to Apple Command Line Tools. The build packages the arm64 interpreter, standard library and bundled dependencies for players. Run the following from the repository root.
 
 ```bash
 bash releases/mac/build.sh
 ```
 
-The script sets up the virtual environment and pinned libraries, runs content and HUD tests, and packages the shared PC interface with Apple file dialogs and SDL Metal. The output ZIP and SHA-256 file are under `releases/out/`. The version comes from the newest stable release notes. The private ZIPs stay outside Git. The default toolchain is `~/BookOfMemories-Private/toolchain-arm64`.
+The script sets up the virtual environment and pinned libraries, runs content and HUD tests, and packages the shared PC interface with Apple file dialogs and SDL Metal. The output ZIP and SHA-256 file are under `releases/out/`. The version comes from the newest stable release notes. Keep all personal inputs outside Git. The default toolchain is `~/BookOfMemories-Private/toolchain-arm64`.
 
 ## Bring in a PC update
 

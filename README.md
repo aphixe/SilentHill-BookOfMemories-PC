@@ -2,7 +2,7 @@
 
 # Silent Hill: Book of Memories for PC
 
-**[Mac build and portable setup](docs/MAC.md)** — Experimental Apple Silicon build using Metal and prepared regional archives.
+**[Mac build and portable setup](docs/MAC.md)** — Experimental Apple Silicon build using Metal, a bundled Python runtime and the desktop folder picker.
 
 **Current HD texture pack — v3 (optional)**
 

@@ -151,9 +151,7 @@ void kill_tools() {
 }
 #ifdef __APPLE__
 ToolPaths tool_paths(const std::string &) {
-    for (auto p : {"/usr/local/bin/python3","/opt/homebrew/bin/python3","/usr/bin/python3"})
-        if (!access(p, X_OK)) return {p,"/usr/bin:/bin:/usr/sbin:/sbin","native"};
-    return {"python3","/usr/bin:/bin","native"};
+    return {exe_path()+"/Contents/MacOS/python","/usr/bin:/bin:/usr/sbin:/sbin","generic"};
 }
 #else
 ToolPaths tool_paths(const std::string &work) {

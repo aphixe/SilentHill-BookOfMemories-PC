@@ -268,6 +268,13 @@ static bool import_saves(const fs::path &root, const fs::path &source, std::stri
 // ---- what the player points at
 struct Check { bool ok; std::string text; };
 static Check check_firmware(const std::string &s) {
+#ifdef __APPLE__
+    std::error_code ec;
+    if (s.empty()) return {false,"Choose the firmware folder containing os0 and vs0."};
+    for (auto file : {"os0/us/libgpu_es4.suprx.elf", "os0/us/libgxm_es4.suprx.elf", "vs0/sys/external/libscemp4.suprx.elf"})
+        if (!fs::is_regular_file(P(s)/file,ec)) return {false, std::string("Missing prepared firmware module ") + file};
+    return {true,"Firmware modules found"};
+#else
 	if (s.empty()) return {false, "Choose Sony's firmware update file, or a Vita3K folder with the firmware installed."};
 	std::error_code ec;
 	fs::path p = P(s);
@@ -280,19 +287,26 @@ static Check check_firmware(const std::string &s) {
 	}
 	if (fs::is_directory(p / "os0" / "us", ec) && fs::is_directory(p / "vs0" / "sys" / "external", ec)) return {true, "Vita3K folder with firmware"};
 	return {false, "That folder has no os0 and vs0 folders. In Vita3K, install the firmware first, then choose the folder holding them."};
+#endif
+}
+static bool game_executable(const fs::path &p, std::error_code &ec) {
+#ifdef __APPLE__
+    if (fs::is_regular_file(p / "eboot.bin.elf",ec)) return true;
+#endif
+    return fs::is_regular_file(p / "eboot.bin",ec);
 }
 static std::string game_root(const std::string &s) {
 	if (s.empty()) return {};
 	std::error_code ec;
 	fs::path p = P(s);
-	if (fs::is_regular_file(p / "eboot.bin", ec)) return s;
+	if (game_executable(p, ec)) return s;
 	std::string found;
 	for (auto id : {US_ID, EU_ID}) for (auto dir : {p / id, p / id / "app0"}) {
-		if (!fs::is_regular_file(dir / "eboot.bin", ec)) continue;
+		if (!game_executable(dir, ec)) continue;
 		if (!found.empty()) return {};
 		found = S(dir);
 	}
-	if (found.empty() && fs::is_regular_file(p / "app0/eboot.bin", ec)) return S(p / "app0");
+	if (found.empty() && game_executable(p / "app0", ec)) return S(p / "app0");
 	return found;
 }
 static std::string base_title(const std::string &s) {
@@ -309,8 +323,13 @@ static Check check_game(const std::string &s) {
 	auto id = base_title(s);
 	if (id.empty()) return {false, "Choose one v1.00 base folder containing eboot.bin and sce_sys: US PCSE00011 or Europe PCSB00115."};
 	std::error_code ec;
-	if (id == EU_ID && fs::file_size(P(game_root(s)) / "eboot.bin", ec) != 3807536)
+#ifdef __APPLE__
+    if (!fs::is_regular_file(P(game_root(s))/"eboot.bin.elf",ec))
+        return {false,"Choose a prepared base game folder containing eboot.bin.elf."};
+#else
+    if (id == EU_ID && fs::file_size(P(game_root(s)) / "eboot.bin", ec) != 3807536)
 		return {false, "Unexpected EU executable size. Choose the original PCSB00115 v1.00 folder."};
+#endif
 	return {true, id == EU_ID ? "Europe PCSB00115 v1.00" : "US PCSE00011 v1.00"};
 }
 static bool installed_at(const fs::path &root) { std::error_code ec; return fs::is_regular_file(root / "Game" / "launch.cfg", ec); }
@@ -347,7 +366,11 @@ struct Extras {
 		if (!patch.empty()) {
 			auto root = game_root(patch);
 			if (root.empty()) return {false, "Select the v1.01 update folder containing eboot.bin."};
-			region::Header h(P(root) / "sce_sys/param.sfo", 65536);
+		#ifdef __APPLE__
+            if (!fs::is_regular_file(P(root)/"eboot.bin.elf",ec))
+                return {false,"Choose a prepared update folder containing eboot.bin.elf."};
+#endif
+            region::Header h(P(root) / "sce_sys/param.sfo", 65536);
 			if (h.field("TITLE_ID") != (eu ? EU_ID : US_ID) || h.field("CATEGORY") != "gp" ||
 			    (h.field("APP_VER") != "01.01" && h.field("APP_VER") != "1.01"))
 				return {false, eu ? "Select the European PCSB00115 v1.01 update." : "Select the US PCSE00011 v1.01 update."};
@@ -361,6 +384,11 @@ struct Extras {
 			                 base / "dlc" / id / "SILENTHILLBOOKD1", base / "addcont" / id / "SILENTHILLBOOKD1",
 			                 base / "ux0/addcont" / id / "SILENTHILLBOOKD1"}) {
 				if (!fs::is_regular_file(dir / "data.dat", ec)) continue;
+#ifdef __APPLE__
+                if (fs::file_size(dir/"data.dat",ec)!=13) continue;
+                if (dir.filename()=="SILENTHILLBOOKD1" && !fs::exists(dir/"sce_sys/param.sfo",ec)
+                    && dir.parent_path().filename()!=(eu ? US_ID : EU_ID)) { found=true; break; }
+#endif
 				region::Header h(dir / "sce_sys/param.sfo", 65536);
 				if (h.field("TITLE_ID") == id && h.field("CATEGORY") == "ac" && h.field("CONTENT_ID") == content) {
 					found = true;
@@ -718,13 +746,13 @@ int app_command_line(int argc, char **argv) {
 	if (install) {
 		Footer f{};
 #ifdef __APPLE__
-        if (target.empty() || !P(target).is_absolute() || firmware.empty() ||
-            (game != "US" && game != "EU") || (!extras.dlc.empty() && extras.patch.empty())) return 2;
+        if (!P(target).is_absolute()) return 2;
 #else
-        if (!read_footer(exe, &f) || !check_firmware(firmware).ok || !check_game(game).ok || target.empty()) return 2;
-		Check c = extras.check(base_title(game) == EU_ID);
-		if (!c.ok) { fprintf(stderr, "%s\n", c.text.c_str()); return 2; }
+        if (!read_footer(exe,&f)) return 2;
 #endif
+        if (!check_firmware(firmware).ok || !check_game(game).ok || target.empty()) return 2;
+        Check c = extras.check(base_title(game) == EU_ID);
+        if (!c.ok) { fprintf(stderr,"%s\n",c.text.c_str()); return 2; }
 		start_install(P(target), firmware, game, extras, shortcut, f);
 		g_job->thread.join();
 		return g_job->done ? 0 : 1;
@@ -821,25 +849,6 @@ void app_init() {
 	else g_page = g_has_payload ? P_SETUP : P_BROKEN;
 	if (!g_pre_target.empty()) snprintf(g_target, sizeof g_target, "%s", g_pre_target.c_str());
 	snprintf(g_firmware, sizeof g_firmware, "%s", g_pre_firmware.c_str());
-#ifdef __APPLE__
-    for (auto path = dir; !g_firmware[0] && path != path.parent_path(); path = path.parent_path()) {
-        for (bool patched : {true, false}) for (bool eu : {false, true}) {
-            if (!g_firmware[0] && fs::is_regular_file(mac_archive(path,eu,patched,false),ec)) {
-                snprintf(g_firmware,sizeof g_firmware,"%s",S(path).c_str());
-                mac_eu = eu;
-                mac_patch = patched;
-            }
-        }
-    }
-    if (installed_at(dir)) {
-        std::ifstream cfg(dir / "Game" / "launch.cfg");
-        std::string line;
-        while (std::getline(cfg,line)) if (line.find("env=RECOMP_TITLE=")==0)
-            mac_eu = line.find(EU_ID)!=std::string::npos;
-        mac_expansion = fs::is_regular_file(dir/"Game/fs/addcont0/SILENTHILLBOOKD1/data.dat",ec);
-        mac_patch = mac_expansion || fs::exists(dir/"Game/fs/app0/common1.pod",ec);
-    }
-#endif
 	snprintf(g_game_path, sizeof g_game_path, "%s", g_pre_game.c_str());
 	snprintf(g_base_license, sizeof g_base_license, "%s", g_pre_extras.base_license.c_str());
 	snprintf(g_patch, sizeof g_patch, "%s", g_pre_extras.patch.c_str());
@@ -985,12 +994,12 @@ static void page_setup() {
         texture_download_button();
         dim("After setup, import the intact ZIP under Artwork in the launcher.");
         end_card();
-#ifdef __APPLE__
-#include "mac_options.h"
-#else
 		begin_card("firmware");
 		heading("2.  Vita firmware");
-		float small = px(150);
+#ifdef __APPLE__
+        extra_row("Firmware folder", g_firmware, "Choose the firmware folder holding os0 and vs0");
+#else
+        float small = px(150);
 		path_row("##firmware", g_firmware, sizeof g_firmware, 2, small);
 		ImGui::SameLine();
 		if (ImGui::Button("Firmware file...", ImVec2(small, 0))) {
@@ -1002,6 +1011,7 @@ static void page_setup() {
 			std::string s = plat::pick_folder("Choose the Vita3K folder holding os0 and vs0");
 			if (!s.empty()) snprintf(g_firmware, sizeof g_firmware, "%s", s.c_str());
 		}
+#endif
 		Check c = check_firmware(g_firmware);
 		if (g_firmware[0]) dot_text(c.ok ? GOOD : BAD, c.text); else dim(c.text.c_str());
 		end_card();
@@ -1031,8 +1041,12 @@ static void page_setup() {
 		}
 		if (g_game_path[0]) dot_text(c.ok ? GOOD : BAD, c.text);
 		else if (!g_game_path[0]) dim(c.text.c_str());
-		if (base_title(g_game_path) == EU_ID)
+#ifdef __APPLE__
+        dim("Use your prepared game folder with eboot.bin.elf and sce_sys.");
+#else
+        if (base_title(g_game_path) == EU_ID)
 			extra_row("Base game license (auto-detect if blank)", g_base_license, "Choose your European base game .rif or work.bin", true);
+#endif
 		end_card();
 	}
 	begin_card("extras");
@@ -1041,13 +1055,14 @@ static void page_setup() {
 	dim(eu ? "Use PCSB00115 files only. The European Expansion Pack requires the European v1.01 update." : "Leave these blank for the base game. The Expansion Pack requires the v1.01 update.");
 	extra_row(eu ? "Europe update v1.01" : "US update v1.01", g_patch, eu ? "Choose the patch/PCSB00115 folder" : "Choose the patch/PCSE00011 folder");
 	extra_row("Expansion Pack", g_dlc, "Choose your DLC backup or SILENTHILLBOOKD1 folder");
+#ifndef __APPLE__
 	if (g_dlc[0] || g_license[0])
 		extra_row("DLC license (leave blank to detect automatically)", g_license, "Choose your Expansion Pack .rif or work.bin", true);
+#endif
 	Extras extras{g_patch, g_dlc, g_license, eu ? g_base_license : ""};
 	Check selected = extras.check(eu);
 	dot_text(selected.ok ? GOOD : BAD, selected.text);
 	end_card();
-#endif
 	fs::path target = P(g_target);
 	static int display = BOOK_DISPLAY_NATIVE;
 	static bool display_edited = false;
@@ -1066,7 +1081,7 @@ static void page_setup() {
     bool update = installed_at(target);
     uint64_t have = plat::free_bytes(g_target), needed = 10ull << 30;
     bool space = have >= needed;
-    bool ready = g_target[0] && target.is_absolute() && space && archives_ok;
+    bool ready = g_target[0] && target.is_absolute() && space && selected.ok && check_firmware(g_firmware).ok && check_game(g_game_path).ok;
 #else
 	ImGui::Checkbox("Add a desktop shortcut", &g_shortcut);
 
@@ -1083,7 +1098,7 @@ static void page_setup() {
 	} else if (update) dot_text(GOOD, "Rebuilding replaces game content with the selections above. Select the patch and DLC again to keep them. Saves and settings stay.");
 	else if (!plat::has_file_dialogs()) dim("This system has no file dialog program (kdialog or zenity), so type the paths above.");
 #ifdef __APPLE__
-    else dim("Requires Python 3.11+, Apple Command Line Tools and 10 GB free. Keep your Mac plugged in.");
+    else dim("Requires Apple Command Line Tools and 10 GB free. Python is included. Keep your Mac plugged in.");
 #else
 	else dim("Allow 5 GB while building the base game or 8 GB with the patch. Keep a Steam Deck plugged in during setup.");
 #endif

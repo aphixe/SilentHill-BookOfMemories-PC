@@ -72,10 +72,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 PLIST
+.venv/bin/python releases/mac/embed.py "$app"
 codesign -fs - "$bin/libSDL3.0.dylib"
 codesign -fs - "$app"
 codesign --verify --deep --strict "$app"
-name=Book-of-Memories-Mac-v$version.zip
+.venv/bin/python dev/sh-bom/test_installer_region.py "$bin/Book"
+env -i PATH=/no-python "$bin/python" -c 'import sys, subprocess, capstone, hd_delta; subprocess.run([sys.executable, "-c", "import tomllib, zipfile"],check=True); print("offline")' | grep -x offline
+name=Book-of-Memories-Mac-Setup-v$version.zip
 ditto -c -k --keepParent "$app" "$stage/$name"
 mv "$stage/$name" releases/out/
 (cd releases/out && shasum -a 256 "$name" > "$name.sha256")

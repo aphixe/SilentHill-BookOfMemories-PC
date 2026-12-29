@@ -19,9 +19,11 @@ def check(folder, *expected, status=0):
     print("OK", *expected)
 
 
+mac = sys.platform == "darwin" and Path(sys.argv[1]).parent.name == "MacOS"
+
 if len(sys.argv) > 2:
     raw, base, patch = sys.argv[2:5]
-    check(raw, "US PCSE00011", "Layout unavailable", "selection: accepted")
+    check(raw, "US PCSE00011", "Layout unavailable", "selection: unavailable" if mac else "selection: accepted")
     check(base, "base 1.00", "Matches US header", "selection: accepted")
     check(patch, "patch 1.01", "Matches US header", "optional for patch", "selection: unavailable")
 
@@ -47,6 +49,10 @@ with tempfile.TemporaryDirectory() as tmp:
             f.write(header)
             f.truncate(size)
     check(parent, "EU PCSB00115", "Matches EU header", "Sound banks de")
+    if mac:
+        check(root, "Matches EU header", "selection: unavailable")
+        # This test exercises the picker. Setup checks the actual SHA before compiling.
+        (root/"eboot.bin.elf").write_bytes(b"fixture")
     check(root, "0x569308", "match the reported EU", "selection: accepted")
     ux = parent / "ux0"
     addon = ux / "addcont/PCSB00115/SILENTHILLBOOKD1"
@@ -68,6 +74,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check(parent, "base 1.00", "patch 1.01", "data.dat present", "selection: unavailable")
     addon_meta.write_bytes(meta.read_bytes())
     check(ux, "mismatched EU Expansion Pack", status=2)
+    if mac:
+        (root/"eboot.bin.elf").unlink()
     (root/"eboot.bin").write_bytes(b"SCE\0" + bytes(61) + b"\xff"*8)
     check(root, "Layout unavailable", "selection: unavailable")
 
