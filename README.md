@@ -31,7 +31,7 @@ Back up **Saves** before updating an existing installation. Run the latest Setup
 
 ## Features
 
-![HD textures, Apple silicon, Steam Deck, backpack shortcuts, custom controls, 4K and 16:10, CRT and cartoon shaders, third-person view and save backups](assets/features.png)
+![HD textures, Apple silicon, Steam Deck, backpack shortcuts, custom controls, 4K and 16:10, CRT and cartoon shaders, third-person view, save backups, experimental Windows VR, experimental multiplayer and HUD editor](assets/features.png)
 
 | Area | Highlights |
 | --- | --- |
@@ -40,7 +40,8 @@ Back up **Saves** before updating an existing installation. Run the latest Setup
 | [Display](#startup-resolution) | 4K rendering, 16:9 and 16:10, centered menus, [CRT and cartoon effects](#display-effects) and an [experimental HUD editor](#experimental-hud-editor). |
 | [Game options](#music-and-optional-cheats) | Music volume, optional rewards, zone travel and cheats. Back up saves before changing attributes. |
 | [Portable installs](#the-portable-folder) | US and European editions, optional update and expansion, [language options](#game-language) and [save transfers](#saves). |
-| Previews | [Third-person camera](#experimental-third-person-camera), [multiplayer](#experimental-multiplayer) and [Windows VR](#windows-vr-preview). Platform testing varies. |
+| [Experimental Windows VR](#windows-vr-preview) | Separate preview for US v1.01 on Windows. Play on a floating stereo screen with adjustable depth and grip controls. Tested on Quest 3 with Virtual Desktop. |
+| Other previews | [Third-person camera](#experimental-third-person-camera) and [multiplayer](#experimental-multiplayer). Platform testing varies. |
 
 [Windows install](#install) · [Linux and Steam Deck](#install-on-a-steam-deck) · [European edition](#installing-the-european-edition) · [Zone 7 testing](docs/Butcher.md) · [Zone 18 tips](#player-report-and-tips-for-zone-18) · [Build from source](#building-from-source)
 
