@@ -4,6 +4,10 @@ An unofficial native port for Windows, Linux, Steam Deck and Apple silicon Macs,
 
 [Windows and Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.1) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
 
+## What experimental and test builds mean
+
+We've seen these builds run. We're asking players to look for major bugs, crashes, and anything that blocks progress during longer sessions. One Windows player has reported completing the full game. We're still looking for full playthrough reports on macOS. We'll use reports to reproduce issues and update the affected builds and setup instructions as fixes are ready. [Report a bug or crash](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/new) · [Windows playthrough report](#player-report-and-tips-for-zone-18)
+
 ## Apple silicon Mac
 
 [![Apple silicon Mac experimental build out now](assets/mac-experimental.png)](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.1)
@@ -14,7 +18,7 @@ An unofficial native port for Windows, Linux, Steam Deck and Apple silicon Macs,
 2. Check the automatic scan. Use **Rescan Project Nativ library** or **Browse** for missing folders. Choose US or Europe, v1.00 or v1.01. The Expansion Pack requires the matching v1.01 update.
 3. Choose a separate test folder and click **Install**. **Copy game files (portable)** keeps an independent copy. **Keep game files in Project Nativ** saves space and requires the source files to stay in place.
 
-Back up saves before updating. More testing is planned, especially for the Expansion Pack. [Read the Mac guide](docs/MAC.md) or [report an issue](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/new) with your chip, macOS version, region, patch, DLC, storage choice and steps to reproduce. Never attach game files, firmware, keys or licenses.
+Back up saves before updating. Please report crashes or progression blockers on Mac, especially when testing the Expansion Pack. [Read the Mac guide](docs/MAC.md) or [report an issue](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/new) with your chip, macOS version, region, patch, DLC, storage choice and steps to reproduce. Never attach game files, firmware, keys or licenses.
 
 ## HD textures
 
@@ -47,8 +51,7 @@ Back up **Saves** before updating an existing installation. Run the latest Setup
 
 ## Status
 
-This is an early port. Windows testing covered one PC. The game runs from the menus into gameplay, with sound, saves, controller
-support and keyboard and mouse controls. Expect bugs and possible crashes, and keep a copy of your saves.
+The game has reached gameplay with sound, saves, controller support, and keyboard and mouse controls. One Windows player reported finishing the game and shared the issues they encountered along the way. Keep a copy of your saves while testing.
 
 **Linux testing (Ubuntu under WSL 2)** — The [v0.3.24 Linux installer](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.24) successfully installed the European v1.01 update and Expansion Pack DLC (PCSB00115). The game opened the DLC data, loaded a copied save and reached Zone 1. The test ran for 7,800 frames without crashing.
 
