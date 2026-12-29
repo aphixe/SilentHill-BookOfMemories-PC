@@ -97,6 +97,7 @@ void window_pixel_size(uint32_t *w, uint32_t *h);
 int window_aspect_supported(void);
 float window_aspect_widen(void);
 float window_book_vertical_projection(void);
+int window_book_borders(float, float, float *, float *);
 int window_book_slot_points(float *, float *, float *);
 int window_book_bag_chord_slots(void);
 int window_gamepad_connected(void);
@@ -1856,6 +1857,14 @@ static void render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint
 	}
 	update_menu_scale(io, build == build_ui);
 	ImGui::NewFrame();
+    float top, bottom;
+    int opacity = window_book_borders(io.DisplaySize.x, io.DisplaySize.y, &top, &bottom);
+    if (opacity > 0) {
+        ImDrawList *dl = ImGui::GetBackgroundDrawList();
+        ImU32 shade = IM_COL32(0,0,0,opacity);
+        if (top > 0) dl->AddRectFilled(ImVec2(0,0), ImVec2(io.DisplaySize.x,top), shade);
+        if (bottom < io.DisplaySize.y) dl->AddRectFilled(ImVec2(0,bottom), io.DisplaySize, shade);
+    }
 	g_mouse_captured = io.WantCaptureMouse;   /* (computed by NewFrame from where the pointer was: the bar, a menu, the tab) */
 	build();
 	ImGui::Render();

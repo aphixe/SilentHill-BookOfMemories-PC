@@ -6,6 +6,8 @@
 
 For Windows, Linux and the Windows VR preview, use the US v1.01 game. Keep the ZIP intact. After setup, open **Artwork** in the launcher, choose **Import texture ZIP**, and select **Book-of-Memories-HD-v2.zip**. The launcher verifies the pack and enables it automatically. Turn off **High-resolution textures** to use the original artwork on your next launch.
 
+**[v0.3.46 — Smooth 16:10 journal transitions](releases/RELEASE-NOTES-v0.3.46.md)**
+
 **[v0.3.45 — Controller backpack shortcuts](releases/RELEASE-NOTES-v0.3.45.md)**
 
 **[v0.3.44 — Optional HD artwork](releases/RELEASE-NOTES-v0.3.44.md)**

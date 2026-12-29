@@ -1645,6 +1645,7 @@ typedef struct {
 	uint16_t bx0, by0, bx1, by1;  /* the box (guest pixels, end exclusive) the GPU has changed since guest memory last held all of it:
 	                               * draws add their region (box_add), an upload or download empties it, a whole-texture write fills
 	                               * it. Outside it guest memory is as new as the GPU texture, or newer (box_misses) */
+	int book_page;
 } TargetEntry;
 static void box_none(TargetEntry *e) { e->bx0 = e->by0 = e->bx1 = e->by1 = 0; }
 static void box_all(TargetEntry *e) { e->bx0 = e->by0 = 0; e->bx1 = (uint16_t)e->width; e->by1 = (uint16_t)e->height; }
@@ -2883,10 +2884,14 @@ static int book_custom;
 extern int window_book_custom_hud(void);
 static float book_hud_y = 1.0f;
 static int book_hud_centered;
+static int book_layers, book_edge;
+extern int window_book_layers(void);
+extern void window_book_page(int alpha);
 typedef struct { float left, top, right, bottom, scale, offset; } BookHudRegion;
 static BookHudRegion book_hud_pending[128], book_hud_visible[128];
 static int book_hud_pending_count, book_hud_visible_count;
 void gfx_gpu_book_hud_scale(float scale) {
+	book_layers = window_book_layers();
 	book_custom = window_book_custom_hud();
 	if (book_custom) book_custom_layout = book_read_layout();
 	book_hud_y = scale;
@@ -3524,6 +3529,8 @@ void gfx_gpu_begin_scene(const GfxTarget *t) {
 	static int no_depth_only = -1; if (no_depth_only < 0) no_depth_only = getenv("RECOMP_GPU_NO_DEPTH_ONLY") != 0;   /* RECOMP_GPU_NO_DEPTH_ONLY=1: depth-only scenes on the software path, as before */
 	scene_entry = t->data ? get_target(t) : t->depth && t->ds_data && t->width && !no_depth_only ? scratch_target(t) : 0;
 	scene_first_draw = 1;
+    book_edge = 0;
+    if (scene_entry) scene_entry->book_page = 0;
 	scene_soft = !scene_entry;
 	scene_depth_entry = 0;
 	scene_sx = scene_entry ? scene_entry->sx : rscale_x; scene_sy = scene_entry ? scene_entry->sy : rscale;   /* (the target's own scale: target_scale) */
@@ -6615,7 +6622,21 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		batch.clear_ds = ds_clear; batch.clear_z = scene_target.ds_data ? scene_target.ds_background_depth : 1.0f; batch.clear_s = scene_target.ds_data ? scene_target.ds_background_stencil : 0;
 	}
 	b->pipe = pipe; b->stencil_ref = d->stencil_ref; b->indexed = indexed; b->nsbuf = vs->nldst || vs_layout_uniform() ? 2 : 1; b->ntsb = ntsb; b->qslot = -1;
-	if (scene_hud && vp2.w > 0 && vp2.h > 0) {
+	/* The journal starts with a thin right edge followed by the parchment.
+     * The world copy precedes both. Keep it at the full camera height. */
+    if (book_layers && scene_hud && d->count == 5 && !scene_entry->book_page) {
+        float p[6];
+        if (book_edge && d->tex[0].width == 1024 && d->tex[0].height == 1024 &&
+            gfx_draw_clip_bounds(d, 16, p) && p[0] < -.99f && p[1] > .99f && p[2] < -.99f && p[3] > .99f) {
+            /* Page shader tint alpha, including the game's own fade on both paths.
+             * Reserve zero for frames without a page. */
+            float opacity = vdraw.sa[43].f;
+            scene_entry->book_page = 1 + (int)(255.f * fminf(1.f, fmaxf(0.f, opacity)) + .5f);
+        }
+        book_edge = d->tex[0].width == 1 && d->tex[0].height == 1 &&
+            gfx_draw_clip_bounds(d,16,p) && p[0] > .98f && p[1] > 1.f && p[2] < -.99f && p[3] > .99f;
+    }
+    if (!scene_entry->book_page && scene_hud && vp2.w > 0 && vp2.h > 0) {
 		if (d->viewport_set && !d->viewport_disabled) {
 			int adjust = book_custom || book_hud_y < 1.0f;
             if ((adjust || d->count == 5) && book_hud_draw(d, b->hud_b) && adjust) b->hud = HUD_BOOK_VERTICAL;
@@ -6643,7 +6664,14 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	}
 	if (fetch_ev >= 0 && !b->hud) fetch_narrow(d, vs, &batch.ev[fetch_ev], vw, sx0, sy0, sx1, sy1);
 	b->vp = vp2; b->sc = (SDL_Rect){ sx0 * scene_sx, sy0 * scene_sy, (sx1 - sx0) * scene_sx, (sy1 - sy0) * scene_sy };
-	if (b->hud == HUD_BOOK_VERTICAL) {
+	if (scene_entry->book_page) {
+        float offset = .05f * scene_entry->height * scene_sy;
+        b->vp.y = offset + .9f * b->vp.y;
+        b->vp.h *= .9f;
+        int top = (int)floorf(offset + .9f * b->sc.y);
+        b->sc.h = (int)ceilf(offset + .9f * (b->sc.y + b->sc.h)) - top;
+        b->sc.y = top;
+    } else if (b->hud == HUD_BOOK_VERTICAL) {
 		float width = (float)vw * scene_sx, height = (float)scene_entry->height * scene_sy;
 		float left = vp2.x + (b->hud_b[0] + 1.0f) * 0.5f * vp2.w;
 		float right = vp2.x + (b->hud_b[1] + 1.0f) * 0.5f * vp2.w;
@@ -7037,6 +7065,7 @@ void gfx_gpu_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pi
 			if (x->addr == base && x->color && x->width == pitch && x->height == height && x->type == 0 && (x->kind == TK_U8 || x->kind == TK_U8S) && (!e || x->gen > e->gen)) e = x;
 		}
 		if (e) e->used = ++target_clock; else e = get_target(&t);
+        window_book_page(e ? e->book_page : 0);
 		static const char *dump = (const char *)1; if (dump == (const char *)1) dump = getenv("RECOMP_GPU_DUMP_PRESENT");
 		static int shots = -1; if (shots < 0) shots = getenv("RECOMP_SHOT") != 0;
 		if (dump && e->color && (e->kind == TK_U8 || e->kind == TK_U8S) && (!shots || gfx_soft_shot_due())) {   /* (what the GPU drew last: a replay may have restored guest memory over it since); with RECOMP_SHOT, on the shot frames, "%u" in the path the frame */   /* RECOMP_GPU_DUMP_PRESENT=path: the frame at the render scale (guest memory and RECOMP_SHOT hold it at 1x), overwritten each present */

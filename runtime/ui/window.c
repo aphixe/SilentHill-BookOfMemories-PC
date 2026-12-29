@@ -495,11 +495,16 @@ static int book_camera_recent(uint64_t frame) {
 	uint64_t seen = __atomic_load_n(&book_view_frame, __ATOMIC_RELAXED);
 	return seen && frame - seen <= 4;
 }
-/* Menus can arrive as a single finished image. Fit that image once,
- * through the same rectangle used for mouse and touchscreen input. */
+/* Journal frames already contain a centered book over the full-height world.
+ * Other menus still arrive as a single finished image. */
+static int book_page;
+void window_book_page(int alpha) { __atomic_store_n(&book_page, alpha, __ATOMIC_RELAXED); }
+static int book_page_active(void) { return __atomic_load_n(&book_page, __ATOMIC_RELAXED); }
+int window_book_layers(void) {
+    return window_book_vertical_projection() < 1.f && settings_int("book_hud_16_10", 2) == 2;
+}
 static int book_center_menu(void) {
-	return window_book_vertical_projection() < 1.0f && settings_int("book_hud_16_10", 2) == 2 &&
-	       !book_camera_recent(display_frames());
+    return !book_page_active() && window_book_layers() && !book_camera_recent(display_frames());
 }
 static float picture_aspect(void) {
 	return (960.0f / 544.0f) * window_aspect_widen() * window_book_vertical_projection();
@@ -538,6 +543,16 @@ static void present_rect(float ww, float wh, float sw, float sh,
 	}
 	}
 }
+/* Follow the actual fit/crop rectangle, including resizes and high DPI. */
+int window_book_borders(float width, float height, float *top, float *bottom) {
+    int page = book_page_active();
+    if (!page) return 0;
+    float x,y,w,h,dx,dy,dw,dh;
+    present_rect(width,height,960,544,&x,&y,&w,&h,&dx,&dy,&dw,&dh);
+    *top = dy + (.05f * 544 - y) * dh / h;
+    *bottom = dy + (.95f * 544 - y) * dh / h;
+    return page - 1;
+}
 /* the mouse (window points) as a front-panel position, through present_rect's own picture (fit,
  * stretch or filled and cropped). Outside the visible picture: 0, unless clamping a drag to its
  * edge. present_rect's source rect is in 960x544 "screen" points; the touch panel is exactly double
@@ -551,7 +566,8 @@ static int mouse_to_touch(float mx, float my, int clamp, int *tx, int *ty) {
 	if (!clamp && (u < 0 || u >= 1 || v < 0 || v >= 1)) return 0;
 	u = u < 0 ? 0 : u > 0.9999f ? 0.9999f : u; v = v < 0 ? 0 : v > 0.9999f ? 0.9999f : v;
 	float px = sx + u * sw, py = sy + v * sh;   /* a point in the 960x544 screen, inside the visible crop */
-	*tx = (int)(px * 2.f); *ty = (int)(py * 2.f);
+	if (book_page_active() && !clamp && (py < .05f * 544 || py >= .95f * 544)) return 0;
+    *tx = (int)(px * 2.f); *ty = (int)(py * 2.f);
 	return 1;
 }
 
@@ -686,10 +702,15 @@ int window_touch_contacts(int port, int *keys, int *xs, int *ys, int max) {
 	for (int i = 0; i < TP_FINGERS; i++) if (tp_down[i] && tp_port[i] == port) { ADD(10 + i, tp_x[i], tp_y[i]); if (hold_due(&hold_tp[i])) tp_down[i] = 0; }
 	for (int i = 0; i < ST_FINGERS; i++) if (st_down[i] && st_port[i] == port) { ADD(20 + i, st_x[i], st_y[i]); if (hold_due(&hold_st[i])) st_down[i] = 0; }   /* (a touchscreen's fingers: keys 20+) */
 	if (port == 0) {
-		if (n && window_book_hud_projection() < 1.0f)
+		int page = book_page_active();
+        if (n && page) {
+            for (int i = 0; i < n; i++)
+                if (keys[i] != 4 && keys[i] != 5 && keys[i] != 6)
+                    ys[i] = (int)fminf(1087.f, fmaxf(0.f, (ys[i] - 544.f) / .9f + 544.5f));
+        } else if (n && window_book_hud_projection() < 1.0f)
 			for (int i = 0; i < n; i++)
 				if (keys[i] != 4 && keys[i] != 5 && keys[i] != 6) ys[i] = gfx_book_hud_touch_y(xs[i], ys[i]);
-		if (n && window_book_custom_hud()) {
+		if (n && !page && window_book_custom_hud()) {
 			BookLayout layout = book_read_layout();
 			int kept = 0;
 			for (int i=0;i<n;i++) {
