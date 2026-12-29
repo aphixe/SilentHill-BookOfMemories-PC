@@ -12,8 +12,13 @@ static void texture_report(const std::string &s) {
     texture_message = s;
 }
 static void texture_download_button() {
-    if (ImGui::Button("Download HD textures"))
-        plat::open_url("https://drive.google.com/file/d/1mOfGEwSDoWtjG3qkVVy-zv2vptlHnosJ/view?usp=sharing");
+    if (ImGui::Button("Full HD v3 (4.50 GB)"))
+        plat::open_url("https://drive.google.com/file/d/1wR-VYGb5KDVeU9MXKT8hyoW8MmasvIbW/view?usp=sharing");
+    if (ImGui::GetContentRegionAvail().x > ImGui::CalcTextSize("Full HD v3 (4.50 GB)Update Pack 1 (23.4 MB)").x + 4 * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ItemSpacing.x)
+        ImGui::SameLine();
+    if (ImGui::Button("Update Pack 1 (23.4 MB)"))
+        plat::open_url("https://drive.google.com/file/d/12aN_K0zroBCRJzBc0-QFr0jzjO_5VxFx/view?usp=sharing");
+    dim("Choose Full for a new install or Update Pack 1 for an earlier HD pack.");
 }
 static void texture_panel() {
     const fs::path root = g_root, home = root / "Textures", flag = home / "enabled";
@@ -50,7 +55,6 @@ static void texture_panel() {
             });
         }
     }
-    ImGui::SameLine();
     texture_download_button();
     dim("Compact storage. Add more ZIPs anytime. New packs replace matching textures only.");
     { std::lock_guard<std::mutex> lock(texture_lock);
