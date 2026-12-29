@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 
 test = r"""
@@ -49,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/"layout.exe"
     ini=Path(tmp)/"settings.ini"
     subprocess.run([os.environ.get("CC","gcc"),"-std=c11","-Iruntime/core",
-                    "runtime/core/settings.c","-x","c","-","-o",exe,"-lm","-pthread","-static"],
+                    "runtime/core/settings.c","-x","c","-","-o",exe,"-lm","-pthread", *([] if sys.platform == "darwin" else ["-static"])],
                    input=test,text=True,check=True)
     # Start with a new path (Windows test compiler has no runtime rename wrapper).
     subprocess.run([exe,ini],check=True)

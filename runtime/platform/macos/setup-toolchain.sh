@@ -21,8 +21,23 @@ ARCH=arm64
 D=${ATIV_MAC_TOOLCHAIN:-$HOME/toolchains/ativ-mac}
 mkdir -p "$D/dl"; cd "$D/dl"
 # a download's sha256 against its pin above, so a tampered or changed archive stops the script
-verify() { local h; h=$(sha256sum "$1" 2>/dev/null | awk '{print $1}'); [[ -n $h ]] || h=$(shasum -a 256 "$1" | awk '{print $1}'); [[ $h == "$2" ]] && return; echo "checksum mismatch: $1 (expected $2, got $h)"; rm -f "$1"; exit 1; }
-fetch() { [[ -f $2 ]] || { curl -fL --retry 3 -o "$2.part" "$1" && verify "$2.part" "$3" && mv -f "$2.part" "$2"; }; }
+verify() {
+  local result
+  result=$(shasum -a 256 "$1") || exit 1
+  if [[ ${result%% *} != "$2" ]]; then
+    echo "checksum mismatch: $1 (expected $2, got ${result%% *})" >&2
+    exit 1
+  fi
+}
+fetch() {
+  if [[ -f $2 ]]; then
+    verify "$2" "$3"
+  else
+    curl -fL --retry 3 -o "$2.part" "$1"
+    verify "$2.part" "$3"
+    mv -f "$2.part" "$2"
+  fi
+}
 fetch "https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL3-$SDL.tar.gz" "SDL3-$SDL.tar.gz" "$SDL_SHA"
 fetch "https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/$SPIRV_CROSS.tar.gz" "SPIRV-Cross-$SPIRV_CROSS.tar.gz" "$SPIRV_CROSS_SHA"
 fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" "ffmpeg-$FFMPEG.tar.xz" "$FFMPEG_SHA"
@@ -34,13 +49,15 @@ if [[ ! -f SDL3/lib/libSDL3.0.dylib ]]; then
   rm -rf sdl-src sdl-build; mkdir sdl-src; tar xzf "dl/SDL3-$SDL.tar.gz" -C sdl-src --strip-components 1
   cmake -S sdl-src -B sdl-build $GEN "${CM[@]}" -DCMAKE_INSTALL_PREFIX="$D/SDL3" \
     -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_DOCS=OFF > sdl-configure.log
-  cmake --build sdl-build -j"$(sysctl -n hw.ncpu)" > sdl-build.log 2>&1 && cmake --install sdl-build >> sdl-build.log 2>&1
+  cmake --build sdl-build -j"$(sysctl -n hw.ncpu)" > sdl-build.log 2>&1
+  cmake --install sdl-build >> sdl-build.log 2>&1
 fi
 if [[ ! -f spirv-cross/lib/libspirv-cross-c.a ]]; then
   rm -rf spirv-src spirv-build; mkdir spirv-src; tar xzf "dl/SPIRV-Cross-$SPIRV_CROSS.tar.gz" -C spirv-src --strip-components 1
   cmake -S spirv-src -B spirv-build $GEN "${CM[@]}" -DCMAKE_INSTALL_PREFIX="$D/spirv-cross" \
     -DSPIRV_CROSS_SHARED=OFF -DSPIRV_CROSS_STATIC=ON -DSPIRV_CROSS_CLI=OFF -DSPIRV_CROSS_ENABLE_TESTS=OFF > spirv-configure.log
-  cmake --build spirv-build -j"$(sysctl -n hw.ncpu)" > spirv-build.log 2>&1 && cmake --install spirv-build >> spirv-build.log 2>&1
+  cmake --build spirv-build -j"$(sysctl -n hw.ncpu)" > spirv-build.log 2>&1
+  cmake --install spirv-build >> spirv-build.log 2>&1
 fi
 # FFmpeg's decoders: the build is stamped with them (ffmpeg/.nativ-codecs) and made again when they change -- AAC and MP3
 # (sceAudiodec, #116) were added after the toolchains of the time were built, and never reached them: every install

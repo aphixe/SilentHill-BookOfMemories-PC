@@ -1,6 +1,13 @@
 # Everything in this repository is source. Anything that came from a game, Sony's firmware or a build stays on the
 # player's machine: never commit it.
 
+/.venv/
+/build/
+Mac-*-private.zip
+Book-of-Memories-HD*.zip
+*.app/
+.DS_Store
+
 # The player's library: game files, firmware, licences, generated code, builds, saves, logs
 /dump/
 
