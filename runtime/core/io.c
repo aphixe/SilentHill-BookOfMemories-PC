@@ -183,22 +183,44 @@ static uint32_t sce_err(int e) {
  * or rename the game asks for anywhere is logged. (Uncharted's whole app0 vanished during a gate
  * run on 2026-10-13, cause not found.) A host path is in app0 when it, or for one that doesn't
  * exist yet its folder, resolves under <RECOMP_FS>/app0 -- links and ".." included. */
+static int path_inside(const char *path, const char *dir) {
+	size_t n = strlen(dir);
+	return !strncmp(path, dir, n) && (path[n] == 0 || path[n] == '/');
+}
+
 int guest_path_readonly(const char *hp) {
+	const char *mount = host_app0();
+	/* Individual files in a Mac library-linked install resolve outside the app0 directory. */
+	if (path_inside(hp, mount)) return 1;
 	static char app0[PATH_MAX]; static int have = -1;
-	if (have < 0) have = realpath(host_app0(), app0) != 0;
-	if (!have) return 0;
+	if (have < 0) have = realpath(mount, app0) != 0;
+	int resolve_parent = 0;
+#ifdef __APPLE__
+	const int linked = getenv("RECOMP_LINKED_CONTENT") != NULL;
+	struct stat file;
+	resolve_parent = linked && !lstat(hp, &file) && S_ISLNK(file.st_mode);
+#endif
 	char rp[PATH_MAX];
-	if (!realpath(hp, rp)) {
+	if (resolve_parent || !realpath(hp, rp)) {
 		char dir[1024]; snprintf(dir, sizeof dir, "%s", hp);
 		char *sl = strrchr(dir, '/'); if (!sl) return 0;
 		*sl = 0; if (!realpath(dir, rp)) return 0;
 	}
-	size_t n = strlen(app0);
-	return !strncmp(rp, app0, n) && (rp[n] == 0 || rp[n] == '/');
+	if (have && path_inside(rp, app0)) return 1;
+#ifdef __APPLE__
+	if (linked) {
+		const char *root = getenv("RECOMP_FS");
+		char addon[PATH_MAX], resolved[PATH_MAX];
+		int len = snprintf(addon, sizeof addon, "%s/addcont0", root ? root : "fs");
+		if (len > 0 && (size_t)len < sizeof addon && realpath(addon, resolved))
+			return path_inside(rp, resolved);
+	}
+#endif
+	return 0;
 }
 static int readonly_refused(const char *what, const char *gp, const char *hp) {
 	if (!guest_path_readonly(hp)) return 0;
-	fprintf(stderr, "    %s %s: refused (app0 is read-only)\n", what, gp);
+	fprintf(stderr, "    %s %s: refused (game content is read-only)\n", what, gp);
 	return 1;
 }
 /* A file's descriptor is its host fd + 0x100, for the host fds handed out here (and kernel.c's standard streams):
@@ -212,7 +234,7 @@ uint32_t io_guest_fd(int fd) { if (fd >= 0 && fd < 4096) __atomic_store_n(&owned
  * when it's missing. Unit 13's Network Pass: addcont0:UNIT13ONLINEPASS/unlock.dat, opened and closed at once */
 static void addcont_marker(const char *gp, const char *hp) {
 	const char *m = getenv("RECOMP_ADDCONT_MARKERS");
-	if (!m || strncasecmp(gp, "addcont0:", 9)) return;
+	if (!m || strncasecmp(gp, "addcont0:", 9) || getenv("RECOMP_LINKED_CONTENT")) return;
 	const char *rest = gp + 9; while (*rest == '/') rest++;
 	const size_t n = strlen(rest);
 	for (const char *p = m; *p; ) {

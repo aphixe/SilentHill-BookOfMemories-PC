@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -267,13 +268,53 @@ static bool import_saves(const fs::path &root, const fs::path &source, std::stri
 
 // ---- what the player points at
 struct Check { bool ok; std::string text; };
+#ifdef __APPLE__
+static Check check_base_license(const std::string &path, const std::string &title) {
+    std::error_code ec;
+    if (path.empty() || !fs::is_regular_file(P(path), ec))
+        return {false, "Choose your own base game license file (.rif or work.bin)."};
+    const auto size = fs::file_size(P(path), ec);
+    if (ec || (size != 512 && size != 1024))
+        return {false, "Choose a Vita base game license file (.rif or work.bin)."};
+    if (!title.empty()) {
+        std::ifstream input(P(path), std::ios::binary);
+        char content_id[48];
+        input.seekg(16);
+        if (!input.read(content_id, sizeof content_id))
+            return {false, "Could not read the selected base game license."};
+        std::string expected = (title == EU_ID ? "EP0101-" : "UP0101-") + title + "_00-SILENTHILLBOOKOM";
+        expected.resize(sizeof content_id, '\0');
+        if (memcmp(content_id, expected.data(), sizeof content_id) != 0)
+            return {false, "The base game license does not match the selected game region."};
+    }
+    return {true, "Base game license selected"};
+}
+#endif
+
 static Check check_firmware(const std::string &s) {
 #ifdef __APPLE__
     std::error_code ec;
-    if (s.empty()) return {false,"Choose the firmware folder containing os0 and vs0."};
-    for (auto file : {"os0/us/libgpu_es4.suprx.elf", "os0/us/libgxm_es4.suprx.elf", "vs0/sys/external/libscemp4.suprx.elf"})
-        if (!fs::is_regular_file(P(s)/file,ec)) return {false, std::string("Missing prepared firmware module ") + file};
-    return {true,"Firmware modules found"};
+    const auto folder = P(s);
+    if (s.empty() || !fs::is_directory(folder, ec))
+        return {false, "Choose an extracted Vita firmware folder containing os0 and vs0."};
+    for (const char *name : {"os0/us/libgpu_es4.suprx", "os0/us/libgxm_es4.suprx", "vs0/sys/external/libscemp4.suprx"}) {
+        const auto module = folder / name;
+        auto elf = module;
+        elf += ".elf";
+        bool valid = false;
+        for (const auto &file : {elf, module}) {
+            if (!fs::is_regular_file(file, ec)) continue;
+            std::ifstream input(file, std::ios::binary);
+            char header[52];
+            if (input.read(header, sizeof header) && memcmp(header, "\x7f" "ELF\x01\x01\x01", 7) == 0
+                && header[18] == 40 && header[19] == 0) {
+                valid = true;
+                break;
+            }
+        }
+        if (!valid) return {false, std::string("Firmware folder needs ") + name + " as a 32-bit ARM ELF module."};
+    }
+    return {true, "Firmware found. Setup will prepare the required modules."};
 #else
 	if (s.empty()) return {false, "Choose Sony's firmware update file, or a Vita3K folder with the firmware installed."};
 	std::error_code ec;
@@ -289,6 +330,38 @@ static Check check_firmware(const std::string &s) {
 	return {false, "That folder has no os0 and vs0 folders. In Vita3K, install the firmware first, then choose the folder holding them."};
 #endif
 }
+
+#ifdef __APPLE__
+static fs::path project_nativ_library() {
+    const char *home = std::getenv("HOME");
+    if (!home || !P(home).is_absolute()) return {};
+    return P(home) / "Library/Application Support/ProjectNativ/Nativ/library";
+}
+
+static std::string find_nativ_firmware() {
+    const auto root = project_nativ_library();
+    if (root.empty()) return {};
+    const auto library = root / "firmware";
+    if (check_firmware(S(library)).ok) return S(library);
+
+    std::string latest;
+    std::pair<unsigned, unsigned> latest_version{};
+    std::error_code ec;
+    for (fs::directory_iterator it(library, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = S(it->path().filename());
+        std::pair<unsigned, unsigned> version;
+        char extra;
+        if (sscanf(name.c_str(), "%u.%u%c", &version.first, &version.second, &extra) != 2)
+            continue;
+        if ((!latest.empty() && version <= latest_version) || !check_firmware(S(it->path())).ok)
+            continue;
+        latest = S(it->path());
+        latest_version = version;
+    }
+    return latest;
+}
+#endif
+
 static bool game_executable(const fs::path &p, std::error_code &ec) {
 #ifdef __APPLE__
     if (fs::is_regular_file(p / "eboot.bin.elf",ec)) return true;
@@ -321,7 +394,12 @@ static std::string base_title(const std::string &s) {
 }
 static Check check_game(const std::string &s) {
 	auto id = base_title(s);
+#ifdef __APPLE__
+    if (id.empty())
+        return {false, "Choose a prepared US or European v1.00 base game backup."};
+#else
 	if (id.empty()) return {false, "Choose one v1.00 base folder containing eboot.bin and sce_sys: US PCSE00011 or Europe PCSB00115."};
+#endif
 	std::error_code ec;
 #ifdef __APPLE__
     if (!fs::is_regular_file(P(game_root(s))/"eboot.bin.elf",ec))
@@ -403,23 +481,70 @@ struct Extras {
 	}
 };
 
+#ifdef __APPLE__
+struct NativBackup {
+    std::string title, game;
+    Extras extras;
+};
+
+static std::vector<NativBackup> find_nativ_backups() {
+    const auto library = project_nativ_library();
+    if (library.empty()) return {};
+    const auto decrypted = library / "decrypted";
+    std::vector<NativBackup> backups;
+    for (const char *title : {US_ID, EU_ID}) {
+        const auto folder = decrypted / title;
+        const auto base = folder / "app0";
+        NativBackup backup{title, S(base), {}};
+        if (base_title(backup.game) != backup.title || !check_game(backup.game).ok) continue;
+        const bool eu = backup.title == EU_ID;
+        const auto license_name = std::string(eu ? "EP0101-" : "UP0101-") + title + "_00-SILENTHILLBOOKOM.rif";
+        for (const auto &file : {folder / "license.rif", library / "licenses" / license_name,
+                                 base / "sce_sys/package/work.bin"}) {
+            if (!check_base_license(S(file), title).ok) continue;
+            backup.extras.base_license = S(file);
+            break;
+        }
+        backup.extras.patch = S(folder / "patch0");
+        if (!backup.extras.check(eu).ok) backup.extras.patch.clear();
+        if (!backup.extras.patch.empty()) {
+            constexpr auto addon = "SILENTHILLBOOKD1";
+            for (const auto &dlc : {folder / "addcont" / addon, folder / "dlc" / addon,
+                                    decrypted / "addcont" / title / addon, decrypted / "dlc" / title / addon,
+                                    base / "addcont0" / addon}) {
+                backup.extras.dlc = S(dlc);
+                if (backup.extras.check(eu).ok) break;
+                backup.extras.dlc.clear();
+            }
+        }
+        backups.push_back(std::move(backup));
+    }
+    return backups;
+}
+#endif
+
 // ---- setup, on its own thread
 enum Step { S_UNPACK, S_FIRMWARE, S_DECRYPT, S_RECOMPILE, S_COMPILE, S_FINISH, S_COUNT };
 static const char *const STEP_NAME[S_COUNT] = {
 #ifdef __APPLE__
-    "Checking the build tools", "Preparing game files", "Checking the regional build",
+    "Checking the build tools", "Preparing your firmware and game files", "Checking the regional build",
 #else
     "Unpacking the build tools", "Reading the firmware", "Decrypting your game",
 #endif
     "Recompiling the game's code", "Compiling the game", "Making the portable folder"
 };
 static const float STEP_WEIGHT[S_COUNT] = {0.03f, 0.01f, 0.03f, 0.38f, 0.53f, 0.02f};   // of the whole, as measured
+#ifndef __APPLE__
 static const int COMPILE_JOBS = 55;
+#endif
 
 struct Job {
 	std::thread thread;
 	std::atomic<int> step{0};
 	std::atomic<float> part{-1};   // of this step; below 0: not known
+#ifdef __APPLE__
+    std::atomic<long long> estimated_total_seconds{0};
+#endif
 	std::atomic<bool> done{false}, failed{false}, cancelled{false};
 	std::mutex m;
 	std::vector<std::string> log;
@@ -430,6 +555,7 @@ struct Job {
 	Extras extras;
 	int display = -1;
 	bool shortcut = true;
+    bool linked = false;
 	void say(const std::string &line) {
 		std::lock_guard<std::mutex> g(m);
 		log.push_back(line);
@@ -536,15 +662,36 @@ static void install_thread(Job *jp, Footer f) {
 	plat::ToolPaths tools = plat::tool_paths(S(work));
 	plat::Env env = {{"PATH", tools.path}, {"PYTHONHOME", ""}, {"PYTHONPATH", ""}, {"PYTHONUNBUFFERED", "1"}, {"PYTHONUTF8", "1"}, {"PYTHONDONTWRITEBYTECODE", "1"},
 	                 {"ATIV_DUMP", S(work / "dump")}, {"RECOMP_CPU", tools.cpu}};
+#ifdef __APPLE__
+    env.emplace_back("ATIV_SETUP_PROGRESS", "1");
+#endif
 	std::string py = tools.python, driver = S(source / "pipeline" / "vitarecomp.py");
     const auto scripts = source / "releases";
     const auto title = base_title(j.game);
+#ifndef __APPLE__
 	int compiled = 0;
+#endif
 	auto tool = [&](std::vector<std::string> argv, const char *what) {
 		if (j.cancelled) return false;
 		int rc = plat::run_tool(argv, S(work), env, [&](const std::string &l) {
+#ifdef __APPLE__
+            int compile_progress;
+            if (j.step == S_COMPILE && sscanf(l.c_str(), "Setup compile progress: %d", &compile_progress) == 1) {
+                const float part = std::clamp(compile_progress / 1000.0f, 0.0f, 1.0f);
+                j.part = part;
+                const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - j.started).count();
+                if (part >= 0.10f && elapsed >= 15.0) {
+                    float whole = part * STEP_WEIGHT[S_COMPILE];
+                    for (int i = 0; i < S_COMPILE; ++i) whole += STEP_WEIGHT[i];
+                    j.estimated_total_seconds = static_cast<long long>(elapsed / whole);
+                }
+                return;
+            }
+			j.say(l);
+#else
 			j.say(l);
 			if (j.step == S_COMPILE && l.find("clang") != std::string::npos) j.part = std::min(1.0f, (float)++compiled / COMPILE_JOBS);
+#endif
 		});
 		if (j.cancelled) return false;
 		if (rc != 0) { j.fail(std::string(what) + " failed" + (rc == -1 ? ": the tool could not start." : " (exit code " + std::to_string(rc) + "). The log below says why.")); return false; }
@@ -555,8 +702,9 @@ static void install_thread(Job *jp, Footer f) {
     step(S_FIRMWARE);
 #ifdef __APPLE__
     auto adapter = S(scripts / "mac/install.py");
+    const char *storage = j.linked ? "linked" : "portable";
     if (!tool({py, adapter, "prepare", S(j.target), j.firmware, title, game_root(j.game),
-               game_root(j.extras.patch), j.extras.dlc}, "Preparing your folders")) return;
+               game_root(j.extras.patch), j.extras.dlc, j.extras.base_license, storage}, "Preparing your folders")) return;
     step(S_DECRYPT);
     if (!tool({py, driver, "import", title}, "Importing your game")) return;
 #else
@@ -578,10 +726,10 @@ static void install_thread(Job *jp, Footer f) {
 	j.part = 0;
 	if (!tool({py, driver, "build", title}, "Compiling the game")) return;
 	step(S_FINISH);
-	if (!tool({py, S(scripts / "make_portable.py"), S(destination), title}, "Making the portable folder")) return;
+	if (!tool({py, S(scripts / "make_portable.py"), S(destination), title}, "Making the installation folder")) return;
 
 #ifdef __APPLE__
-    if (!tool({py, adapter, "publish", S(j.target), exe}, "Installing the app bundle")) return;
+    if (!tool({py, adapter, "publish", S(j.target), exe, storage}, "Installing the app bundle")) return;
 #else
     // the launcher: this program without the payload, with the icon from the player's own copy
 	fs::path launcher = j.target / P(LAUNCHER_NAME);
@@ -619,12 +767,13 @@ static void install_thread(Job *jp, Footer f) {
 	j.say("Setup finished.");
 	j.done = true;
 }
-static void start_install(const fs::path &target, const std::string &firmware, const std::string &game, const Extras &extras, bool shortcut, const Footer &f, int display = -1) {
+static void start_install(const fs::path &target, const std::string &firmware, const std::string &game, const Extras &extras, bool shortcut, const Footer &f, int display = -1, bool linked = false) {
 	std::error_code ec;
 	g_job = new Job;
 	g_job->target = target; g_job->firmware = firmware; g_job->game = game; g_job->shortcut = shortcut;
 	g_job->extras = extras;
 	g_job->display = display;
+    g_job->linked = linked;
 	g_job->started = std::chrono::steady_clock::now();
 	fs::create_directories(target, ec);
 	fs::remove(target / "setup.log", ec);
@@ -633,6 +782,22 @@ static void start_install(const fs::path &target, const std::string &firmware, c
 
 // ---- launching
 static plat::Game *g_game;
+#ifdef __APPLE__
+static bool uses_library_files(const fs::path &root) {
+    std::error_code ec;
+    return fs::is_regular_file(root / "Game/library-linked", ec);
+}
+
+static bool library_files_available(const fs::path &root) {
+    if (!uses_library_files(root)) return true;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root / "Game/fs", ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_symlink(ec) && !it->is_regular_file(ec)) return false;
+    }
+    return !ec;
+}
+#endif
+
 static std::string read_launch(const fs::path &root, std::vector<std::string> &args, plat::Env &env) {
 	std::ifstream in(root / "Game" / "launch.cfg");
 	std::string line, exe;
@@ -647,6 +812,12 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 	std::error_code texture_ec;
     if (fs::exists(root/"Textures"/"enabled",texture_ec) && fs::exists(root/"Textures"/"Current"/"ready",texture_ec))
         env.push_back({"BOM_TEXTURES","../Textures/Current"});
+#ifdef __APPLE__
+    if (uses_library_files(root)) env.emplace_back("RECOMP_LINKED_CONTENT", "1");
+    const auto icon = P(plat::exe_path()) / "Contents/Resources/AppIcon.png";
+    std::error_code icon_ec;
+    if (fs::is_regular_file(icon, icon_ec)) env.emplace_back("RECOMP_ICON", S(icon));
+#endif
     return exe;
 }
 static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
@@ -659,6 +830,12 @@ static const char *const stat_keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITAL
                                        "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};
 static int g_karma_level = 50;
 static bool play(const fs::path &root, std::string *err, rooms::Room *session=nullptr) {
+#ifdef __APPLE__
+    if (!library_files_available(root)) {
+        *err = "Linked game files are missing. Restore the source folders or run setup again.";
+        return false;
+    }
+#endif
 	std::vector<std::string> args;
 	plat::Env env;
 	std::string exe = read_launch(root, args, env);
@@ -713,6 +890,7 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 // ---- no window: for scripts
 static std::string g_pre_target, g_pre_firmware, g_pre_game;   // (without --install: the fields filled in)
 static Extras g_pre_extras;
+static bool g_link_library;
 static bool g_auto_play;   // --play: straight into the game, for a shortcut or a Steam entry
 int app_command_line(int argc, char **argv) {
 	if (argc >= 2 && std::string(argv[1]) == "--check-compatibility") {
@@ -749,6 +927,9 @@ int app_command_line(int argc, char **argv) {
 		auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
 		if (a == "--root") root = next();
 		else if (a == "--install") install = true;
+#ifdef __APPLE__
+        else if (a == "--link-library") g_link_library = true;
+#endif
 		else if (a == "--play") g_auto_play = true;
 		else if (a == "--target") target = next();
 		else if (a == "--firmware") firmware = next();
@@ -768,6 +949,12 @@ int app_command_line(int argc, char **argv) {
 	if (!export_to.empty()) return zip_folder(P(root) / "Saves", P(export_to), &msg) ? 0 : 1;
 	if (!import_from.empty()) return import_saves(P(root), P(import_from), &msg) ? 0 : 1;
 	if (g_auto_play && installed_at(P(root))) {
+#ifdef __APPLE__
+        if (!library_files_available(P(root))) {
+            fprintf(stderr, "Linked game files are missing. Restore the source folders or run setup again.\n");
+            return 1;
+        }
+#endif
 		// (where the platform can, straight into the game with no window of ours: what a Steam entry wants)
 		std::vector<std::string> args;
 		plat::Env env;
@@ -781,13 +968,42 @@ int app_command_line(int argc, char **argv) {
 		Footer f{};
 #ifdef __APPLE__
         if (!P(target).is_absolute()) return 2;
+        if (game.empty()) {
+            const auto backups = find_nativ_backups();
+            if (backups.size() != 1) {
+                fprintf(stderr, "Choose a Project Nativ backup in the installer, or supply --game.\n");
+                return 2;
+            }
+            const auto &backup = backups.front();
+            game = backup.game;
+            if (extras.base_license.empty()) extras.base_license = backup.extras.base_license;
+            if (extras.patch.empty()) extras.patch = backup.extras.patch;
+            if (extras.dlc.empty()) extras.dlc = backup.extras.dlc;
+            fprintf(stderr, "Using Project Nativ backup for %s v%s%s.\n", backup.title.c_str(),
+                    extras.patch.empty() ? "1.00" : "1.01",
+                    extras.dlc.empty() ? "" : " with Expansion Pack");
+        }
+        Check required_license = check_base_license(extras.base_license, base_title(game));
+        if (!required_license.ok) {
+            fprintf(stderr, "%s\n", required_license.text.c_str());
+            return 2;
+        }
+        if (firmware.empty()) {
+            firmware = find_nativ_firmware();
+            if (!firmware.empty()) fprintf(stderr, "Using firmware from %s\n", firmware.c_str());
+        }
 #else
         if (!read_footer(exe,&f)) return 2;
 #endif
-        if (!check_firmware(firmware).ok || !check_game(game).ok || target.empty()) return 2;
+        Check required_firmware = check_firmware(firmware);
+        if (!required_firmware.ok) {
+            fprintf(stderr, "%s\n", required_firmware.text.c_str());
+            return 2;
+        }
+        if (!check_game(game).ok || target.empty()) return 2;
         Check c = extras.check(base_title(game) == EU_ID);
         if (!c.ok) { fprintf(stderr,"%s\n",c.text.c_str()); return 2; }
-		start_install(P(target), firmware, game, extras, shortcut, f);
+		start_install(P(target), firmware, game, extras, shortcut, f, -1, g_link_library);
 		g_job->thread.join();
 		return g_job->done ? 0 : 1;
 	}
@@ -820,6 +1036,18 @@ static bool g_play_focused;
 static int g_play_display;
 static fs::path g_setup_display_target;
 static std::string g_game_build;
+#ifdef __APPLE__
+static std::string g_nativ_firmware;
+static std::vector<NativBackup> g_nativ_backups;
+
+static void use_nativ_backup(const NativBackup &backup) {
+    snprintf(g_game_path, sizeof g_game_path, "%s", backup.game.c_str());
+    snprintf(g_base_license, sizeof g_base_license, "%s", backup.extras.base_license.c_str());
+    snprintf(g_patch, sizeof g_patch, "%s", backup.extras.patch.c_str());
+    snprintf(g_dlc, sizeof g_dlc, "%s", backup.extras.dlc.c_str());
+    g_license[0] = 0;
+}
+#endif
 
 static void set_status(const std::string &s, bool bad = false) { g_status = s; g_status_bad = bad; }
 static void show_play(const fs::path &root) {
@@ -832,13 +1060,16 @@ static void show_play(const fs::path &root) {
 static void show_setup() {
 	std::snprintf(g_target, sizeof g_target, "%s", S(g_root).c_str());
 	g_setup_display_target.clear();
+#ifdef __APPLE__
+    g_link_library = uses_library_files(g_root);
+#endif
 	g_page = P_SETUP;
 }
 
 void app_set_scale(float s) {
 #ifdef __APPLE__
-    // SDL sizes the window in points. ImGui already scales its framebuffer for Retina.
-    s = 1.0f;
+    // Keep UI sizing in points. ImGui applies the Retina framebuffer scale separately.
+    s = 1.12f;
 #endif
 	g_scale = s;
 	ImGuiStyle &st = ImGui::GetStyle();
@@ -882,12 +1113,24 @@ void app_init() {
 	else if (g_has_payload && installed_at(def)) show_play(def);
 	else g_page = g_has_payload ? P_SETUP : P_BROKEN;
 	if (!g_pre_target.empty()) snprintf(g_target, sizeof g_target, "%s", g_pre_target.c_str());
+#ifdef __APPLE__
+    if (g_pre_firmware.empty()) {
+        g_nativ_firmware = find_nativ_firmware();
+        g_pre_firmware = g_nativ_firmware;
+    }
+#endif
 	snprintf(g_firmware, sizeof g_firmware, "%s", g_pre_firmware.c_str());
 	snprintf(g_game_path, sizeof g_game_path, "%s", g_pre_game.c_str());
 	snprintf(g_base_license, sizeof g_base_license, "%s", g_pre_extras.base_license.c_str());
 	snprintf(g_patch, sizeof g_patch, "%s", g_pre_extras.patch.c_str());
 	snprintf(g_dlc, sizeof g_dlc, "%s", g_pre_extras.dlc.c_str());
 	snprintf(g_license, sizeof g_license, "%s", g_pre_extras.license.c_str());
+#ifdef __APPLE__
+    g_nativ_backups = find_nativ_backups();
+    if (g_nativ_backups.size() == 1 && g_pre_game.empty() && g_pre_extras.base_license.empty()
+        && g_pre_extras.patch.empty() && g_pre_extras.dlc.empty() && g_pre_extras.license.empty())
+        use_nativ_backup(g_nativ_backups.front());
+#endif
 	if (g_page == P_PLAY) plat::desktop_shortcut_refresh(S(g_root / P(LAUNCHER_NAME)));
 }
 #include "texture_panel.h"
@@ -952,6 +1195,9 @@ static void header() {
 	ImDrawList *d = ImGui::GetWindowDrawList();
 	ImVec2 o = ImGui::GetWindowPos();
 	float w = ImGui::GetWindowWidth(), h = g_art ? std::min(w * 0.24f, px(240)) : px(96);
+#ifdef __APPLE__
+    if (g_art) h = std::min(w * 0.22f, px(150));
+#endif
 	if (g_art) {
 		// (the picture filling the band, centred, fading into the page)
 		float scale = std::max(w / g_art_w, h / g_art_h), iw = g_art_w * scale, ih = g_art_h * scale;
@@ -963,14 +1209,15 @@ static void header() {
 	ImFont *f = g_font_big ? g_font_big : ImGui::GetFont();
 	float size = px(30), line = px(18);
 #ifdef __APPLE__
-    const char *sub = "Apple Silicon  |  Metal  |  " APP_VERSION;
+    const char *sub = g_page == P_PLAY ? "Apple Silicon  |  " APP_VERSION : "Portable installer for Apple Silicon  |  " APP_VERSION;
 #else
 	const char *sub = "Unofficial PC port  |  " APP_VERSION;
-#endif
 	if (g_art) {   // (the picture says the title)
 		ImVec2 t = ImGui::GetFont()->CalcTextSizeA(px(15), FLT_MAX, 0, sub);
 		d->AddText(ImGui::GetFont(), px(15), ImVec2(o.x + w - t.x - px(14), o.y + h - t.y - px(10)), ImGui::ColorConvertFloat4ToU32(book_ui::muted), sub);
-	} else {
+	} else
+#endif
+    {
 		float top = o.y + h - px(66);
 		d->AddText(f, size, ImVec2(o.x + px(22), top), IM_COL32(255, 255, 255, 255), APP_TITLE);
 		d->AddText(ImGui::GetFont(), line, ImVec2(o.x + px(23), top + px(35)), ImGui::ColorConvertFloat4ToU32(book_ui::muted), sub);
@@ -987,7 +1234,15 @@ static void path_row(const char *id, char *buf, size_t n, int buttons, float but
 // ---- pages
 static void extra_row(const char *label, char (&path)[1024], const char *prompt, bool file = false) {
 	ImGui::PushID(label);
+#ifdef __APPLE__
+    const bool inline_label = ImGui::GetContentRegionAvail().x >= px(550);
+    const float field_start = ImGui::GetCursorPosX() + px(230);
+    if (inline_label) ImGui::AlignTextToFramePadding();
+#endif
 	ImGui::TextUnformatted(label);
+#ifdef __APPLE__
+    if (inline_label) ImGui::SameLine(field_start);
+#endif
 	float width = px(105);
 	path_row("##path", path, sizeof path, 2, width);
 	ImGui::SameLine();
@@ -1002,6 +1257,9 @@ static void extra_row(const char *label, char (&path)[1024], const char *prompt,
 
 static void page_setup() {
 	if (g_has_payload && installed_at(P(g_target))) { /* an update: said below */ }
+#ifdef __APPLE__
+    ImGui::BeginChild("setup_inputs", ImVec2(0, -px(100)));
+#endif
 	float bw = px(150);
 	{
 		begin_card("folder");
@@ -1011,27 +1269,41 @@ static void page_setup() {
 		if (ImGui::Button("Browse...##t", ImVec2(bw, 0))) {
 			std::string s = plat::pick_folder("Choose where to install the game");
 			if (!s.empty()) {
+#ifdef __APPLE__
+                snprintf(g_target, sizeof g_target, "%s", s.c_str());
+#else
 				fs::path p = P(s);
-				std::error_code ec;
 				// (a new folder inside the one chosen, unless it is an install or already this game's)
 				if (!installed_at(p) && S(p.filename()) != DEFAULT_FOLDER) p /= P(DEFAULT_FOLDER);
 				snprintf(g_target, sizeof g_target, "%s", S(p).c_str());
+#endif
 			}
 		}
+#ifdef __APPLE__
+        dim("Choose or create a folder for the app, saves and textures.");
+        if (ImGui::RadioButton("Copy game files (portable)", !g_link_library)) g_link_library = false;
+        if (ImGui::GetContentRegionAvail().x >= px(590)) ImGui::SameLine();
+        if (ImGui::RadioButton("Keep game files in Project Nativ", g_link_library)) g_link_library = true;
+        dim(g_link_library ? "The app reads your game, update and DLC from their current folders. Keep those folders available."
+                           : "Move or copy the whole install folder to play without the original library.");
+#else
 		dim("Everything goes in this one folder. You can move or copy it later, to another drive or compatible computer.");
+#endif
 		end_card();
 	}
 	{
+#ifndef __APPLE__
         begin_card("optional_artwork");
         heading("Optional HD textures v3");
         dim("US and Europe 1.00 / 1.01, with or without DLC. The expansion requires regional update 1.01.");
         texture_download_button();
         dim("After setup, import the intact ZIP under Artwork in the launcher.");
         end_card();
+#endif
 		begin_card("firmware");
 		heading("2.  Vita firmware");
 #ifdef __APPLE__
-        extra_row("Firmware folder", g_firmware, "Choose the firmware folder holding os0 and vs0");
+        extra_row("Vita firmware folder", g_firmware, "Choose your extracted firmware folder containing os0 and vs0");
 #else
         float small = px(150);
 		path_row("##firmware", g_firmware, sizeof g_firmware, 2, small);
@@ -1047,12 +1319,58 @@ static void page_setup() {
 		}
 #endif
 		Check c = check_firmware(g_firmware);
+#ifdef __APPLE__
+        if (c.ok && g_nativ_firmware == g_firmware) {
+            dot_text(GOOD, "Firmware found in your Project Nativ library.");
+        } else
+#endif
 		if (g_firmware[0]) dot_text(c.ok ? GOOD : BAD, c.text); else dim(c.text.c_str());
 		end_card();
 	}
 	{
 		begin_card("game");
 		heading("3.  Your game");
+#ifdef __APPLE__
+        dim("Setup scans your Project Nativ library for prepared firmware, the base game, its license, the v1.01 update and the Expansion Pack.");
+        if (ImGui::Button("Rescan Project Nativ library")) {
+            const bool use_library_firmware = !g_firmware[0] || g_nativ_firmware == g_firmware;
+            g_nativ_firmware = find_nativ_firmware();
+            if (use_library_firmware)
+                snprintf(g_firmware, sizeof g_firmware, "%s", g_nativ_firmware.c_str());
+            g_nativ_backups = find_nativ_backups();
+            ImGui::OpenPopup("nativ_backups");
+        }
+        if (ImGui::BeginPopup("nativ_backups")) {
+            if (g_nativ_backups.empty())
+                dim("No prepared Book of Memories backup found. Use Browse to choose your own folder.");
+            else
+                heading("Choose a prepared backup");
+            for (const auto &backup : g_nativ_backups) {
+                std::string label = backup.title == EU_ID ? "Europe" : "US";
+                label += backup.extras.patch.empty() ? " v1.00" : " v1.01";
+                if (!backup.extras.dlc.empty()) label += " with Expansion Pack";
+                if (backup.extras.base_license.empty()) label += " (license needed)";
+                if (ImGui::Selectable(label.c_str(), backup.game == g_game_path)) use_nativ_backup(backup);
+            }
+            ImGui::EndPopup();
+        }
+        extra_row("Base game backup (v1.00)", g_game_path, "Choose your prepared US or European v1.00 backup");
+        const Check game = check_game(g_game_path);
+        if (g_game_path[0]) dot_text(game.ok ? GOOD : BAD, game.text);
+        else dim("US and European backups are supported.");
+        if (g_game_path[0] && ImGui::TreeNode("Compatibility report")) {
+            const auto report = region::inspect(P(g_game_path)).report;
+            if (ImGui::Button("Copy report")) ImGui::SetClipboardText(report.c_str());
+            ImGui::TextWrapped("%s", report.c_str());
+            ImGui::TreePop();
+        }
+        extra_row("Base game license (required)", g_base_license, "Choose your base game .rif or work.bin", true);
+        if (!g_base_license[0]) dim("Select the .rif or work.bin for your base game.");
+        else {
+            const Check license = check_base_license(g_base_license, base_title(g_game_path));
+            if (!license.ok) dot_text(BAD, license.text);
+        }
+#else
 		static std::string report;
 		bool selected_folder = false;
 		path_row("##game", g_game_path, sizeof g_game_path, 1, bw);
@@ -1075,9 +1393,6 @@ static void page_setup() {
 		}
 		if (g_game_path[0]) dot_text(c.ok ? GOOD : BAD, c.text);
 		else if (!g_game_path[0]) dim(c.text.c_str());
-#ifdef __APPLE__
-        dim("Use your prepared game folder with eboot.bin.elf and sce_sys.");
-#else
         if (base_title(g_game_path) == EU_ID)
 			extra_row("Base game license (auto-detect if blank)", g_base_license, "Choose your European base game .rif or work.bin", true);
 #endif
@@ -1085,17 +1400,26 @@ static void page_setup() {
 	}
 	begin_card("extras");
 	heading("4.  Update and Expansion Pack (optional)");
+#ifdef __APPLE__
+    const std::string title = base_title(g_game_path);
+    const bool eu = title == EU_ID;
+    dim("Leave both fields empty for v1.00. The Expansion Pack requires the matching v1.01 update.");
+    extra_row("Update v1.01", g_patch, "Choose the prepared v1.01 update for your base game");
+    extra_row("Expansion Pack", g_dlc, "Choose your prepared Expansion Pack folder");
+    Extras extras{g_patch, g_dlc, g_license, g_base_license};
+    Check selected = title.empty() ? Check{false, "Choose the base game to detect the region."} : extras.check(eu);
+    if (!title.empty()) dot_text(selected.ok ? GOOD : BAD, selected.text);
+#else
 	bool eu = base_title(g_game_path) == EU_ID;
 	dim(eu ? "Use PCSB00115 files only. The European Expansion Pack requires the European v1.01 update." : "Leave these blank for the base game. The Expansion Pack requires the v1.01 update.");
 	extra_row(eu ? "Europe update v1.01" : "US update v1.01", g_patch, eu ? "Choose the patch/PCSB00115 folder" : "Choose the patch/PCSE00011 folder");
 	extra_row("Expansion Pack", g_dlc, "Choose your DLC backup or SILENTHILLBOOKD1 folder");
-#ifndef __APPLE__
 	if (g_dlc[0] || g_license[0])
 		extra_row("DLC license (leave blank to detect automatically)", g_license, "Choose your Expansion Pack .rif or work.bin", true);
-#endif
 	Extras extras{g_patch, g_dlc, g_license, eu ? g_base_license : ""};
 	Check selected = extras.check(eu);
 	dot_text(selected.ok ? GOOD : BAD, selected.text);
+#endif
 	end_card();
 	fs::path target = P(g_target);
 	static int display = BOOK_DISPLAY_NATIVE;
@@ -1106,10 +1430,20 @@ static void page_setup() {
 		display_edited = false;
 	}
 	begin_card("setup_display");
+#ifdef __APPLE__
+    if (ImGui::TreeNode("Game resolution")) {
+        if (book_display_picker(display)) display_edited = true;
+        ImGui::TreePop();
+    }
+#else
 	heading("Game resolution");
 	if (book_display_picker(display)) display_edited = true;
 	dim("Saved for this installation when setup finishes.");
+#endif
 	end_card();
+#ifdef __APPLE__
+    ImGui::EndChild();
+#endif
 	ImGui::Spacing();
     bool update = installed_at(target);
     uint64_t have = plat::free_bytes(g_target);
@@ -1123,6 +1457,9 @@ static void page_setup() {
 #endif
     bool space = have >= needed;
     bool ready = valid_target && space && selected.ok && check_firmware(g_firmware).ok && check_game(g_game_path).ok;
+#ifdef __APPLE__
+    ready = ready && check_base_license(extras.base_license, title).ok;
+#endif
 	if (!space && g_target[0]) {
 		char b[160];
 		snprintf(b, sizeof b, "That drive has %.1f GB free. Setup needs about %.0f GB while it runs.", have / 1073741824.0, needed / 1073741824.0);
@@ -1138,7 +1475,7 @@ static void page_setup() {
 	if (accent_button(update ? "Update" : "Install", ImVec2(px(220), px(46)), ready)) {
 		g_root = target;
 		g_finished_banner = false;
-		start_install(target, g_firmware, g_game_path, extras, g_shortcut, g_footer, display_edited ? display : -1);
+		start_install(target, g_firmware, g_game_path, extras, g_shortcut, g_footer, display_edited ? display : -1, g_link_library);
 		g_page = P_PROGRESS;
 	}
 	if (installed_at(target)) {
@@ -1146,7 +1483,9 @@ static void page_setup() {
 		if (ImGui::Button("Back", ImVec2(px(100), px(46)))) show_play(target);
 	}
 	ImGui::Spacing();
+#ifndef __APPLE__
 	dim("The port is built locally from your own files. Nothing is uploaded, and no game or firmware files are included in this program.");
+#endif
 }
 
 static void page_progress() {
@@ -1158,7 +1497,9 @@ static void page_progress() {
 		j.thread.join();
 		delete g_job; g_job = 0;
 		g_finished_banner = true;
+#ifndef __APPLE__
 		g_art_tried = false;
+#endif
 		g_saves_checked = -100;
 		show_play(g_root);
 		return;
@@ -1178,10 +1519,28 @@ static void page_progress() {
 		dot_text(BAD, e);
 	} else {
 		auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - j.started).count();
+#ifdef __APPLE__
+        const float whole = done + std::max(part, 0.0f) * STEP_WEIGHT[step];
+        const auto remaining = j.estimated_total_seconds.load() - secs;
+        char overlay[32];
+        snprintf(overlay, sizeof overlay, "%d%%", static_cast<int>(whole * 100));
+        ImGui::ProgressBar(whole, ImVec2(-1, px(24)), overlay);
+        ImGui::Text("Elapsed %lld:%02lld", static_cast<long long>(secs / 60), static_cast<long long>(secs % 60));
+        ImGui::SameLine();
+        if (remaining > 0) {
+            const auto rounded = ((remaining + 4) / 5) * 5;
+            ImGui::Text("  Estimated time left %lld:%02lld", rounded / 60, rounded % 60);
+        } else if (step == S_FINISH) {
+            dim("  Finishing installation");
+        } else {
+            dim("  Calculating time remaining");
+        }
+#else
 		float whole = done + (part >= 0 ? part * STEP_WEIGHT[step] : 0.5f * STEP_WEIGHT[step]);
 		char overlay[64];
 		snprintf(overlay, sizeof overlay, "%d%%   %d:%02d", (int)(whole * 100), (int)(secs / 60), (int)(secs % 60));
 		ImGui::ProgressBar(whole, ImVec2(-1, px(24)), overlay);
+#endif
 	}
 	ImGui::Spacing();
 	float bottom = px(46) + ImGui::GetStyle().ItemSpacing.y * 2 + ImGui::GetStyle().WindowPadding.y;
@@ -1294,19 +1653,70 @@ static void multiplayer_panel(){
         else {set_status(""); code[0]=0;}
     }
 }
+static void saves_panel(bool running) {
+	begin_card("saves");
+	heading("Saves");
+	refresh_saves_info();
+	dim(g_saves_info.c_str());
+	ImGui::BeginDisabled(running);
+	float bw = (ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().ItemSpacing.x) / 3;
+	if (ImGui::Button("Open save folder", ImVec2(bw, px(36)))) { std::error_code ec; fs::create_directories(g_root / "Saves", ec); plat::open_folder(S(g_root / "Saves")); }
+	ImGui::SameLine();
+	if (ImGui::Button("Export to zip...", ImVec2(bw, px(36)))) {
+		std::string name = "Silent Hill BoM saves " + stamp("%Y-%m-%d") + ".zip";
+		std::string to = plat::pick_save("Export saves", name.c_str(), "Zip file (*.zip)", "*.zip");
+		if (!to.empty()) {
+			std::string err;
+			if (zip_folder(g_root / "Saves", P(to), &err)) set_status("Saves exported to " + to);
+			else set_status(err, true);
+		}
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Import...", ImVec2(bw, px(36)))) ImGui::OpenPopup("import");
+	if (ImGui::BeginPopup("import")) {
+		std::string from;
+		if (ImGui::Selectable("From a zip file...")) from = plat::pick_file("Import saves", "Zip file (*.zip)", "*.zip");
+		if (ImGui::Selectable("From a folder...")) from = plat::pick_folder("Choose a folder holding saves");
+		if (!from.empty()) {
+			if (plat::ask_yes_no("Import saves", "Replace your current saves with these? A copy of the current ones goes to Save Backups first.")) {
+				std::string msg;
+				bool ok = import_saves(g_root, P(from), &msg);
+				set_status(msg, !ok);
+				g_saves_checked = -100;
+			}
+		}
+		ImGui::EndPopup();
+	}
+	ImGui::EndDisabled();
+#ifdef __APPLE__
+    dim("Close the game before copying saves between Mac and Windows. Import backs up your current saves first.");
+#else
+	dim("To keep saves in step between machines, point Syncthing at the save folder. It holds nothing but saves. Close the game and let the sync finish before you play on another machine.");
+#endif
+	end_card();
+}
+
 static void page_play() {
     if(texture_busy()) { ImGui::BeginDisabled(); texture_panel(); ImGui::EndDisabled(); return; }
     if(room){multiplayer_panel();return;}
 	bool running = g_game != 0;
 	if (g_finished_banner) {
+#ifdef __APPLE__
+        dot_text(GOOD, "Setup finished. You can play now or import your HD texture ZIP under Artwork.");
+#else
 		std::string name = g_has_payload ? "Setup finished. The folder is ready to use, and you can delete this setup program." : "Setup finished.";
 		dot_text(GOOD, name);
+#endif
 		ImGui::Spacing();
 	}
 	if (g_has_payload && g_game_build != APP_VERSION) {
 		begin_card("build_update");
 		heading("Update the installed game");
+#ifdef __APPLE__
+        dim("Rebuild in this portable folder using the new Mac build. Your saves and settings stay here.");
+#else
 		dim("Build the game in this folder to get the new Display options. Your saves and settings stay.");
+#endif
 		ImGui::BeginDisabled(running);
 		if (ImGui::Button("Update this install")) show_setup();
 		ImGui::EndDisabled();
@@ -1321,9 +1731,17 @@ static void page_play() {
 	}
 	ImGui::Spacing();
 	ImGui::BeginDisabled(running);
+#ifndef __APPLE__
 	multiplayer_panel();
+#endif
     texture_panel();
     if(texture_busy()) { ImGui::EndDisabled(); return; }
+#ifdef __APPLE__
+    ImGui::EndDisabled();
+    saves_panel(running);
+    ImGui::BeginDisabled(running);
+    multiplayer_panel();
+#endif
     begin_card("play_display");
 	heading("Game resolution");
 	int display = g_play_display;
@@ -1394,42 +1812,9 @@ static void page_play() {
 	}
 	ImGui::EndDisabled();
 	ImGui::Spacing();
-	begin_card("saves");
-	heading("Saves");
-	refresh_saves_info();
-	dim(g_saves_info.c_str());
-	ImGui::BeginDisabled(running);
-	float bw = (ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().ItemSpacing.x) / 3;
-	if (ImGui::Button("Open save folder", ImVec2(bw, px(36)))) { std::error_code ec; fs::create_directories(g_root / "Saves", ec); plat::open_folder(S(g_root / "Saves")); }
-	ImGui::SameLine();
-	if (ImGui::Button("Export to zip...", ImVec2(bw, px(36)))) {
-		std::string name = "Silent Hill BoM saves " + stamp("%Y-%m-%d") + ".zip";
-		std::string to = plat::pick_save("Export saves", name.c_str(), "Zip file (*.zip)", "*.zip");
-		if (!to.empty()) {
-			std::string err;
-			if (zip_folder(g_root / "Saves", P(to), &err)) set_status("Saves exported to " + to);
-			else set_status(err, true);
-		}
-	}
-	ImGui::SameLine();
-	if (ImGui::Button("Import...", ImVec2(bw, px(36)))) ImGui::OpenPopup("import");
-	if (ImGui::BeginPopup("import")) {
-		std::string from;
-		if (ImGui::Selectable("From a zip file...")) from = plat::pick_file("Import saves", "Zip file (*.zip)", "*.zip");
-		if (ImGui::Selectable("From a folder...")) from = plat::pick_folder("Choose a folder holding saves");
-		if (!from.empty()) {
-			if (plat::ask_yes_no("Import saves", "Replace your current saves with these? A copy of the current ones goes to Save Backups first.")) {
-				std::string msg;
-				bool ok = import_saves(g_root, P(from), &msg);
-				set_status(msg, !ok);
-				g_saves_checked = -100;
-			}
-		}
-		ImGui::EndPopup();
-	}
-	ImGui::EndDisabled();
-	dim("To keep saves in step between machines, point Syncthing at the save folder. It holds nothing but saves. Close the game and let the sync finish before you play on another machine.");
-	end_card();
+#ifndef __APPLE__
+	saves_panel(running);
+#endif
 	ImGui::Spacing();
 	begin_card("install");
 	heading("This install");
@@ -1485,6 +1870,13 @@ void app_frame() {
 			if (code != 0) set_status("The game stopped with error code " + std::to_string(code) + ". Its log is Game/session.log.", true);
 		}
 	}
+#ifdef __APPLE__
+    if (!g_art_tried) {
+        g_art_tried = true;
+        const auto banner = P(plat::exe_path()) / "Contents/Resources/InstallBanner.png";
+        g_art = plat::load_texture(S(banner), &g_art_w, &g_art_h);
+    }
+#else
 	if (!g_art_tried && g_page == P_PLAY) {
 		g_art_tried = true;
 		fs::path sys = g_root / "Game" / "fs" / "app0" / "sce_sys" / "livearea" / "contents";
@@ -1495,13 +1887,18 @@ void app_frame() {
 			if (g_art) break;
 		}
 	}
+#endif
 	ImGuiViewport *v = ImGui::GetMainViewport();
 	ImGui::SetNextWindowPos(v->Pos);
 	ImGui::SetNextWindowSize(v->Size);
 	ImGui::Begin("##main", 0, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings);
 	header();
 	ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-	ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_None, 0);
+    ImGuiWindowFlags page_flags = 0;
+#ifdef __APPLE__
+    if (g_page == P_SETUP) page_flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+#endif
+	ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_None, page_flags);
 	ImGui::PopStyleColor();
 	switch (g_page) {
 	case P_SETUP: page_setup(); break;

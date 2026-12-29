@@ -1,10 +1,26 @@
-![Book of Memories HD](assets/book-of-memories-hd.png)
-
 # Silent Hill: Book of Memories for PC
 
-**[Mac build and portable setup](docs/MAC.md)** — Experimental Apple Silicon build using Metal, a bundled Python runtime and the desktop folder picker.
+An unofficial native port for Windows, Linux, Steam Deck and Apple silicon Macs, built with [Project Nativ](https://github.com/TheLostPantheon/nativ). Setup compiles the game locally from your own copy. No game files, firmware or licenses are included.
 
-**Current HD texture pack — v3 (optional)**
+[Windows and Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.1) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
+
+## Apple silicon Mac
+
+[![Apple silicon Mac experimental build out now](assets/mac-experimental.png)](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.1)
+
+**Use [Project Nativ for Mac](https://github.com/TheLostPantheon/nativ) first.** Complete setup and decryption there for your own firmware, game and any matching update or DLC. Have your matching base game license ready. Our installer reads the prepared files.
+
+1. [Download the experimental Mac build](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.1), extract the ZIP and open **Book of Memories.app**. You need macOS 13 or later, Apple Command Line Tools and at least 10 GB free. The app is ad-hoc signed and has no Apple notarization.
+2. Check the automatic scan. Use **Rescan Project Nativ library** or **Browse** for missing folders. Choose US or Europe, v1.00 or v1.01. The Expansion Pack requires the matching v1.01 update.
+3. Choose a separate test folder and click **Install**. **Copy game files (portable)** keeps an independent copy. **Keep game files in Project Nativ** saves space and requires the source files to stay in place.
+
+Back up saves before updating. More testing is planned, especially for the Expansion Pack. [Read the Mac guide](docs/MAC.md) or [report an issue](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/new) with your chip, macOS version, region, patch, DLC, storage choice and steps to reproduce. Never attach game files, firmware, keys or licenses.
+
+## HD textures
+
+![Book of Memories HD](assets/book-of-memories-hd.png)
+
+### Optional HD pack v3
 
 The same pack works with **US and European versions 1.00 and 1.01**, with or without DLC installed. Playing the expansion requires the **1.01 update for your region**.
 
@@ -13,62 +29,20 @@ The same pack works with **US and European versions 1.00 and 1.01**, with or wit
 
 Back up **Saves** before updating an existing installation. Run the latest Setup for your platform. Import your chosen ZIP intact under **Artwork** in the launcher. To use original artwork, skip the download or turn off **High-resolution textures**.
 
-**[v0.3.46 — Smooth 16:10 journal transitions](releases/RELEASE-NOTES-v0.3.46.md)**
+## Features
 
-**[v0.3.45 — Controller backpack shortcuts](releases/RELEASE-NOTES-v0.3.45.md)**
+![HD textures, Apple silicon, Steam Deck, backpack shortcuts, custom controls, 4K and 16:10, CRT and cartoon shaders, third-person view and save backups](assets/features.png)
 
-**[v0.3.44 — Optional HD artwork](releases/RELEASE-NOTES-v0.3.44.md)**
+| Area | Highlights |
+| --- | --- |
+| [Backpack shortcuts](#backpack-shortcuts) | Press **9** to open the bag, use **1–8** for visible slots or scroll through weapons. Hold **LB** and use the D-pad for health, ammo and repairs. |
+| [Controls](#controls) | Remap keyboard and controller inputs in **F10**. Use quick heal, [Karma and puzzle controls](#karma-and-puzzles) without a touchscreen or rear touchpad. |
+| [Display](#startup-resolution) | 4K rendering, 16:9 and 16:10, centered menus, [CRT and cartoon effects](#display-effects) and an [experimental HUD editor](#experimental-hud-editor). |
+| [Game options](#music-and-optional-cheats) | Music volume, optional rewards, zone travel and cheats. Back up saves before changing attributes. |
+| [Portable installs](#the-portable-folder) | US and European editions, optional update and expansion, [language options](#game-language) and [save transfers](#saves). |
+| Previews | [Third-person camera](#experimental-third-person-camera), [multiplayer](#experimental-multiplayer) and [Windows VR](#windows-vr-preview). Platform testing varies. |
 
-**[v0.3.43 — Backpack shortcuts and exact 16:9](releases/RELEASE-NOTES-v0.3.43.md)**
-
-**[v0.3.42 — Centered HUD and menus on 16:10 displays](releases/RELEASE-NOTES-v0.3.42.md)**
-
-**[v0.3.41 — Zone 7 cleanup and optional keyless doors](releases/RELEASE-NOTES-v0.3.41.md)**
-
-An unofficial native port of the PS Vita game *Silent Hill: Book of Memories*, for Windows and Linux, including the Steam Deck, built with
-[Project Nativ](https://github.com/TheLostPantheon/nativ). The game's code is recompiled into a native program on your own
-machine, from your own copy of the game.
-
-**This repository contains no game files, game code or firmware, and neither do its releases.** You need your own copy of
-the game. Setup never downloads it for you.
-
-**[Player report and tips for Zone 18](#player-report-and-tips-for-zone-18)** — A player finished the game and shared advice for slow traps, Butcher and Schism.
-
-**[Windows VR preview](#windows-vr-preview)** — Try the floating stereo screen on Quest 3 with Virtual Desktop, or test SteamVR with a copy of your save.
-
-**[v0.3.40 Zone 7 stability update](releases/RELEASE-NOTES-v0.3.40.md)** — Please retest the Butcher encounter and the next door on US 1.01.
-
-**[v0.3.39 quicker loading](releases/RELEASE-NOTES-v0.3.39.md)** — Rebuild US 1.01 with the new Setup. In one local test, Zone 7 loaded in 10.74 seconds, down from 67.92.
-
-**Help wanted with the Zone 7 Butcher crash** — [Testing guide and AI prompt](docs/Butcher.md) · [Share results on #17](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/17)
-
-**v0.3.38** — [16:10 HUD proportions and a larger F10 menu at 4K](#startup-resolution).
-
-**New in v0.3.37** — [Two crash fixes for the Butcher encounter](releases/RELEASE-NOTES-v0.3.37.md) on US 1.01.
-
-**v0.3.36** — The game [matches your display by default](#startup-resolution), with saved 16:10 windowed presets and brighter controls in Setup, the launcher, and the F10 menu.
-
-**New in v0.3.30** - [Instant reward unlocks, unlimited money and free shop purchases](#music-and-optional-cheats) are separate launcher options. Back up **Saves** before using them.
-
-**Added in v0.3.29** - [CRT and cartoon shaders](#display-effects) under **F10 > Display**. Use either effect or stack both together.
-
-**Fixed in v0.3.28** - [Stage 13 audio crash fix](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.28). Back up **Saves** and rebuild with the new installer.
-
-**Added in v0.3.27** - [Early rewards and zone travel](#music-and-optional-cheats). Choose individual reward categories or a destination from the launcher before playing.
-
-**Added in v0.3.26** - [Butcher crash fixes for Zone 5 and Stage 9](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.26). Back up **Saves** and rebuild with the new installer.
-
-**Added in v0.3.25** — [Quick heal](#controller) with L1 + R1, F11 to release the mouse, and conflict warnings when remapping keyboard and controller inputs under **F10 → Controls**.
-
-**Added in v0.3.24** — [European v1.01 and Expansion Pack installation](#installing-the-european-edition).
-
-**Also available** — [Invert the right stick Y axis and use L3/R3 for the camera](#experimental-third-person-camera). The launcher also includes an experimental [Unlock Zones 1–100 cheat](#music-and-optional-cheats). **Back up your Saves folder before using it.**
-
-Try the [experimental third-person camera](#experimental-third-person-camera). Press **F3** to switch views. The original overhead camera remains the default.
-
-[Unlimited ammo, attribute sliders and 1 HP God mode](#music-and-optional-cheats). **Attribute changes are permanent once saved. Back up your Saves folder first.**
-
-**Controller support** â€” [Controller guide](#controller) for character creation, [Karma abilities and puzzle dragging](#karma-and-puzzles). No physical touchscreen or rear touchpad is needed for these controls.
+[Windows install](#install) · [Linux and Steam Deck](#install-on-a-steam-deck) · [European edition](#installing-the-european-edition) · [Zone 7 testing](docs/Butcher.md) · [Zone 18 tips](#player-report-and-tips-for-zone-18) · [Build from source](#building-from-source)
 
 ## Status
 
@@ -103,6 +77,8 @@ Known problems:
 - Once you find a save point, return to it every three or four rooms to limit lost progress.
 
 ## Update 1.01 and DLC support
+
+> The following setup instructions through **Install** cover Windows and Linux. Mac users should follow the [Mac guide](docs/MAC.md).
 
 Start with the v1.00 base game. Use the same title ID for all folders. The US edition uses `PCSE00011` and Europe uses `PCSB00115`.
 
@@ -287,7 +263,7 @@ For normal play, follow the [European installation instructions](#installing-the
 
 ## Music and optional cheats
 
-Press **F10 â†’ Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
+Press **F10 → Game** to adjust **Music volume** separately from master volume. The quick Game menu has the same slider. The setting persists between launches.
 
 **No Keys Required** is a separate single-player cheat. Normal locks remain the default. Open the installed launcher, expand **Cheats**, and check **No Keys Required** before starting the game. Interact with the padlock normally. This skips the key requirement and cost for this launch only. It does not give you inventory keys or skip other objectives. Back up **Saves** first because opened doors may stay open in your save.
 
@@ -387,6 +363,24 @@ If a key or button is already assigned, the menu names the current action. Choos
 
 The mouse look setting is saved between launches. You can also change it under **F10 → Controls**. Hold **Alt** to release the cursor temporarily. If you bind F11 to a game action, that binding takes priority.
 
+## Experimental HUD editor
+
+Open F10 → Display → HUD editor → Edit layout. Drag a group in the preview or select it from the list. Set its size from 50% to 150%. Health and weapon, karma, map and compass, and inventory each have independent positions and scales.
+
+Save layout enables the layout and stores it in Game/settings.ini alongside the existing settings. Resume gameplay to see the result. Turn off Use layout to keep your saved layout while returning to the default. On 16:10 displays choose 16:9 centered. The editor starts disabled. Group detection uses draw positions, so some scenes may behave differently.
+
+## Backpack shortcuts
+
+**F10 → Controls → Backpack → Enable backpack shortcuts** is on by default. Turn it off to disable slot keys, backpack button shortcuts, badges and wheel selection together. Your normal attack bindings work with the bag open again. Saved remaps and the separate Quick heal option stay in place.
+
+Press 9 to open or close the backpack. The starter bag uses 1 for ammo, 2 for health and 3 for repair. As the bag grows, 1 through 4 run left to right along the bottom, and 5 through 8 run right to left along the top. The maximum upgrade has eight item slots and the backpack button. Only visible slots receive shortcuts. Closing the bag restores normal attack bindings.
+
+With a controller, hold **LB** to swap the backpack's LB hint for the buttons assigned to the visible slots. **D-pad Up** uses health, **Left** reloads, and **Right** repairs. **Down, X, Y, A, and B** select weapon slots as you unlock them. In **F10 → Controls → Backpack**, you can change the hold button, remap the slot buttons, or turn off the controller shortcuts.
+
+Scroll to cycle through weapon slots in the open bag. The wheel skips supplies and may land on empty weapon slots. Scrolling is inactive with the starter bag.
+
+Under F10 > Controls > Buttons, change the Backpack slot and Toggle backpack keyboard or controller bindings. Badges follow the inventory layout and show the active controller binding when available, otherwise the keyboard key. Under Controls, turn off Show backpack shortcuts to hide badges or Mouse wheel selects weapons to disable scrolling.
+
 ## Building from source
 
 The build tools aren't in this repository. Unpack `python/`, `toolchain/`, `SDL3.dll` and `Project Nativ.exe` from the
@@ -439,21 +433,3 @@ inside it.
 - [Vita3K](https://github.com/Vita3K/Vita3K), used as a reference for Vita behaviour
 
 Much of this port's code and documentation was written with AI assistance.
-
-## Experimental HUD editor
-
-Open F10 → Display → HUD editor → Edit layout. Drag a group in the preview or select it from the list. Set its size from 50% to 150%. Health and weapon, karma, map and compass, and inventory each have independent positions and scales.
-
-Save layout enables the layout and stores it in Game/settings.ini alongside the existing settings. Resume gameplay to see the result. Turn off Use layout to keep your saved layout while returning to the default. On 16:10 displays choose 16:9 centered. The editor starts disabled. Group detection uses draw positions, so some scenes may behave differently.
-
-## Backpack shortcuts
-
-**F10 → Controls → Backpack → Enable backpack shortcuts** is on by default. Turn it off to disable slot keys, backpack button shortcuts, badges and wheel selection together. Your normal attack bindings work with the bag open again. Saved remaps and the separate Quick heal option stay in place.
-
-Press 9 to open or close the backpack. The starter bag uses 1 for ammo, 2 for health and 3 for repair. As the bag grows, 1 through 4 run left to right along the bottom, and 5 through 8 run right to left along the top. The maximum upgrade has eight item slots and the backpack button. Only visible slots receive shortcuts. Closing the bag restores normal attack bindings.
-
-With a controller, hold **LB** to swap the backpack's LB hint for the buttons assigned to the visible slots. **D-pad Up** uses health, **Left** reloads, and **Right** repairs. **Down, X, Y, A, and B** select weapon slots as you unlock them. In **F10 → Controls → Backpack**, you can change the hold button, remap the slot buttons, or turn off the controller shortcuts.
-
-Scroll to cycle through weapon slots in the open bag. The wheel skips supplies and may land on empty weapon slots. Scrolling is inactive with the starter bag.
-
-Under F10 > Controls > Buttons, change the Backpack slot and Toggle backpack keyboard or controller bindings. Badges follow the inventory layout and show the active controller binding when available, otherwise the keyboard key. Under Controls, turn off Show backpack shortcuts to hide badges or Mouse wheel selects weapons to disable scrolling.

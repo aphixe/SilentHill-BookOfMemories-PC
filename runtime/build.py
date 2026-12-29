@@ -71,6 +71,24 @@ def say(s):
     with _print_lock: print(s, flush=True)
 
 
+def compile_batch(compile_file, work, jobs, start, end):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as executor:
+        if not ENV.get("ATIV_SETUP_PROGRESS"):
+            return [failure for failure in executor.map(compile_file, work) if failure]
+        if not work:
+            say(f"Setup compile progress: {end}")
+            return []
+        pending = {executor.submit(compile_file, item): index for index, item in enumerate(work)}
+        failures = {}
+        for complete, future in enumerate(concurrent.futures.as_completed(pending), 1):
+            failure = future.result()
+            if failure:
+                failures[pending[future]] = failure
+            progress = start + (end - start) * complete // len(work)
+            say(f"Setup compile progress: {progress}")
+        return [failures[index] for index in sorted(failures)]
+
+
 def die(s):
     say(s); sys.exit(1)
 
@@ -295,7 +313,8 @@ def main(argv):
         object_made(o, rec)
         say(f"  {cc} {os.path.basename(s)}")
         return None
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex: failed = [f for f in ex.map(compile_one, work) if f]
+    # Most compile time goes to the large generated files. Reserve part of the bar for the host and link.
+    failed = compile_batch(compile_one, work, jobs, 0, 850)
     if failed: die("build: " + ", ".join(os.path.basename(f) for f in failed) + " did not compile")
     # spirv-cross (SPIRV-Cross's C API): only needed where SDL_GPU doesn't consume SPIR-V directly,
     # i.e. on Metal (Mac); Vulkan (Linux/Windows) takes our SPIR-V as-is, no translation at runtime.
@@ -384,7 +403,7 @@ def main(argv):
         deps = host_deps(o)
         if deps is not None: object_made(o, made_from(deps))
         return None
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(jobs, 4)) as ex: failed = [f for f in ex.map(compile_host, hwork) if f]
+    failed = compile_batch(compile_host, hwork, max(jobs, 4), 850, 980)
     if failed: die("build: " + ", ".join(os.path.basename(f) for f in failed) + " did not compile")
     if hwork: say(f"  {len(hwork)} of the runtime's {len(hobjs)} files compiled")
     link = [CC] + FLAGS + hobjs + objs + sdl_libs + link_x + CXXLIB + LIBS + ["-o", OUT]

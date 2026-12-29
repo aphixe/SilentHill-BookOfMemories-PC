@@ -313,12 +313,28 @@ int main(int argc, char **argv) {
 	SDL_DisplayID display = SDL_GetPrimaryDisplay();
 	float scale = SDL_GetDisplayContentScale(display);
 	if (scale <= 0) scale = 1;
+#ifdef __APPLE__
+    int ww = 1080, wh = 900;
+    SDL_Rect usable;
+    if (SDL_GetDisplayUsableBounds(display, &usable)) {
+        ww = std::min(ww, usable.w);
+        wh = std::min(wh, usable.h - 32);
+    }
+#else
 	const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(display);
 	int ww = (int)(900 * scale), wh = (int)(780 * scale);
 	if (dm && wh > dm->h - 40) wh = dm->h - 40;
 	if (dm && ww > dm->w) ww = dm->w;
+#endif
 	g_win = SDL_CreateWindow(APP_TITLE, ww, wh, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	if (!g_win) { fprintf(stderr, "Could not open a window: %s\n", SDL_GetError()); return 1; }
+#ifdef __APPLE__
+    const auto icon_path = fs::path(plat::exe_path()) / "Contents/Resources/AppIcon.png";
+    if (SDL_Surface *icon = SDL_LoadPNG(icon_path.c_str())) {
+        SDL_SetWindowIcon(g_win, icon);
+        SDL_DestroySurface(icon);
+    }
+#endif
 	g_ren = SDL_CreateRenderer(g_win, 0);
 	if (!g_ren) { fprintf(stderr, "Could not start drawing: %s\n", SDL_GetError()); return 1; }
 	SDL_SetRenderVSync(g_ren, 1);

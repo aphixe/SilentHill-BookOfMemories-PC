@@ -144,10 +144,14 @@ class TextTest(unittest.TestCase):
         backup = self.fs / "backup.pod"
         backup.write_bytes(original)
         level = self.app / "PP2GENERAL.POD"
-        level.hardlink_to(backup)
-        content._remove_duplicate_english(self.app, b"en")
-        self.assertEqual(backup.read_bytes(), original)
-        self.assertEqual(level.read_bytes(), original.replace(b"\\en\\", b"\\ex\\"))
+        for link in (level.hardlink_to, level.symlink_to):
+            with self.subTest(link=link.__name__):
+                link(backup)
+                content._remove_duplicate_english(self.app, b"en")
+                self.assertFalse(level.is_symlink())
+                self.assertEqual(backup.read_bytes(), original)
+                self.assertEqual(level.read_bytes(), original.replace(b"\\en\\", b"\\ex\\"))
+                level.unlink()
 
     def test_base_texture_staging_keeps_language_fix(self):
         import textures

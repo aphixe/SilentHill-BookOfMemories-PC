@@ -1,29 +1,42 @@
 # Mac setup and maintenance
 
+## Before opening the installer
+
+**Start in [Project Nativ for Mac](https://github.com/TheLostPantheon/nativ).** Complete setup and decryption of your own firmware and game with your matching license there first. Include any matching update and Expansion Pack you want to use. Then return to Book of Memories Setup.
+
 ## Install and play
 
 This experimental installer targets Apple Silicon on macOS 13 or later. Install Apple Command Line Tools if needed. Setup includes its own Python runtime and uses local folders. Allow at least 10 GB free per installation, plus space for optional HD artwork. The app is ad-hoc signed and has no Apple notarization.
 
-1. Extract the installer ZIP and open **Book of Memories.app**. Choose a writable destination separate from your input folders.
-2. Under **Vita firmware**, choose the prepared firmware folder containing both `os0` and `vs0`.
-3. Under **Your game**, choose the prepared 1.00 game folder. The installer identifies US PCSE00011 or European PCSB00115 from `sce_sys/param.sfo`.
-4. Under **Update and Expansion Pack**, optionally select the matching 1.01 update folder and the expansion folder. The expansion requires the matching update. Leave both blank for 1.00.
-5. Choose the resolution and click **Install**. When the build finishes, choose **Play**. To add HD artwork, use **Artwork → Import texture ZIP** with the intact v3 pack.
+1. Extract the installer ZIP and open **Book of Memories.app**. Under **Where to install**, click **Browse** and choose or create a writable folder separate from your input folders. Choose **Copy game files (portable)** to keep an independent copy in that folder, or **Keep game files in Project Nativ** to play from the selected source folders.
+2. Setup automatically scans your Project Nativ library when it opens. Keep your prepared firmware, Book of Memories backup, matching license, and any prepared update and Expansion Pack in that library so Setup can find them. Under **Vita firmware**, confirm the selected firmware or click **Browse** to choose a folder containing `os0` and `vs0`.
+3. Under **Your game**, review the backup Setup found. Click **Rescan Project Nativ library** after adding prepared files or to choose a region when both are available. The rescan checks firmware and all game inputs again. You can also use **Browse** to select your prepared v1.00 backup and matching `.rif` or `work.bin`.
+4. Under **Update and Expansion Pack**, review the matching content Setup found or use **Browse** to select your prepared folders. The expansion requires the matching v1.01 update. Clear both fields to install v1.00.
+5. Click **Install**. When setup finishes, choose **Play** or use **Artwork → Import texture ZIP** to select your intact v3 pack. You can change the resolution from the launcher.
 
 ### Supported inputs
 
-The Mac build accepts already-decrypted folders. It cannot import encrypted backups, PUP files or licenses. No private ZIP naming scheme is required.
+The Mac build accepts prepared game and firmware folders. Setup checks the base game license's content ID for a match. It uses the license only during setup and leaves the file in its original location.
+
+In `~/Library/Application Support/ProjectNativ/Nativ/library`, Setup looks for the base and update under `decrypted/<title>/app0` and `decrypted/<title>/patch0`. It checks for a matching license alongside `app0`, in the library's `licenses` folder, or under `app0/sce_sys/package`. For the Expansion Pack, it checks for `SILENTHILLBOOKD1` under `decrypted/addcont/<title>`, `decrypted/dlc/<title>`, or the title's `addcont` or `dlc` folder. Use **Browse** for a library or prepared backup stored elsewhere.
 
 | Folder | Required contents |
 | --- | --- |
-| Firmware | `os0/us/libgpu_es4.suprx.elf`, `os0/us/libgxm_es4.suprx.elf`, `vs0/sys/external/libscemp4.suprx.elf` |
+| Firmware | 32-bit ARM ELF modules at `os0/us/libgpu_es4.suprx`, `os0/us/libgxm_es4.suprx` and `vs0/sys/external/libscemp4.suprx`. Setup accepts these names with or without a trailing `.elf`. |
 | Base | `eboot.bin.elf`, `sce_sys/param.sfo`, game data and the libc, libfios2 and libult .suprx.elf files in `sce_module` |
+| Base game license | Your matching `.rif` or `work.bin` file |
 | Update | Matching 1.01 `eboot.bin.elf`, patch metadata and updated game files |
 | Expansion | Prepared `SILENTHILLBOOKD1/data.dat` |
 
-Setup checks the executable against the regional pack and merges update files into a temporary copy. Your input folders stay unchanged.
+Setup checks the executable against the regional pack and layers any update in staging. Linked installations read their game assets and Expansion Pack from the selected source folders. The launcher, compiled game, saves, settings, and any files patched during setup are local to the install. Both storage options leave your input folders unchanged. Command-line setup uses the portable option by default and accepts `--link-library` for a linked install.
 
-Move the whole portable folder together. Keep all installed copies private. Back up **Saves** before updating. Choose the existing destination in the newer installer to rebuild. The launcher keeps settings and saves. Switching region or game revision disables the previous artwork overlay. Reimport the matching full pack before enabling HD again. Check `setup.log` and `Game/session.log` for errors.
+### Move saves and update
+
+Under **Saves**, use **Open save folder** to copy saves between Mac and Windows with the game closed. You can also use **Export to zip** on either platform and **Import** on the other. Import accepts a ZIP or a save folder and copies your current saves to **Save Backups** first.
+
+To update, open the new Mac installer and select the existing portable folder. If you replace **Book of Memories.app** inside that folder first, open it and click **Update this install**. Setup rebuilds the game in place and keeps your saves and settings. Switching region or game revision disables the previous HD texture selection. Reimport the matching full pack before enabling HD again.
+
+Move the whole portable folder together. Keep all installed copies private. Check `setup.log` and `Game/session.log` for errors.
 
 ## Build from this repository
 

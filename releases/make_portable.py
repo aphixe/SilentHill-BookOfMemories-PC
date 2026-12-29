@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Turn a finished build into the portable folder: make_portable.py <target folder>
-Run by the app from its temporary build folder. Everything the game needs goes to <target>/Game, with no absolute path in it,
-so the folder can be moved or copied. Firmware, licences and generated code are not kept. Saves and settings already there stay."""
+"""Publish a finished build from the temporary build folder into <target>/Game.
+Standalone installs contain their own game files. Linked Mac installs retain links to the player's source files.
+Firmware, licences and generated code are not kept. Saves and settings already there stay."""
 import os, shutil, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,7 +38,7 @@ sdl = {"darwin": "libSDL3.0.dylib", "win32": "SDL3.dll"}.get(sys.platform, "libS
 for f in [g.EXE, sdl, g.BASE + ".img"] + [m + ".img" for m in g.MODS]:
     shutil.copy2(os.path.join(g.OUT, f), os.path.join(game, f))
 
-# the game's data: a real folder now, not a link to the library. (moved, not copied: a move on one drive takes no time)
+# Move the staged game folder, preserving its files or individual library links.
 fs_dir = os.path.join(game, "fs")
 os.makedirs(fs_dir, exist_ok=True)
 old = os.path.join(fs_dir, "app0")
@@ -51,7 +51,7 @@ mount = os.path.join(fs_dir, "addcont0", ADDON)
 data = os.path.join(mount, "data.dat")
 if os.path.isfile(addon):
     os.makedirs(mount, exist_ok=True)
-    shutil.copy2(addon, data)
+    shutil.copy2(addon, data, follow_symlinks=sys.platform != "darwin")
 elif os.path.isfile(data):
     os.remove(data)
 

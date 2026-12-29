@@ -6,6 +6,7 @@ static std::string choose(const char *title, bool folder) {
         panel.title = [NSString stringWithUTF8String:title];
         panel.canChooseFiles = !folder;
         panel.canChooseDirectories = folder;
+        panel.canCreateDirectories = folder;
         if ([panel runModal] == NSModalResponseOK) return panel.URL.fileSystemRepresentation;
         return {};
     }

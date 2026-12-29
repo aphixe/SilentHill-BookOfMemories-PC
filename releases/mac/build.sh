@@ -33,26 +33,40 @@ res="$app/Contents/Resources"
 mkdir -p "$bin" "$res"
 .venv/bin/python releases/build_app.py --mac-program "v$version" "$bin/Book" "$tc"
 cp "$tc/SDL3/lib/libSDL3.0.dylib" "$bin/"
+cp assets/brand/install-banner.png "$res/InstallBanner.png"
+cp assets/brand/book-of-memories-macos.png "$res/AppIcon.png"
 source="$res/source"
 mkdir -p "$source"/{toolchain,vendor,releases/mac}
-git ls-files -z decrypt/nidmap.tsv runtime recompiler pipeline third_party packs/PCSE00011 packs/PCSB00115 assets LICENSE THIRD_PARTY.md | tar -cf - --null -T - | tar -xf - -C "$source"
+git ls-files -z decrypt/nidmap.tsv runtime recompiler pipeline third_party packs/PCSE00011 packs/PCSB00115 assets LICENSE THIRD_PARTY.md ':!assets/brand/install-banner.png' ':!assets/brand/book-of-memories-macos.png' | tar -cf - --null -T - | tar -xf - -C "$source"
 cp releases/{prepared_content.py,make_portable.py,default-settings.ini,textures.py,hd_delta.py} "$source/releases/"
 cp releases/mac/install.py "$source/releases/mac/"
 echo "v$version" > "$source/version.txt"
 cp -R "$tc"/{SDL3,spirv-cross,ffmpeg} "$source/toolchain/"
 cp -R .venv/lib/python*/site-packages/{capstone,capstone-*.dist-info} "$source/vendor/"
 find "$source/vendor" -name '*.pyc' -delete
-mkdir "$stage/App.iconset"
-for n in 16 32 128 256 512; do
-  cp "assets/brand/png/icon-$n.png" "$stage/App.iconset/icon_${n}x$n.png"
-  cp "assets/brand/png/icon-$((n*2)).png" "$stage/App.iconset/icon_${n}x$n@2x.png"
+mkdir "$stage/icons"
+for n in 16 32 64 128 256 512 1024; do
+  sips -z "$n" "$n" "$res/AppIcon.png" --out "$stage/icons/$n.png" >/dev/null
 done
-iconutil -c icns "$stage/App.iconset" -o "$res/App.icns"
+.venv/bin/python - "$stage/icons" "$res/App.icns" <<'PYICNS'
+import struct
+import sys
+from pathlib import Path
+
+icons, output = map(Path, sys.argv[1:])
+sizes = {b"icp4": 16, b"icp5": 32, b"ic11": 32, b"ic12": 64, b"ic07": 128,
+         b"ic08": 256, b"ic13": 256, b"ic09": 512, b"ic14": 512, b"ic10": 1024}
+chunks = []
+for kind, size in sizes.items():
+    png = (icons / f"{size}.png").read_bytes()
+    chunks.append(struct.pack(">4sI", kind, len(png) + 8) + png)
+output.write_bytes(struct.pack(">4sI", b"icns", 8 + sum(map(len, chunks))) + b"".join(chunks))
+PYICNS
 cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Book</string>
 <key>CFBundleIdentifier</key><string>com.aphixe.bom.setup</string>
-<key>CFBundleIconFile</key><string>App</string>
+<key>CFBundleIconFile</key><string>App.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>$version</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
