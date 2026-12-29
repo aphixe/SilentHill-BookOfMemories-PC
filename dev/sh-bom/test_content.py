@@ -149,6 +149,23 @@ class TextTest(unittest.TestCase):
         self.assertEqual(backup.read_bytes(), original)
         self.assertEqual(level.read_bytes(), original.replace(b"\\en\\", b"\\ex\\"))
 
+    def test_base_texture_staging_keeps_language_fix(self):
+        import textures
+        app = self.fs / "Game/fs/app0"
+        menu = app / "flash/Psp2/mainMenu.swf"
+        menu.parent.mkdir(parents=True)
+        menu.write_bytes(b"menu")
+        original = self.archive("global.txt", ["en"], 32)
+        level = app / "pp2general.pod"
+        level.write_bytes(original)
+        content._remove_duplicate_english(app, b"en")
+        prepared = level.read_bytes()
+        self.assertNotEqual(prepared, original)
+        with patch.object(textures, "US_BASE_MENU", textures.digest(menu)):
+            sources = textures.stock_sources(self.fs, self.fs)
+        self.assertEqual(sources["app0/pp2general.pod"].read_bytes(), original)
+        self.assertEqual(level.read_bytes(), prepared)
+
     def test_mismatched_text(self):
         path = self.app / "pp2general.pod"
         original = self.archive("global.txt", ["en"], 32)

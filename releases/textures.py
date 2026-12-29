@@ -66,19 +66,55 @@ def adapt_eu(data,stock):
     print('European v1.00 detected. Keeping original menus and omitting patch-only artwork.',flush=True)
     return json.dumps(result).encode()
 
+US_BASE_MENU='d5cebf9044d1fcefc21a331586d2c2a971a48ab133c9c9956cb8c81d42494ffb'
+
 def adapt_us(data, root):
     # US 1.00 and 1.01 share the six base POD hashes. Confirm the original
     # game menu before skipping patch-only files, even in a mixed install.
     app=root/'Game/fs/app0'
     menu=app/'flash/Psp2/mainMenu.swf'
-    if menu.is_file() and digest(menu)=='d5cebf9044d1fcefc21a331586d2c2a971a48ab133c9c9956cb8c81d42494ffb':
+    if menu.is_file() and digest(menu)==US_BASE_MENU:
         print('US v1.00 detected. Keeping original menus and omitting patch-only artwork.',flush=True)
         return json.dumps({k:v for k,v in json.loads(data).items()
                            if k.endswith('.pod') and k!='app0/PP2ART1.POD'}).encode()
     return data
 
-def select_recipe(z, names, root):
-    general=root/'Game/fs/app0/pp2general.pod'
+def text_offset(path, language):
+    """Locate only the duplicate global text name in a POD5 directory."""
+    import struct
+    with path.open('rb') as f:
+        header=f.read(276)
+        if len(header)!=276 or header[:4]!=b'POD5':return None
+        count,=struct.unpack_from('<I',header,88)
+        index,_,size=struct.unpack_from('<III',header,264)
+        start=index+32*count
+        if start+size>path.stat().st_size:return None
+        f.seek(start)
+        pos=f.read(size).find(b'world\\'+language+b'\\global.txt\0')
+        return None if pos<0 else start+pos+6
+
+def stock_sources(root, temp):
+    # Setup on US 1.00 hides duplicate English text under "ex". Restore that
+    # directory name only in staging. The recipe still verifies every byte.
+    app=root/'Game/fs/app0'
+    sources={}
+    menu=app/'flash/Psp2/mainMenu.swf'
+    if not menu.is_file() or digest(menu)!=US_BASE_MENU:return sources
+    for rel in FILES:
+        src=root/'Game/fs'/rel
+        if not rel.endswith('.pod') or not src.is_file():continue
+        offset=text_offset(src,b'ex')
+        if offset is None:continue
+        copy=temp/src.name
+        shutil.copyfile(src,copy)
+        with copy.open('r+b') as f:
+            f.seek(offset)
+            f.write(b'en')
+        sources[rel]=copy
+    return sources
+
+def select_recipe(z, names, root, sources=None):
+    general=(sources or {}).get('app0/pp2general.pod',root/'Game/fs/app0/pp2general.pod')
     if 'texture-update-1.json' in names:
         kind=json.loads(unpack(z,'texture-update-1.json',1024))['kind']
         require(kind in ('full','update'),'Unknown pack type')
@@ -129,7 +165,8 @@ def install(root,archive):
         if 'manifest.json' in names or 'texture-update-1.json' in names:
             recipe=Path(tmp)/'recipe'
             (recipe/'blocks').mkdir(parents=True)
-            data,update=select_recipe(z,names,root)
+            sources=stock_sources(root,Path(tmp))
+            data,update=select_recipe(z,names,root,sources)
             if update and (active/'app0').is_dir():
                 # Preserve other overlays. Never write through a shared hard link.
                 shutil.copytree(active/'app0',stage/'app0',copy_function=link)
@@ -137,7 +174,7 @@ def install(root,archive):
             (recipe/'manifest.json').write_bytes(data)
             print('Checking installed game files...',flush=True)
             for rel,row in json.loads(data).items():
-                src=root/'Game/fs'/rel
+                src=sources.get(rel,root/'Game/fs'/rel)
                 require(src.is_file() and digest(src)==row['source'],'Game files do not match the selected region and version: '+rel)
                 dst=stage/rel
                 dst.parent.mkdir(exist_ok=True,parents=True)
@@ -163,6 +200,15 @@ def install(root,archive):
                         print('Using ordinary storage for '+rel,flush=True)
                     require(digest(p)==row['target'],'Archive verification failed')
 
+            # Reinstate the language fix after verifying the HD output. Only
+            # files rebuilt by this recipe are private, never edit shared links.
+            for rel in sources.keys() & json.loads(data).keys():
+                path=stage/rel
+                offset=text_offset(path,b'en')
+                require(offset is not None,'Missing rebuilt text entry: '+rel)
+                with path.open('r+b') as f:
+                    f.seek(offset)
+                    f.write(b'ex')
         elif (active/'app0').exists():
             shutil.copytree(active/'app0',stage/'app0',copy_function=link)
         install_maps(z,stage,active,peer,maps)
