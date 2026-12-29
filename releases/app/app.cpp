@@ -798,7 +798,7 @@ static bool library_files_available(const fs::path &root) {
 }
 #endif
 
-static std::string read_launch(const fs::path &root, std::vector<std::string> &args, plat::Env &env) {
+static std::string read_launch(const fs::path &root, std::vector<std::string> &args, plat::Env &env, bool prebuild) {
 	std::ifstream in(root / "Game" / "launch.cfg");
 	std::string line, exe;
 	while (std::getline(in, line)) {
@@ -813,6 +813,13 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
     if (fs::exists(root/"Textures"/"enabled",texture_ec) && fs::exists(root/"Textures"/"Current"/"ready",texture_ec))
         env.push_back({"BOM_TEXTURES","../Textures/Current"});
 #ifdef __APPLE__
+    if (prebuild) {
+        // Applied last by apply_env, overriding the pack default only for this launch.
+        env.emplace_back("RECOMP_SHADER_PREDICT", "1");
+        env.emplace_back("RECOMP_SHADER_PREP", "2");
+        env.emplace_back("RECOMP_SHADER_LOADER", "1");
+        env.emplace_back("RECOMP_PIPE_PREDICT", "0");
+    }
     if (uses_library_files(root)) env.emplace_back("RECOMP_LINKED_CONTENT", "1");
     const auto icon = P(plat::exe_path()) / "Contents/Resources/AppIcon.png";
     std::error_code icon_ec;
@@ -829,7 +836,7 @@ static int g_stats[6];
 static const char *const stat_keys[] = {"SH_STRENGTH", "SH_DEXTERITY", "SH_VITALITY",
                                        "SH_AGILITY", "SH_MIND", "SH_INTELLIGENCE"};
 static int g_karma_level = 50;
-static bool play(const fs::path &root, std::string *err, rooms::Room *session=nullptr) {
+static bool play(const fs::path &root, std::string *err, rooms::Room *session=nullptr, bool prebuild=false) {
 #ifdef __APPLE__
     if (!library_files_available(root)) {
         *err = "Linked game files are missing. Restore the source folders or run setup again.";
@@ -838,7 +845,7 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 #endif
 	std::vector<std::string> args;
 	plat::Env env;
-	std::string exe = read_launch(root, args, env);
+	std::string exe = read_launch(root, args, env, prebuild);
 	if (exe.empty()) { *err = "The Game folder is incomplete. Run setup again."; return false; }
 	std::error_code ec;
 	fs::create_directories(root / "Saves", ec);
@@ -891,6 +898,7 @@ static bool play(const fs::path &root, std::string *err, rooms::Room *session=nu
 static std::string g_pre_target, g_pre_firmware, g_pre_game;   // (without --install: the fields filled in)
 static Extras g_pre_extras;
 static bool g_link_library;
+static bool g_auto_prebuild;
 static bool g_auto_play;   // --play: straight into the game, for a shortcut or a Steam entry
 int app_command_line(int argc, char **argv) {
 	if (argc >= 2 && std::string(argv[1]) == "--check-compatibility") {
@@ -928,6 +936,7 @@ int app_command_line(int argc, char **argv) {
 		if (a == "--root") root = next();
 		else if (a == "--install") install = true;
 #ifdef __APPLE__
+        else if (a == "--prebuild-shaders") g_auto_play = g_auto_prebuild = true;
         else if (a == "--link-library") g_link_library = true;
 #endif
 		else if (a == "--play") g_auto_play = true;
@@ -958,7 +967,7 @@ int app_command_line(int argc, char **argv) {
 		// (where the platform can, straight into the game with no window of ours: what a Steam entry wants)
 		std::vector<std::string> args;
 		plat::Env env;
-		std::string exe = read_launch(P(root), args, env);
+		std::string exe = read_launch(P(root), args, env, g_auto_prebuild);
 		fs::path game = P(root) / "Game";
 		std::error_code ec;
 		fs::create_directories(P(root) / "Saves", ec);
@@ -1724,9 +1733,17 @@ static void page_play() {
 		ImGui::Spacing();
 	}
 	if (!running && !g_play_focused) { ImGui::SetKeyboardFocusHere(); g_play_focused = true; }   // (the controller starts on PLAY)
-	if (accent_button(running ? "Running..." : "PLAY", ImVec2(-1, px(64)), !running)) {
+	bool launch = accent_button(running ? "Running..." : "PLAY", ImVec2(-1, px(64)), !running);
+    bool prebuild = false;
+#ifdef __APPLE__
+    ImGui::BeginDisabled(running || g_game_build != APP_VERSION);
+    prebuild = ImGui::Button("Pre-build shaders & play", ImVec2(-1, px(40)));
+    ImGui::EndDisabled();
+    dim(g_game_build != APP_VERSION ? "Update this install once to enable shader preparation." : "Waits for known and predicted shaders before play. The first run may take several minutes.");
+#endif
+    if (launch || prebuild) {
 		std::string err;
-		if (play(g_root, &err)) { set_status(""); g_finished_banner = false; plat::window_minimize(); }
+		if (play(g_root, &err, nullptr, prebuild)) { set_status(""); g_finished_banner = false; plat::window_minimize(); }
 		else set_status(err, true);
 	}
 	ImGui::Spacing();
@@ -1858,7 +1875,7 @@ void app_frame() {
 	if (g_auto_play && g_page == P_PLAY) {
 		g_auto_play = false;
 		std::string err;
-		if (play(g_root, &err)) plat::window_minimize(); else set_status(err, true);
+		if (play(g_root, &err, nullptr, g_auto_prebuild)) plat::window_minimize(); else set_status(err, true);
 	}
 	if (g_game) {
 		int code = 0;

@@ -662,6 +662,12 @@ static struct WarmDone { uint64_t key; int kind; } *warm_dones; static int nwarm
 static struct WarmRel { ShaderEntry *e; SDL_GPUGraphicsPipeline *pipe; } *warm_rels; static int nwarm_rels, warm_rels_cap;
 static int warm_record;   /* warm.txt is open: every build that works goes into it (the OS's shader cache has it from then on) */
 static uint32_t prep_built;   /* the warm-up's builds finished, shaders and pipelines (any thread: the shader prep card's progress, below) */
+static int prep_variants, prep_failed;
+static void prep_job_done(int ok) {
+    if (!ok) __atomic_add_fetch(&prep_failed, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&prep_built, 1, __ATOMIC_RELAXED);
+}
+
 static void warm_done(uint64_t key, int kind, int ok) {   /* any thread: a build that worked, for warm.txt */
 	if (!ok || !key || !__atomic_load_n(&warm_record, __ATOMIC_RELAXED)) return;
 	pthread_mutex_lock(&warm_m);
@@ -688,7 +694,7 @@ static void shader_build(ShaderJob *j) {   /* the MSL and the compile, on the re
 	__atomic_store_n(&e->pending, 0, __ATOMIC_RELEASE);
 	bq_release();
 	warm_done(e->wkey, 's', e->ok);
-	if (e->warm) { __atomic_add_fetch(&prep_built, 1, __ATOMIC_RELAXED); warm_unref(e); }
+	if (e->warm) { prep_job_done(e->ok); warm_unref(e); }
 }
 static void pipeline_build(PipeJob *j);   /* (with the pipelines, below) */
 static void view_variant_build(ViewJob *j);   /* (with the views, below) */
@@ -840,7 +846,7 @@ static struct {
 	uint32_t (*preg)[2]; int npreg, preg_at, preg_cap;   /* registered programs no recipe names, for predict_registered: address and content hash */
 	uint64_t burst_t0, t_render; int burst, regs, built_sh, built_pp, have, skipped, stale, built_pred;   /* a burst: the work a level's registrations started (built_pred: predict_registered's) */
 	int used_sh, used_pp, verified, differ, recorded, too_many_sa, p_missed;
-	int warm_phase, warm_at, warm_fd, w_keyed, w_missing, w_built, w_fail, w_sh, w_pp, w_need_sh, w_need_pp; uint32_t scratch[2]; uint64_t warm_t0, t_warm;   /* the warm-up (recipes_warm): phase 0 off, 1 waiting for the program index, 2 keys, 3 builds, 4 queued, 6 predicted shaders (predict_warm), 7 their builds queued, 5 done */
+	int warm_phase, warm_at, warm_fd, w_keyed, w_missing, w_built, w_fail, w_sh, w_pp, w_need_sh, w_need_pp; uint32_t scratch[2]; uint64_t warm_t0, t_warm;   /* the warm-up (recipes_warm): phase 0 off, 1 waiting for the program index, 2 keys, 3 builds, 4 queued, 6 predicted shaders (predict_warm), 7 their builds queued, 8 counting variants, 5 done */
 	int pred_at, p_frag, p_sh, p_warm, p_recorded, p_fail; uint64_t pred_t0;   /* the predicted shaders' pass */
 	int32_t pst[8][26]; int npst, p_pp, p_pp_warm; ShaderEntry *stand_vs;   /* predicted pipelines (pipe_predict_on): their states (pred_states) and stand-in vertex shader */
 } rc = { .fd = -1, .warm_fd = -1 };
@@ -1028,7 +1034,7 @@ typedef struct { uint32_t addr, format, width, height; int layout; int stale, bc
 	 * watched (streak/calm count the frames towards and back out of that); full: the next check
 	 * re-hashes every page (and closes them again); nchk: re-checks in frame chk_frame */
 	uint32_t span, wclock, nph; uint64_t *ph; int hot, streak, calm, full, nchk; uint64_t big_frame, chk_frame;
-	uint64_t chash; int levels; uint64_t bytes; int hd_cloth;
+	uint64_t chash; int levels; uint64_t bytes; int hd_cloth; uint64_t hd_ticket;
 	uint32_t palette; uint64_t phash;   /* P4 / P8: the palette's address (part of the key: the same indices under another palette are
 	                                     * another texture) and a hash of its entries (rewritten in place: decoded again) */
 	uint8_t sx, sy; } TexEntry;   /* sx, sy: a view's texels a guest pixel (its source's scale: target_scale) */   /* chash/levels: the uploaded bytes' hash over the whole span and its mip count (get_texture: a texture that moved) */   /* samp[min][mag][addrmode_u][addrmode_v]; layout: GfxTexture's (3 = cube: a 6-layer cube texture) */
@@ -1300,8 +1306,76 @@ static void tring_end(SDL_GPUCommandBuffer *cmd, uint32_t lo, uint32_t hi) {   /
 /* PC-only linear BC3 sidecars. Guest cache keys and page tracking stay at the original extent. */
 #include "compact_loader.h"
 static uint32_t hd_beard_addr;
-static unsigned char *hd_sidecar(const GfxTexture *t, uint32_t span, uint64_t *key) {
+static unsigned char *hd_read(const char *path) {
+	FILE *fp = fopen(path,"rb");
+	if (!fp) return hd_inflate(path);
+	size_t len = 4194304+1048576+262144;
+	unsigned char *data = malloc(len);
+	if (!data || fread(data,1,len,fp)!=len || fgetc(fp)!=EOF) { free(data); data=NULL; }
+	fclose(fp);
+	return data;
+}
+
+#ifdef __APPLE__
+/* Only the renderer reads cache entries. The worker receives a copied filename,
+ * never guest memory or a GPU object. Keep at most four decoded 5.25 MiB images. */
+typedef struct {
+    char path[1024];
+    TexEntry *entry;
+    GfxTexture desc;
+    uint64_t ticket, key;
+    unsigned char *pixels;
+} HdJob;
+enum { HD_QUEUE = 256, HD_READY = 4 };
+static HdJob hd_jobs[HD_QUEUE];
+static uint64_t hd_sent, hd_done, hd_taken;
+static pthread_mutex_t hd_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t hd_signal = PTHREAD_COND_INITIALIZER;
+
+static void *hd_worker(void *unused) {
+    (void)unused;
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    for (;;) {
+        pthread_mutex_lock(&hd_lock);
+        while (hd_done == hd_sent || hd_done - hd_taken >= HD_READY)
+            pthread_cond_wait(&hd_signal, &hd_lock);
+        HdJob *job = &hd_jobs[hd_done % HD_QUEUE];
+        pthread_mutex_unlock(&hd_lock);
+        job->pixels = hd_read(job->path);
+        pthread_mutex_lock(&hd_lock);
+        ++hd_done;
+        pthread_mutex_unlock(&hd_lock);
+    }
+    return NULL;
+}
+
+static int hd_enqueue(TexEntry *entry, const GfxTexture *desc, const char *path, uint64_t key) {
+    static int started;
+    if (!started) {
+        pthread_t thread;
+        started = pthread_create(&thread, NULL, hd_worker, NULL) ? -1 : 1;
+        if (started > 0) pthread_detach(thread);
+    }
+    if (started < 0) return 0;
+    pthread_mutex_lock(&hd_lock);
+    if (hd_sent - hd_taken == HD_QUEUE) {
+        pthread_mutex_unlock(&hd_lock);
+        return 0; /* Fall back to the original load rather than lose a replacement. */
+    }
+    HdJob *job = &hd_jobs[hd_sent % HD_QUEUE];
+    strcpy(job->path, path);
+    job->entry = entry;
+    job->desc = *desc;
+    job->key = key;
+    entry->hd_ticket = job->ticket = ++hd_sent;
+    pthread_cond_signal(&hd_signal);
+    pthread_mutex_unlock(&hd_lock);
+    return 1;
+}
+#endif
+static unsigned char *hd_sidecar(TexEntry *e, const GfxTexture *t, uint32_t span, uint64_t *key) {
 	const char *root = getenv("BOM_TEXTURES");
+	e->hd_ticket = 0;
 	uint32_t fmt=t->format>>24;
 	if (!root || (fmt!=0x87 && fmt!=0x83) || t->width<64 || t->height<64 ||
 	    t->width>1024 || t->height>1024 || ((t->u_mode>>4)&3)!=1) return NULL;
@@ -1313,13 +1387,11 @@ static unsigned char *hd_sidecar(const GfxTexture *t, uint32_t span, uint64_t *k
 	*key=h;
 	char path[1024];
 	if (snprintf(path,sizeof path,"%s/%s/%016llx.bc3",root,t->width<=256?"room2k":"cloth2k",(unsigned long long)h) >= (int)sizeof path) return NULL;
-	FILE *fp = fopen(path,"rb");
-	if (!fp) return hd_inflate(path);
-	size_t len = 4194304+1048576+262144;
-	unsigned char *data = malloc(len);
-	if (!data || fread(data,1,len,fp)!=len || fgetc(fp)!=EOF) { free(data); data=NULL; }
-	fclose(fp);
-	return data;
+#ifdef __APPLE__
+    const char *async = getenv("BOM_ASYNC_HD");
+    if ((!async || atoi(async)) && hd_enqueue(e, t, path, h)) return NULL;
+#endif
+    return hd_read(path);
 }
 static void upload_texture(TexEntry *e, const GfxTexture *t) {
 	int cube = ((t->u_mode >> 4) & 3) == 3, levels = cube ? gfx_texture_cube_levels(t) : gfx_texture_levels(t), layers = cube ? 6 : 1;
@@ -1331,8 +1403,9 @@ static void upload_texture(TexEntry *e, const GfxTexture *t) {
 	e->layout = (t->u_mode >> 4) & 3;
 	n_tex_uploads++;
 	SDL_GPUTextureFormat bc = tex_bc_format(t, cube);
+	e->hd_ticket = 0;
 	uint64_t hdkey=0;
-	unsigned char *hd = !cube && (bc != SDL_GPU_TEXTUREFORMAT_INVALID || (t->format>>24)==0x83) ? hd_sidecar(t,e->span,&hdkey) : NULL;
+	unsigned char *hd = !cube && (bc != SDL_GPU_TEXTUREFORMAT_INVALID || (t->format>>24)==0x83) ? hd_sidecar(e,t,e->span,&hdkey) : NULL;
 	if (e->tex && (e->hd_cloth || hd)) { SDL_ReleaseGPUTexture(gpu(),e->tex); e->tex=NULL; }
 	if (e->hd_cloth || hd) tex_release_samplers(e);
 	e->hd_cloth=0;
@@ -1447,6 +1520,39 @@ static void tex_account(TexEntry *e) {
 	const uint64_t b = e->tex ? (e->bc ? px : px * (tex_wide(e->format) ? 16 : 4)) * 4 / 3 : 0;
 	tex_bytes += b - e->bytes; e->bytes = b;
 }
+#ifdef __APPLE__
+/* Publish at a frame boundary. If a cache slot has been reused, its ticket
+ * has changed. Keep the original texture live until the upload succeeds. */
+static void hd_publish(void) {
+    for (int uploads = 0; uploads < 2;) {
+        pthread_mutex_lock(&hd_lock);
+        if (hd_taken == hd_done) { pthread_mutex_unlock(&hd_lock); break; }
+        HdJob job = hd_jobs[hd_taken++ % HD_QUEUE];
+        pthread_cond_signal(&hd_signal);
+        pthread_mutex_unlock(&hd_lock);
+        TexEntry *e = job.entry;
+        if (job.ticket != e->hd_ticket || !job.pixels) { free(job.pixels); continue; }
+        e->hd_ticket = 0;
+        ++uploads;
+        SDL_GPUTextureCreateInfo info = { .type=SDL_GPU_TEXTURETYPE_2D, .format=SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM,
+            .usage=SDL_GPU_TEXTUREUSAGE_SAMPLER, .width=2048, .height=2048, .layer_count_or_depth=1,
+            .num_levels=3, .sample_count=SDL_GPU_SAMPLECOUNT_1 };
+        TexEntry next = { .tex = SDL_CreateGPUTexture(gpu(), &info) };
+        if (next.tex && upload_texture_bc(&next, &job.desc, 0, 3, 1, job.pixels)) {
+            batch_retire(e->tex, "HD promotion");
+            if (e->tex) SDL_ReleaseGPUTexture(gpu(), e->tex);
+            tex_release_samplers(e);
+            e->tex = next.tex;
+            e->bc = e->hd_cloth = 1;
+            if (job.key == 0x6c914e0f02fb6aafULL) hd_beard_addr = e->addr;
+            tex_account(e);
+            fprintf(stderr, "[%s] uploaded 2048x2048 BC3 at %#x file %016llx.bc3 (async)\n",
+                job.desc.width <= 256 ? "room2k" : "cloth2k", e->addr, (unsigned long long)job.key);
+        } else if (next.tex) SDL_ReleaseGPUTexture(gpu(), next.tex);
+        free(job.pixels);
+    }
+}
+#endif
 /* ---- change detection. The CPU rewrites textures in place -- Unit 13 draws its menu text into a
  * glyph atlas between frames (a 4 KB-prefix hash missed that: no menu text) -- and a texture the
  * CPU changed must be re-uploaded before the first draw that samples it. Hashing every bound
@@ -2278,7 +2384,7 @@ static void pipeline_build(PipeJob *j) {
 	if (!j->ci.vertex_shader || !j->ci.fragment_shader) {   /* a shader that failed to compile: no pipeline -- its draws are dropped at the flush */
 		fprintf(stderr, "    gpu: pipeline %#x/%#x: a shader failed to build\n", j->vprog, j->fprog);
 		j->p->pipe = 0; __atomic_store_n(&j->p->pending, 0, __ATOMIC_RELEASE);
-		if (j->warm) { warm_unref(j->vse); warm_unref(j->fse); free(j->p); }
+		if (j->warm) { prep_job_done(0); warm_unref(j->vse); warm_unref(j->fse); free(j->p); }
 		return;
 	}
 	uint64_t tpb0 = us_now();
@@ -2297,7 +2403,7 @@ static void pipeline_build(PipeJob *j) {
 	j->p->pipe = pp;
 	__atomic_store_n(&j->p->pending, 0, __ATOMIC_RELEASE);
 	warm_done(j->wkey, 'p', pp != 0);
-	if (j->warm) __atomic_add_fetch(&prep_built, 1, __ATOMIC_RELAXED);
+	if (j->warm) prep_job_done(pp != 0);
 	if (j->warm) { if (pp) warm_release(0, pp); warm_unref(j->vse); warm_unref(j->fse); free(j->p); }   /* (its shaders' last reference releases them) */
 }
 static int pipeline_pending(const PipeEntry *p) { return p && __atomic_load_n(&p->pending, __ATOMIC_ACQUIRE); }
@@ -5901,14 +6007,14 @@ static void predict_pipe(ShaderEntry *vs, ShaderEntry *fs, const int32_t v[NPV])
 	if (!build_enqueue(&bj)) pipeline_build(&bj.pj);
 	rc.p_pp++;
 }
-static void predict_warm(uint32_t hash) {   /* a program in the game's files: its predicted fragment shader (predict_on) built and released, unless warm already */
-	if (rc_prog(hash, 0)) { rc.p_recorded++; return; }   /* (a recipe names it: the warm-up built it as recorded) */
+static void predict_warm(uint32_t hash, int count_only) {   /* a program in the game's files: its predicted fragment shader (predict_on) built and released, unless warm already */
+	if (rc_prog(hash, 0)) { if (!count_only) rc.p_recorded++; return; }   /* (a recipe names it: the warm-up built it as recorded) */
 	uint32_t sz; const uint8_t *b = gxp_index_program(hash, &sz);
 	if (!b || sz > WARM_SCRATCH || !warm_scratch()) return;
 	memcpy(G(rc.scratch[0]), b, sz < 128 ? 128 : sz);
 	UsseProgram *prog = usse_decode_uncached(rc.scratch[0]);
 	if (!prog || usse_program_hash(prog) != hash || !usse_is_fragment(prog)) { usse_program_free(prog); return; }
-	rc.p_frag++;
+	if (!count_only) rc.p_frag++;
 	const UsseFragLayout *fl = usse_fragment_layout(prog);
 	UsseDraw d; memset(&d, 0, sizeof d); usse_setup_registers(prog, &d, 0, 0);   /* (its literals and dependent-sampler table: no uniform buffers) */
 	uint32_t sa[256]; for (int i = 0; i < 256; i++) sa[i] = d.sa_unit[i] ? d.sa_unit[i] - 1u : d.sa[i].u;   /* (gfx_gpu_draw's sa_for_smp) */
@@ -5916,8 +6022,9 @@ static void predict_warm(uint32_t hash) {   /* a program in the game's files: it
 	for (int k = 0; k < 3; k++) {   /* kind 0; and 1, 2 for a raw-word colour (usse_spirv_key keeps those) */
 		int kind = k; uint32_t c = cube; usse_spirv_key(prog, fl, sa, &kind, &c, 0);
 		if (kind != k) break;
+		if (count_only) { prep_variants++; continue; }
 		ShaderEntry *e = calloc(1, sizeof *e); ShaderJob sj;
-		if (!e) break;
+		if (!e) { rc.p_fail++; continue; }
 		e->addr = rc.scratch[0]; e->hash = hash; e->kind = kind; e->cube_mask = c; e->prebuilt = 1;   /* (prebuilt: no hitch log) */
 		e->pcf_unit = shadow_unit(rc.scratch[0], hash); e->pcf = e->pcf_unit >= 0 && shadow_filter_want() ? 16 : 0;
 		if (!shader_translate(e, prog, 0, fl, sa, 0, &sj)) { free(e); rc.p_fail++; continue; }
@@ -5988,11 +6095,10 @@ void gfx_gpu_quit(void) {   /* the window closes (window.c: _exit, no atexit han
  * paused game doesn't present, so the window's loop steps the warm-up instead (gfx_gpu_shader_prep_tick: any pause,
  * the menu's too). Later starts find the OS's shader cache warm and finish under the limit: no card. An update's new
  * recipes, or an OS update that cleared the cache, bring it back for what's missing. Settings "shader_prep" 0: never;
- * RECOMP_SHADER_PREP=0 never, =1 always (the card's own test). The predicted shaders that follow the recipes aren't
- * waited for: they build behind the game as before. */
+ * RECOMP_SHADER_PREP=0 never, =1 always, =2 wait for the predicted Metal pass as well. */
 enum { PREP_OFF, PREP_MEASURE, PREP_QUIET, PREP_CARD, PREP_BACKGROUND, PREP_FINISHED };
 static int prep_state;   /* (under the renderer lock; read by the overlay without it) */
-static int prep_total, prep_reserve = -1, prep_said; static uint64_t prep_t0, prep_first, prep_rate_t; static uint32_t prep_rate_n; static double prep_rate;
+static int prep_total, prep_reserve = -1, prep_said; static uint64_t prep_t0, prep_first, prep_rate_t; static uint32_t prep_rate_n; static double prep_rate; static int prep_eta = -1;
 static int prep_force(void) { static int v = -2; if (v == -2) { const char *e = getenv("RECOMP_SHADER_PREP"); v = e && *e ? atoi(e) : -1; } return v; }
 static void prep_workers(int all) {   /* the card up: every worker on the warm-up; down: the reserve for draws back */
 	pthread_mutex_lock(&bq_m);
@@ -6000,26 +6106,42 @@ static void prep_workers(int all) {   /* the card up: every worker on the warm-u
 	else if (!all && prep_reserve >= 0) { bq_low_cap = prep_reserve; prep_reserve = -1; }
 	pthread_mutex_unlock(&bq_m);
 }
+/* Explicit Mac launch. Count the same variant keys as the build pass,
+ * including cache hits. No speculative pipeline states on Metal. */
+static int prep_full(void) { return prep_force() == 2 && predict_on() && !pipe_predict_on(); }
+static void prep_index(void) {
+    extern int window_active(void);
+    if (!prep_full() || !window_active() || bq_workers <= 0) return;
+    prep_workers(1);
+    __atomic_store_n(&prep_state, PREP_CARD, __ATOMIC_RELEASE);
+}
 static void prep_start(void) {   /* the warm-up's builds begin: rc.w_need_sh shaders and rc.w_need_pp pipelines */
 	extern int window_active(void); extern int settings_int(const char *, int);
-	prep_total = rc.w_need_sh + rc.w_need_pp; prep_t0 = prep_rate_t = rc_us(); prep_first = 0; prep_rate_n = 0; prep_rate = 0;
+	__atomic_store_n(&prep_total, rc.w_need_sh + rc.w_need_pp + prep_variants, __ATOMIC_RELEASE); prep_t0 = prep_rate_t = rc_us(); prep_first = 0; prep_rate_n = 0; prep_rate = 0;
 	__atomic_store_n(&prep_built, 0, __ATOMIC_RELAXED);
-	const int f = prep_force();
+	if (prep_full()) {
+        fprintf(stderr, "    shader prep: %d total (%d predicted variants)\n", prep_total, prep_variants);
+        prep_index();
+        return;
+    }
+    const int f = prep_force();
 	prep_state = f == 0 || !window_active() || bq_workers <= 0 || !gpu_async() || (f < 0 && !settings_int("shader_prep", 1)) ? PREP_OFF : PREP_MEASURE;
 }
 static void prep_finish(void) {   /* the recipes' builds are all done */
 	if (prep_state == PREP_OFF || prep_state == PREP_FINISHED) return;
-	if (prep_state != PREP_QUIET) fprintf(stderr, "    gpu: shader prep: %d builds in %.1f s%s\n", prep_total, (rc_us() - prep_t0) / 1e6, prep_state == PREP_BACKGROUND ? " (skipped: built behind the game)" : "");
+	if (prep_state != PREP_QUIET) fprintf(stderr, "    gpu: shader prep: %d jobs processed in %.1f s%s\n", prep_total, (rc_us() - prep_t0) / 1e6, prep_state == PREP_BACKGROUND ? " (skipped: built behind the game)" : "");
 	__atomic_store_n(&prep_state, prep_state == PREP_QUIET ? PREP_OFF : PREP_FINISHED, __ATOMIC_RELEASE);
 	prep_workers(0);
 }
 static void prep_update(void) {   /* each warm-up step: the rate, and whether to ask for the card */
+	if (!prep_total) return;
 	if (prep_state != PREP_MEASURE && prep_state != PREP_CARD && prep_state != PREP_BACKGROUND) return;
 	const uint64_t now = rc_us(); const uint32_t b = __atomic_load_n(&prep_built, __ATOMIC_RELAXED);
 	if (now - prep_rate_t >= 1000000) {   /* (the rate over the last second or so, smoothed: the card's speed, not the measuring's) */
 		const double r = (b - prep_rate_n) / ((now - prep_rate_t) / 1e6); prep_rate = prep_rate > 0 ? prep_rate * 0.7 + r * 0.3 : r; prep_rate_t = now; prep_rate_n = b;
 	}
-	if (prep_state != PREP_MEASURE) return;
+	if (prep_rate > 0) __atomic_store_n(&prep_eta, (int)((prep_total > (int)b ? prep_total - (int)b : 0) / prep_rate), __ATOMIC_RELAXED);
+    if (prep_state != PREP_MEASURE) return;
 	if (b && !prep_first) { prep_first = now; prep_rate_t = now; prep_rate_n = b; }
 	/* the rate from the first build done, not from the start: the first cold compiles take a while to come back (Uncharted's
 	 * cold start: none done at 2 s, all 268 at 5.2 s), and counted from the start they made a 5 s warm-up look endless */
@@ -6034,11 +6156,14 @@ static void prep_update(void) {   /* each warm-up step: the rate, and whether to
 }
 /* the overlay's view: 0 nothing to show, 1 the card, 2 skipped (building behind the game: the corner line), 3 just
  * finished after showing either (once); done / total builds, seconds left (< 0: not known yet) */
+int gfx_gpu_shader_prep_failed(void) {
+    return __atomic_load_n(&prep_failed, __ATOMIC_RELAXED);
+}
 int gfx_gpu_shader_prep(int *done, int *total, double *eta_s) {
 	const int st = __atomic_load_n(&prep_state, __ATOMIC_ACQUIRE);
 	const int d = (int)__atomic_load_n(&prep_built, __ATOMIC_RELAXED);
-	*total = prep_total; *done = d < prep_total ? d : prep_total;
-	*eta_s = prep_rate > 0 ? (prep_total - *done) / prep_rate : -1;
+	*total = __atomic_load_n(&prep_total, __ATOMIC_ACQUIRE); *done = d < *total ? d : *total;
+	*eta_s = __atomic_load_n(&prep_eta, __ATOMIC_RELAXED);
 	if (st == PREP_FINISHED) { if (!__atomic_exchange_n(&prep_said, 1, __ATOMIC_ACQ_REL)) return 3; return 0; }
 	return st == PREP_CARD ? 1 : st == PREP_BACKGROUND ? 2 : 0;
 }
@@ -6051,10 +6176,10 @@ void gfx_gpu_shader_prep_tick(void) {   /* the window's loop, while the game is 
 	if (gpu() && rc.warm_phase && rc.warm_phase != 5) recipes_step();
 }
 static void warm_recipes_done(void) {   /* the recipes' warm-up is queued: the predicted shaders next, or done */
-	prep_finish();
+	if (!prep_full() || !gxp_index_count()) prep_finish();
 	warm_archive();
 	if (predict_on() && gxp_index_count()) {
-		rc.warm_phase = 6; rc.pred_at = 0; rc.pred_t0 = rc_us(); pred_throttle(1);
+		rc.warm_phase = 6; rc.pred_at = 0; rc.pred_t0 = rc_us(); if (!prep_full()) pred_throttle(1);
 		if (pipe_predict_on()) { pred_states(); if (rc.npst) rc.stand_vs = stand_in_vs(); }
 	}
 	else rc.warm_phase = 5;
@@ -6071,7 +6196,12 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 			for (int i = 0; i < rc.nr; i++) { Recipe *r = &rc.r[i]; r->wneed = r->wstate == 1 && (r->wleft || !*rc_slot(r->wkey ^ WTAG_S)); rc.w_need_sh += r->wneed; }
 			fprintf(stderr, "    gpu: shader recipes: warm-up: %d of %d shaders translated from the game's files (%d built for this session already or not at this render scale, %d not in the files); %d shaders and %d pipelines aren't warm yet (%.0f ms of the render thread over %.1f s)\n",
 			        rc.w_keyed, rc.nr, rc.w_built, rc.w_missing, rc.w_need_sh, rc.w_need_pp, (rc.t_warm + rc_us() - t0) / 1e3, (rc_us() - rc.warm_t0) / 1e6);
-			rc.warm_at = 0; if (rc.w_need_sh) { rc.warm_phase = 3; prep_start(); } else warm_recipes_done();
+			if (prep_full()) {
+                rc.warm_phase = 8;
+                rc.pred_at = 0;
+                break;
+            }
+            rc.warm_at = 0; if (rc.w_need_sh) { rc.warm_phase = 3; prep_start(); } else warm_recipes_done();
 			break;
 		}
 		Recipe *r = &rc.r[rc.warm_at++];
@@ -6080,7 +6210,17 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 		if (k == 1) { r->wkey = warm_shader_key(&sj); usse_spirv_free(&sj.m); r->wstate = 1; rc.w_keyed++; }
 		else { r->wstate = 2; rc.w_missing += k < 0; }
 	}
-	while (rc.warm_phase == 3 && rc_us() - t0 < budget) {   /* the builds, in the order play first used them */
+    while (rc.warm_phase == 8 && rc_us() - t0 < budget) {
+        if (rc.pred_at < gxp_index_count()) {
+            predict_warm(gxp_index_hash_at(rc.pred_at++), 1);
+            continue;
+        }
+        rc.warm_at = 0;
+        prep_start();
+        if (rc.w_need_sh) rc.warm_phase = 3;
+        else warm_recipes_done();
+    }
+    while (rc.warm_phase == 3 && rc_us() - t0 < budget) {   /* the builds, in the order play first used them */
 		pthread_mutex_lock(&bq_m); const int queued = bq_low; pthread_mutex_unlock(&bq_m);
 		if (queued > 48) break;   /* (a few dozen modules waiting at a time, not thousands) */
 		if (rc.warm_at == rc.nr) {
@@ -6093,12 +6233,12 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 		ShaderEntry *e = calloc(1, sizeof *e); ShaderJob sj;
 		const int k = e ? warm_translate(i, e, &sj) : -1;
 		if (k != 1 || warm_shader_key(&sj) != r->wkey) {   /* (not as it was keyed: its pipelines go unbuilt) */
-			rc.w_fail++;
+			rc.w_fail++; prep_job_done(0);
 			if (k == 1) usse_spirv_free(&sj.m);
 			free(e); r->wneed = 0;
 			for (int l = r->pipes; l; l = rc.l[l - 1].next) { PipeRecipe *q = &rc.p[rc.l[l - 1].pipe];
 				if (!q->wneed || q->wdone) continue;
-				q->wdone = 1; Recipe *o = &rc.r[q->vs == i ? q->fs : q->vs]; if (o != r && --o->wleft == 0) warm_hold_done(o); }
+				prep_job_done(0); q->wdone = 1; Recipe *o = &rc.r[q->vs == i ? q->fs : q->vs]; if (o != r && --o->wleft == 0) warm_hold_done(o); }
 			continue;
 		}
 		e->warm = 1; e->wrefs = 2; e->wkey = r->wkey; r->we = e; r->wheld = 1;   /* (two references: its build's and the warm-up's, until its pipelines are made) */
@@ -6115,7 +6255,12 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 		pthread_mutex_lock(&bq_m); const int queued = bq_low, game = bq_inflight - bq_low; pthread_mutex_unlock(&bq_m);
 		if (queued > 16 || game > 0) break;   /* (a few modules waiting at a time; none added while the game's own builds are in flight) */
 		if (rc.pred_at >= gxp_index_count()) { rc.warm_phase = 7; break; }
-		predict_warm(gxp_index_hash_at(rc.pred_at++));
+		int prior = rc.p_warm, failed = rc.p_fail;
+        predict_warm(gxp_index_hash_at(rc.pred_at++), 0);
+        if (prep_full()) {
+            for (; failed < rc.p_fail; ++failed) prep_job_done(0);
+            __atomic_add_fetch(&prep_built, rc.p_warm - prior, __ATOMIC_RELAXED);
+        }
 	}
 	if (rc.warm_phase == 7) {
 		pthread_mutex_lock(&bq_m); const int left = bq_low; pthread_mutex_unlock(&bq_m);
@@ -6124,7 +6269,11 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 			fprintf(stderr, "    gpu: shader recipes: predicted shaders: %d fragment programs in the game's files without a recipe -- %d shaders built and released, %d warm already, %d not translated (%d programs had recipes); %d pipelines in %d states built, %d warm already; %.1f s\n",
 			        rc.p_frag, rc.p_sh, rc.p_warm, rc.p_fail, rc.p_recorded, rc.p_pp, rc.npst, rc.p_pp_warm, (rc_us() - rc.pred_t0) / 1e6);
 			if (rc.stand_vs) { warm_unref(rc.stand_vs); rc.stand_vs = 0; }
-			pred_throttle(0);
+			if (prep_full()) {
+                warm_drain();
+                fprintf(stderr, "    shader prep: queue empty, %u/%d processed\n", __atomic_load_n(&prep_built, __ATOMIC_RELAXED), prep_total);
+                prep_finish();
+            } else pred_throttle(0);
 		}
 	}
 }
@@ -6134,6 +6283,7 @@ static void recipes_step(void) {   /* each present: the programs registered sinc
 	if (recipes_verify() && gpu_frame_no % 300 == 0)
 		fprintf(stderr, "    gpu: recipes: frame %llu: draws waited %.0f ms for builds so far; %d prebuilt shaders and %d pipelines used; %d records new this session; %d fragment shaders the prediction missed\n",
 		        (unsigned long long)gpu_frame_no, __atomic_load_n(&build_wait_total, __ATOMIC_RELAXED) / 1e6, rc.used_sh, rc.used_pp, rc.recorded, rc.p_missed);
+	if (rc.warm_phase && prep_state == PREP_OFF) prep_index();
 	warm_drain();
 	prep_update();
 	static uint64_t budget; if (!budget) { const char *e = getenv("RECOMP_SHADER_PREBUILD_MS"); budget = (uint64_t)((e && atof(e) > 0 ? atof(e) : 2.0) * 1000); }
@@ -7052,7 +7202,10 @@ void gfx_gpu_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pi
 		__atomic_store_n(&n_gpu_draws, 0, __ATOMIC_RELAXED); __atomic_store_n(&n_fallback, 0, __ATOMIC_RELAXED); n_fallback_why = 0; n_shader_builds = n_vring_wraps = 0; n_tex_uploads = n_tex_bc = 0; t_total = t_vfetch = t_texhash = t_texup = t_tsync = t_view = t_submit = t_shader = t_pipe = t_bind = t_setup = t_vbuf = t_pass = t_map = t_acq = t_scene_sync = 0;
 	}
 	gpu_frame_no++;   /* textures are re-checked against guest memory from here on */
-	if (gpu()) recipes_step();
+	#ifdef __APPLE__
+    if (gpu() && hd_sent) hd_publish();
+#endif
+    if (gpu()) recipes_step();
 	if (gpu()) {
 		GfxTarget t = { base, 0, width, height, pitch, 0 };
 		/* the display buffer as the game last rendered it: a U8U8U8U8 surface, plain or sRGB (the display scans out

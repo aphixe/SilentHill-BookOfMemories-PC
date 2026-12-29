@@ -150,6 +150,19 @@ static volatile int cur_down, cur_x[2] = {960, 960}, cur_y[2] = {544, (REAR_Y0 +
  * (menus, drawing) never grows a stray second touch. Reset when the bumper is let go. */
 static volatile int cur2_on, cur2_x[2], cur2_y[2];
 static int cur_used_l, cur_used_r;
+/* A press lands at the last displayed position. Ignore brief stick bumps
+ * during pickup, then rescale the remaining travel for fine placement. */
+static uint64_t book_pickup_until;
+static float book_cursor_gain(float mag, uint64_t now) {
+	const float zone = .24f;
+	if (now < book_pickup_until || mag <= zone) return 0;
+	return (mag - zone) / ((1.f - zone) * mag);
+}
+static int book_cursor_stick(const float sv[2][2]) {
+    float left = sv[0][0]*sv[0][0] + sv[0][1]*sv[0][1];
+    float right = sv[1][0]*sv[1][0] + sv[1][1]*sv[1][1];
+    return right > left;
+}
 static int cur_cross, cur_trig[2];   /* what holds the cursor touch down: Cross, L2, R2 (cur_down = any of them) */
 static int trig_touch[2];            /* this trigger pressed a cursor touch: no L/R to the game until it is let go */
 static volatile int mouse_rear_down, mouse_rear_x, mouse_rear_y;
@@ -384,14 +397,54 @@ int window_get_fullscreen(void) { return win && (SDL_GetWindowFlags(win) & SDL_W
  * 2160p, 2x at 1080p, 3x at 1440p), the picture letterboxed at its own shape as ever. The scale in the window comes back on the
  * way out; it is kept in "windowed_render_scale" so a quit in fullscreen doesn't leave the window at 4x next time. */
 extern int gfx_gpu_render_scale_wanted(void), gfx_gpu_render_scale_max(void); extern void gfx_gpu_render_scale_request(int n);
+#ifdef __APPLE__
+#include "book_adaptive.h"
+static BookAdaptive native_scale;
+static int book_pacing, producer_late;
+static uint64_t scale_since;
+static int scale_frames, scale_late;
+static void native_feedback(int fresh, uint64_t fence, int paused) {
+    if (!native_scale.ceiling) return;
+    uint64_t now = now_us();
+    if (paused) {
+        scale_since = now;
+        scale_frames = scale_late = native_scale.slow = native_scale.fast = 0;
+        return;
+    }
+    if (fresh) {
+        ++scale_frames;
+        int behind = __atomic_exchange_n(&producer_late, 0, __ATOMIC_RELAXED);
+        if (fence > 14000 || behind) ++scale_late;
+    }
+    if (now - scale_since < 1000000) return;
+    int n = book_scale_sample(&native_scale, gfx_gpu_render_scale_wanted(), scale_frames, scale_late);
+    if (n) {
+        fprintf(stderr, "    Native: %d/%d frames under GPU pressure, adjusting to %dx\n", scale_late, scale_frames, n);
+        gfx_gpu_render_scale_request(n);
+    }
+    scale_since = now;
+    scale_frames = scale_late = 0;
+}
+#endif
 static void fullscreen_render_scale(int on) {
+#ifdef __APPLE__
+    native_scale = (BookAdaptive){0};
+    scale_frames = scale_late = 0;
+    scale_since = now_us();
+#endif
 	if (on && win) {
 		const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(win));
 		if (!dm) return;
 		float d = dm->pixel_density > 0 ? dm->pixel_density : 1.0f, kx = dm->w * d / 960.0f, ky = dm->h * d / 544.0f, k = kx < ky ? kx : ky;
 		int n = (int)ceilf(k - 0.05f), mx = gfx_gpu_render_scale_max();
 		if (n < 1) n = 1; if (n > mx) n = mx;
-		if (!settings_int("windowed_render_scale", 0)) { settings_set_int("windowed_render_scale", gfx_gpu_render_scale_wanted()); settings_save(); }
+		#ifdef __APPLE__
+        if (book_controls() && settings_int("adaptive_native", 1)) {
+            native_scale = (BookAdaptive){.ceiling=n, .current=n};
+            fprintf(stderr, "    Native: adaptive render scale enabled up to %dx\n", n);
+        }
+#endif
+        if (!settings_int("windowed_render_scale", 0)) { settings_set_int("windowed_render_scale", gfx_gpu_render_scale_wanted()); settings_save(); }
 		fprintf(stderr, "    fullscreen: display %dx%d: render scale %d (%dx%d)\n", (int)(dm->w * d), (int)(dm->h * d), n, 960 * n, 544 * n);
 		gfx_gpu_render_scale_request(n);
 	} else if (!on) {
@@ -608,7 +661,7 @@ void window_controls_row(int i, const char **action, const char **key, const cha
 		snprintf(buf[i], sizeof buf[i], "Touchpad; or hold %s: a stick + %s / %s / %s (both sticks: two fingers)%s", LAB(rear ? PBA_R2 : PBA_L2), LAB(PBA_CROSS), LAB(PBA_L), LAB(PBA_R),
 		         rear ? "" : "; a two-finger turn: both sticks out, rolled");
 		if (book_controls() && !display_pstv_active())
-			snprintf(buf[i], sizeof buf[i], "%s toggles right-stick cursor. Hold %s for two sticks. Press %s, %s or %s to touch.",
+			snprintf(buf[i], sizeof buf[i], "%s toggles right-stick cursor. Hold %s and aim with either stick. Hold %s, %s or %s to drag. Release to drop.",
 			         LAB(rear ? PBA_R3 : PBA_L3), LAB(rear ? PBA_R2 : PBA_L2), LAB(PBA_CROSS), LAB(PBA_L), LAB(PBA_R));
 		if (book_controls() && !display_pstv_active() && settings_int("book_camera_clicks", 0))
 			snprintf(buf[i], sizeof buf[i], "Hold %s and click %s to lock. Click either stick to exit.",
@@ -1029,8 +1082,23 @@ static int osd_round_trip(SDL_GPUTexture *src, SDL_GPUTexture *dst, uint32_t w, 
 static int osd_cpu(void) { static int v = -1; if (v < 0) v = getenv("RECOMP_OSD_CPU") != 0; return v; }   /* RECOMP_OSD_CPU=1: the overlay composited into the frame's pixels on the CPU, as before the ImGui HUD */
 void window_present_gpu(void *src, uint32_t w, uint32_t h, int raw) {
 	if (!active || !gpu || !w || !h || w > 16384 || h > 16384) return;
-	pthread_mutex_lock(&lock);
-	int n = (gidx + 1) % 3; if (n == gshow) n = (n + 1) % 3;
+	#ifdef __APPLE__
+    /* The swapchain limits window submissions only. Bound the game producer
+     * separately so Metal cannot accumulate seconds of supersampled frames.
+     * Never hold the window mutex while waiting for the GPU. */
+    static SDL_GPUFence *submitted[2];
+    static unsigned slot;
+    int paced = __atomic_load_n(&book_pacing, __ATOMIC_RELAXED);
+    if (paced && submitted[slot]) {
+        uint64_t start = now_us();
+        SDL_WaitForGPUFences(gpu, true, &submitted[slot], 1);
+        SDL_ReleaseGPUFence(gpu, submitted[slot]);
+        submitted[slot] = NULL;
+        if (now_us() - start > 4000) __atomic_store_n(&producer_late, 1, __ATOMIC_RELAXED);
+    }
+#endif
+    pthread_mutex_lock(&lock);
+    int n = (gidx + 1) % 3; if (n == gshow) n = (n + 1) % 3;
 	/* a frame over twice the window's size (render scale 4x and up on most displays) carries mip levels,
 	 * so the present loop can blit from the level just above the window's size: a linear blit across a
 	 * bigger ratio samples only some of the pixels -- the extra resolution came out as shimmer instead of
@@ -1104,8 +1172,14 @@ void window_present_gpu(void *src, uint32_t w, uint32_t h, int raw) {
 		pend_mv = 0;
 		if (cmd) {
 			if (gtl[n] > 1) SDL_GenerateMipmapsForGPUTexture(cmd, gtex[n]);
-			SDL_SubmitGPUCommandBuffer(cmd);
-			gidx = n; gnew = 1; new_frame = 0; gready_us[n] = now_us();
+			#ifdef __APPLE__
+            if (paced) {
+                submitted[slot] = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+                slot ^= 1;
+            } else
+#endif
+            SDL_SubmitGPUCommandBuffer(cmd);
+            gidx = n; gnew = 1; new_frame = 0; gready_us[n] = now_us();
 		}
 	}
 	pthread_mutex_unlock(&lock);
@@ -1430,7 +1504,10 @@ static void pad_input(SDL_Gamepad *pad, int in, int dn) {
 				book_bag_consumed &= ~bit;
 				return;
 			}
-			int capacity = dn ? window_book_bag_chord_slots() : 0;
+			/* A front-panel press owns the whole drag, even if a backpack
+             * slot shares its button or the HUD changes during the hold. */
+            if (cur_mode == 1 && a == PBA_CROSS) break;
+            int capacity = dn ? window_book_bag_chord_slots() : 0;
 			int slot = capacity ? book_bag_slot(capacity, book_bag_target(i)) : -1;
 			if (slot >= 0) {
 				book_bag_consumed |= bit;
@@ -1468,6 +1545,8 @@ static void pad_input(SDL_Gamepad *pad, int in, int dn) {
 			pad_second(pad, 0, 0);
 		}
 	} else if (a == PBA_CROSS && (cur_mode || cur_down || cur_cross)) {
+		if (dn && cur_mode == 1 && !cur_down && book_controls())
+			book_pickup_until = now_us() + 50000;
 		cur_cross = dn && cur_mode;            /* Cross is the touch while the cursor's pair is held */
 		cur_down = cur_mode && (cur_cross || cur_trig[0] || cur_trig[1]);
 		if (!dn) buttons &= ~CROSS;            /* (a Cross pressed before the pair, let go after) */
@@ -1531,6 +1610,9 @@ void window_run(void *(*fn)(void *), void *arg) {
 	int scale = getenv("RECOMP_SCALE") ? atoi(getenv("RECOMP_SCALE")) : 1;
 	if (scale < 1) scale = 1;
 	const int book = book_controls();
+#ifdef __APPLE__
+    __atomic_store_n(&book_pacing, book, __ATOMIC_RELAXED);
+#endif
 	const int launch_display = book_display_choice = book ? book_launch_display() : BOOK_DISPLAY_NATIVE;
 	const int width = book_displays[launch_display].width, height = book_displays[launch_display].height;
 	const char *name = getenv("RECOMP_GAME_NAME");
@@ -1989,9 +2071,16 @@ void window_run(void *(*fn)(void *), void *arg) {
 					float ax = SDL_GetGamepadAxis(pad, st ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX) / 32767.f;
 					float ay = SDL_GetGamepadAxis(pad, st ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_LEFTY) / 32767.f;
 					float mag = sqrtf(ax * ax + ay * ay);
-					if (mag > 0.12f) { float k = (mag - 0.12f) / (0.88f * mag); sv[st][0] = ax * k; sv[st][1] = ay * k; vx += ax * k; vy += ay * k; if (st) cur_used_r = 1; else cur_used_l = 1; }   /* rescaled past the deadzone */
+					if (mag > 0.12f) {
+						float k = free_drag && !port ? book_cursor_gain(mag, t) : (mag - 0.12f) / (0.88f * mag);
+						sv[st][0] = ax * k; sv[st][1] = ay * k; vx += ax * k; vy += ay * k; if (st) cur_used_r = 1; else cur_used_l = 1; }   /* rescaled past the deadzone */
 				}
-				if (!cur2_on && cur_used_l && cur_used_r && !touchpad_active()) {   /* both sticks in this hold: the second cursor splits off the first */
+				if (free_drag && !port) {
+                    /* The puzzle tracks a single contact. Do not add the idle
+                     * stick's drift or split the finger when changing hands. */
+                    int stick = book_cursor_stick(sv);
+                    vx = sv[stick][0]; vy = sv[stick][1];
+                } else if (!cur2_on && cur_used_l && cur_used_r && !touchpad_active()) {   /* both sticks in this hold: the second cursor splits off the first */
 					cur2_on = 1; cur2_x[port] = cur_x[port]; cur2_y[port] = cur_y[port];
 				}
 				if (cur2_on) {   /* two cursors: the left stick steers the first, the right the second, free steering (no straight-line drawing) */
@@ -2014,7 +2103,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 				 * degrees stays one at any speed. */
 				static int draw_dir = -1, pend_dir = -1; static double pend_t, carry_x, carry_y;
 				/* Puzzle pieces and Karma targets follow the stick at any angle. */
-				int ndir = settings_int("touch_cursor_draw_directions", free_drag ? 0 : 16);
+				int ndir = free_drag && !port ? 0 : settings_int("touch_cursor_draw_directions", free_drag ? 0 : 16);
 				if (!cur_down || !(vx || vy)) { draw_dir = pend_dir = -1; }
 				/* Preserve fractional movement while aiming too, particularly at high refresh rates. */
 				if (free_drag ? !(vx || vy) : !cur_down) carry_x = carry_y = 0;
@@ -2217,7 +2306,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 		{
 			static unsigned count, updates, drawables;
 			static uint64_t fence_us, sweep_us, acquire_us, lock_us, record_us, submit_us;
-			drawables += drawable;
+			#ifdef __APPLE__
+            native_feedback(drawable && (fresh || have_frame), fence_end - t_blit1, overlay_game_paused());
+#endif
+            drawables += drawable;
 			updates += drawable && (fresh || have_frame);
 			fence_us += fence_end - t_blit1;
 			sweep_us += sweep;

@@ -90,6 +90,7 @@ int gfx_gpu_hud_supported(void);   /* the game names its HUD draws (RECOMP_HUD_D
 int gfx_gpu_ssao_supported(void);   /* the game names its main 3D scene (RECOMP_SSAO): the ambient occlusion rows apply */
 int gfx_gpu_fsr_supported(void);   /* the game's pack verified FSR 3.1 (RECOMP_FSR_SUPPORTED): the anti-aliasing row offers it */
 int gfx_gpu_target_scale_supported(void);   /* the game names buffers it draws below the screen's resolution (RECOMP_TARGET_SCALE) */
+int gfx_gpu_shader_prep_failed(void);
 int gfx_gpu_shader_prep(int *done, int *total, double *eta_s); void gfx_gpu_shader_prep_skip(void);   /* the shader prep card's state (build_prep) */
 int display_pstv_looked(void);   /* display.c: the game asked for a PS TV's pad (the controller layout row applies) */
 /* window.c: the swapchain's size in pixels (0 x 0 before the first frame); wider aspect support */
@@ -190,7 +191,21 @@ static void intro_end(void) {   /* the touch card, done or skipped: never again 
 	g_intro = false; settings_set_int("touch_intro_shown", 1); settings_save();
 	g_paused = false; apply_pause();
 }
+static void prep_result() {
+    const int failed = gfx_gpu_shader_prep_failed();
+    if (failed) {
+        char message[128];
+        snprintf(message, sizeof message, "%d shader or pipeline builds skipped. See Game/session.log for details.", failed);
+        fprintf(stderr, "    shader prep: %s\n", message);
+        overlay_toast_titled("Shader preparation finished", message, 7.0);
+    } else overlay_toast_titled("Shaders ready", "Shader preparation finished.", 4.0);
+}
+static bool full_prep() {
+    const char *mode = std::getenv("RECOMP_SHADER_PREP");
+    return mode && !strcmp(mode, "2");
+}
 void overlay_close(void) {   /* closing the menu resumes: a Game > Pause doesn't outlive it */
+	if (g_prep_card && full_prep()) { g_quit_card = false; return; }
 	if (g_layout_card) { g_layout_card = false; g_layout_ask = 0; g_layout_answer = 1; }   /* (Escape on the layout card: touch, the default) */
 	intro_end();
 	if (g_prep_card) { g_prep_card = false; gfx_gpu_shader_prep_skip(); }   /* (the card closed before the builds were done: Skip) */
@@ -880,7 +895,9 @@ static void page_controls(void) {
 		{ const char *b, *tr; shoulder_names(&b, &tr); char n0[40], n1[40]; snprintf(n0, sizeof n0, "Triggers (%s)##sb", tr); snprintf(n1, sizeof n1, "Bumpers (%s)##sb", b);
 		  const char *const names[2] = {n0, n1}; char cur[16]; int v = !strcmp(settings_str("shoulder_buttons", "triggers", cur, sizeof cur), "bumpers");
 		  if (ui::segmented(names, 2, &v)) { settings_set_str("shoulder_buttons", v ? "bumpers" : "triggers"); settings_save(); } }
-		ui::row("Touch cursor speed", "Hold the shoulder pair that isn't L and R, and move a stick: the cursor is a finger on the touch screen (Cross, L or R presses). Move both sticks for two fingers.");
+		ui::row("Touch cursor speed", is_book_of_memories()
+            ? "Hold the front touch button and aim with either stick. Hold Cross or a trigger to drag a piece. Release the press to drop it."
+            : "Hold the shoulder pair that isn't L and R, and move a stick: the cursor is a finger on the touch screen (Cross, L or R presses). Move both sticks for two fingers.");
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##tcs", &P.tcs, 0.25f, 3.0f, "%.2f×")) set_tcs(P.tcs);
 		if (is_book_of_memories()) {
 			ui::row("Right stick sensitivity", "Third-person camera speed for both axes. Set to 1.00× for the original speed.");
@@ -1806,7 +1823,7 @@ static void build_closed(void) {
 		if (g_layout_ask && !g_layout_card && !g_intro && !g_open) { g_layout_card = true; g_open = true; apply_pause(); }   /* (the game waits for it: before the prep card) */
 		else if (ps == 1 && !g_intro && !g_open && !g_layout_card) { g_prep_card = true; g_open = true; apply_pause(); }
 		else if (ps == 2 && total > 0) build_prep_corner(w, hgt, done, total);
-		else if (ps == 3) overlay_toast_titled("Shaders ready", "Built for this computer: no more pauses to build them.", 4.0);
+		else if (ps == 3) prep_result();
 	}
 	if (g_bar_vis > 0) build_bar(w);
 	if (g_tab_a > 0) build_tab(w, t);
@@ -2139,8 +2156,9 @@ static void build_prep(void) {
 	if (g_prep_demo[0] >= 0) { done = g_prep_demo[0]; total = g_prep_demo[1]; eta = g_prep_demo[2]; }
 	else ps = gfx_gpu_shader_prep(&done, &total, &eta);
 	if (ps != 1) {   /* the builds are done (or the card was never meant): back to the game */
+		if (full_prep()) fprintf(stderr, "    shader prep: resuming game\n");
 		g_prep_card = false; hud_editing = false; g_open = false; g_paused = false; apply_pause();
-		if (ps == 3) overlay_toast_titled("Shaders ready", "Built for this computer: no more pauses to build them.", 4.0);
+		if (ps == 3) prep_result();
 		return;
 	}
 	const ImGuiViewport *vp = ImGui::GetMainViewport(); const float em = ImGui::GetFontSize();
@@ -2152,12 +2170,15 @@ static void build_prep(void) {
 	ImGui::Begin("##prepcard", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
 	ui::heading("Preparing shaders", em * 1.35f);
 	const char *game = std::getenv("RECOMP_GAME_NAME"); char body[256];
-	snprintf(body, sizeof body, "Building %s's shaders for this computer, so it plays without pauses. This happens once: later starts are quick.", game && *game ? game : "the game");
+	if (full_prep()) snprintf(body, sizeof body, "%s", total ? "The game will start automatically when preparation finishes." : "Scanning game files and counting shader variants...");
+    else snprintf(body, sizeof body, "Building %s's shaders for this computer, so it plays without pauses. This happens once: later starts are quick.", game && *game ? game : "the game");
 	ImGui::TextWrapped("%s", body);
 	ImGui::Dummy(ImVec2(0, em * 0.3f));
 	char a[16], b[16], over[48]; fmt_count(a, sizeof a, done); fmt_count(b, sizeof b, total); snprintf(over, sizeof over, "%s of %s", a, b);
 	ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ui::accent);
-	ImGui::ProgressBar(total ? (float)done / (float)total : 0.0f, ImVec2(-1, em * 1.4f), over);
+	if (full_prep() && total) snprintf(over, sizeof over, "%s of %s  |  %d left", a, b, total - done);
+    if (full_prep() && !total) over[0] = 0;
+    ImGui::ProgressBar(total ? (float)done / (float)total : 0.0f, ImVec2(-1, em * 1.4f), over);
 	ImGui::PopStyleColor();
 	char left[64];
 	if (eta < 0) snprintf(left, sizeof left, "Working out the time left");
@@ -2165,10 +2186,12 @@ static void build_prep(void) {
 	else snprintf(left, sizeof left, "About %d minute%s left", (int)ceil(eta / 60), eta > 60 ? "s" : "");
 	ui::muted_wrapped(left);
 	ImGui::Dummy(ImVec2(0, em * 0.4f));
+	if (!full_prep()) {
 	if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
 	if (ImGui::Button("Skip")) overlay_close();   /* (closing is Skip: overlay_close) */
 	ImGui::Dummy(ImVec2(0, em * 0.2f));
 	ui::muted_wrapped("Skipping starts the game now. You may see short pauses until the shaders are built: they keep building while you play.");
+    }
 	ImGui::End();
 	ImGui::PopStyleVar();
 }

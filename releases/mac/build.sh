@@ -10,6 +10,7 @@ export ATIV_MAC_TOOLCHAIN="$tc"
 bash runtime/platform/macos/setup-toolchain.sh
 .venv/bin/python dev/sh-bom/test_centered_hud.py
 .venv/bin/python dev/sh-bom/test_hud_editor.py
+.venv/bin/python dev/sh-bom/test_cursor_pickup.py
 .venv/bin/python dev/sh-bom/test_content.py
 .venv/bin/python dev/sh-bom/test_mac_setup.py
 version=$(.venv/bin/python - <<'PYVER'
@@ -25,22 +26,27 @@ versions = [tuple(map(int,m.groups())) for f in Path("releases").glob("RELEASE-N
 print(".".join(map(str, max(versions))))
 PYVER
 )
+build_id="v$version"
+if [[ "$version" == 0.3.47 ]]; then build_id="$build_id-mac.5"; fi
 mkdir -p releases/out
 stage=$(mktemp -d "$PWD/releases/out/setup.XXXXXX")
+clang -std=c11 -Wall -Wextra -Werror dev/sh-bom/test_mac_adaptive.c -o "$stage/test_mac_adaptive"
+"$stage/test_mac_adaptive"
 app="$stage/Book of Memories.app"
 bin="$app/Contents/MacOS"
 res="$app/Contents/Resources"
 mkdir -p "$bin" "$res"
-.venv/bin/python releases/build_app.py --mac-program "v$version" "$bin/Book" "$tc"
+.venv/bin/python releases/build_app.py --mac-program "$build_id" "$bin/Book" "$tc"
 cp "$tc/SDL3/lib/libSDL3.0.dylib" "$bin/"
 cp assets/brand/install-banner.png "$res/InstallBanner.png"
 cp assets/brand/book-of-memories-macos.png "$res/AppIcon.png"
 source="$res/source"
 mkdir -p "$source"/{toolchain,vendor,releases/mac}
 git ls-files -z decrypt/nidmap.tsv runtime recompiler pipeline third_party packs/PCSE00011 packs/PCSB00115 assets LICENSE THIRD_PARTY.md ':!assets/brand/install-banner.png' ':!assets/brand/book-of-memories-macos.png' | tar -cf - --null -T - | tar -xf - -C "$source"
+cp runtime/ui/book_adaptive.h "$source/runtime/ui/"
 cp releases/{prepared_content.py,make_portable.py,default-settings.ini,textures.py,hd_delta.py} "$source/releases/"
 cp releases/mac/install.py "$source/releases/mac/"
-echo "v$version" > "$source/version.txt"
+echo "$build_id" > "$source/version.txt"
 cp -R "$tc"/{SDL3,spirv-cross,ffmpeg} "$source/toolchain/"
 cp -R .venv/lib/python*/site-packages/{capstone,capstone-*.dist-info} "$source/vendor/"
 find "$source/vendor" -name '*.pyc' -delete
@@ -78,8 +84,9 @@ codesign -fs - "$bin/libSDL3.0.dylib"
 codesign -fs - "$app"
 codesign --verify --deep --strict "$app"
 .venv/bin/python dev/sh-bom/test_installer_region.py "$bin/Book"
+.venv/bin/python dev/sh-bom/test_mac_shaders.py "$bin/Book"
 env -i PATH=/no-python "$bin/python" -c 'import sys, subprocess, capstone, hd_delta; subprocess.run([sys.executable, "-c", "import tomllib, zipfile"],check=True); print("offline")' | grep -x offline
-name=Book-of-Memories-Mac-Setup-v$version.zip
+name=Book-of-Memories-Mac-Setup-$build_id.zip
 ditto -c -k --keepParent "$app" "$stage/$name"
 mv "$stage/$name" releases/out/
 (cd releases/out && shasum -a 256 "$name" > "$name.sha256")
