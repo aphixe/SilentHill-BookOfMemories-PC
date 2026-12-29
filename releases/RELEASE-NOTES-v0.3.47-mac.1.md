@@ -8,6 +8,6 @@ Download the **Mac Setup ZIP** below and extract it. You need Apple silicon, mac
 - Choose **Copy game files (portable)** for an independent folder or **Keep game files in Project Nativ** to save space. Linked files must stay in place.
 - Back up saves and use a separate test folder. Click **Install** and allow time for local compilation. Import the optional HD v3 ZIP under **Artwork** afterward.
 
-More testing is planned, especially for DLC detection and gameplay. [Share an issue](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/new) with your chip, macOS version, region, game version, DLC, storage choice, steps and exact error. Remove personal paths and never upload keys, licenses, firmware or game files.
+We've seen the Mac build run. One Windows player has reported a full playthrough, and we're looking for full playthrough reports on macOS. **Please report any major bugs, crashes, or progression blockers you find**, including during Expansion Pack setup or gameplay. We'll use those reports to reproduce issues and publish updates as fixes are ready. [Share an issue](https://github.com/aphixe/SilentHill-BookOfMemories-PC/issues/new) with your chip, macOS version, region, game version, DLC, storage choice, steps and exact error. Remove personal paths and never upload keys, licenses, firmware or game files.
 
 [Full Mac guide](https://github.com/aphixe/SilentHill-BookOfMemories-PC/blob/main/docs/MAC.md)
