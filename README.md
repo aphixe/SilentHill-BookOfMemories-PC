@@ -165,16 +165,20 @@ Under **F10 → Display**, leave **Aspect ratio** on **Auto** and **Picture fit*
 
 To add these controls to an existing installation, put the new Setup in your install folder beside **Game** and **Saves**. Open Setup, choose **Update this install**, and rebuild in the same folder using your game files and any update or DLC you already use. Setup preserves the saves and settings in that folder.
 
+## Prepare shaders on Windows and Linux
+
+Choose **Pre-build shaders & play** in the launcher to prepare Vulkan shaders and pipelines before play. The game starts automatically when the queue finishes. Use **PLAY** for regular launches. In Steam, use `--prebuild-shaders` for one launch, then restore `--play`.
+
 ## Install on a Steam Deck
 
 1. Switch to Desktop Mode, and copy your firmware file and game folder onto the Deck.
-2. Download `SilentHillBoM-Linux-Setup-<version>` from the Releases page.
+2. Download either the x86-64 AppImage or `SilentHillBoM-Linux-Setup-<version>` from the [latest release](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest). Both contain the same installer.
 3. Right-click the file, open **Properties > Permissions**, and turn on **Is executable**.
 4. Run it, choose your folders and press **Install**. Keep the Deck plugged in, because the build uses all its CPU cores.
 5. Press **Add to Steam** in the launcher. You can then start the game from your library in Gaming Mode, where the launcher
    works with the Deck's controls.
 
-The same file works on other 64-bit Linux systems. File pickers need `kdialog` or `zenity`, and otherwise you can type the
+The AppImage reopens the default installation in `~/.local/share/Silent Hill Book of Memories`. For a custom location, open the launcher in that folder. Both installers work on other x86-64 Linux systems. File pickers need `kdialog` or `zenity`, and otherwise you can type the
 paths. Saves work on both systems, so one Syncthing folder can keep a Windows PC and a Deck in step.
 
 ## The portable folder

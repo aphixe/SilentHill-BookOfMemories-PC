@@ -5999,7 +5999,7 @@ static void predict_pipe(ShaderEntry *vs, ShaderEntry *fs, const int32_t v[NPV])
 	if (*rc_slot(key ^ WTAG_P)) { rc.p_pp_warm++; return; }
 	GfxDraw d; draw_of_state(v, &d);
 	int null_fs = 0; SDL_GPUGraphicsPipelineCreateInfo ci; SDL_GPUColorTargetDescription ctd;
-	PipeEntry *p = calloc(1, sizeof *p); if (!p) return;
+	PipeEntry *p = calloc(1, sizeof *p); if (!p) { prep_job_done(0); return; }
 	pipe_create_info(&d, vs, fs, v[2], v[3], v[4], v[5], v[1], &null_fs, &ci, &ctd);
 	p->pending = 1; p->prebuilt = 1;
 	__atomic_add_fetch(&vs->wrefs, 1, __ATOMIC_ACQ_REL); __atomic_add_fetch(&fs->wrefs, 1, __ATOMIC_ACQ_REL);
@@ -6031,7 +6031,7 @@ static void predict_warm(uint32_t hash, int count_only) {   /* a program in the 
 		const int warm = *rc_slot(e->wkey ^ WTAG_S) != 0;
 		int need = !warm;   /* (or one of its predicted pipelines isn't warm) */
 		for (int st = 0; !need && rc.stand_vs && st < rc.npst; st++) need = !*rc_slot(pipe_warm_key(rc.stand_vs->wkey, e->wkey, rc.pst[st]) ^ WTAG_P);
-		if (!need) { usse_spirv_free(&sj.m); free(e); rc.p_warm++; rc.p_pp_warm += rc.stand_vs ? rc.npst : 0; continue; }
+		if (!need) { usse_spirv_free(&sj.m); free(e); prep_job_done(1); rc.p_warm++; rc.p_pp_warm += rc.stand_vs ? rc.npst : 0; continue; }
 		e->warm = 1; e->wrefs = 2; e->pred = 1;   /* (references: its build's, and this pass's while it queues pipelines; pred: no MSL file) */
 		if (warm) rc.p_warm++; else rc.p_sh++;
 		shader_enqueue(&sj, 2);   /* (warm already but with pipelines to make: the module again -- on Vulkan it costs nothing) */
@@ -6106,9 +6106,9 @@ static void prep_workers(int all) {   /* the card up: every worker on the warm-u
 	else if (!all && prep_reserve >= 0) { bq_low_cap = prep_reserve; prep_reserve = -1; }
 	pthread_mutex_unlock(&bq_m);
 }
-/* Explicit Mac launch. Count the same variant keys as the build pass,
- * including cache hits. No speculative pipeline states on Metal. */
-static int prep_full(void) { return prep_force() == 2 && predict_on() && !pipe_predict_on(); }
+/* Explicit launch. Count shader variants, cache hits and, on Vulkan,
+ * the stand-in vertex shader and predicted pipelines. */
+static int prep_full(void) { return prep_force() == 2 && predict_on(); }
 static void prep_index(void) {
     extern int window_active(void);
     if (!prep_full() || !window_active() || bq_workers <= 0) return;
@@ -6117,7 +6117,7 @@ static void prep_index(void) {
 }
 static void prep_start(void) {   /* the warm-up's builds begin: rc.w_need_sh shaders and rc.w_need_pp pipelines */
 	extern int window_active(void); extern int settings_int(const char *, int);
-	__atomic_store_n(&prep_total, rc.w_need_sh + rc.w_need_pp + prep_variants, __ATOMIC_RELEASE); prep_t0 = prep_rate_t = rc_us(); prep_first = 0; prep_rate_n = 0; prep_rate = 0;
+	__atomic_store_n(&prep_total, rc.w_need_sh + rc.w_need_pp + prep_variants * (1 + rc.npst) + (rc.npst != 0), __ATOMIC_RELEASE); prep_t0 = prep_rate_t = rc_us(); prep_first = 0; prep_rate_n = 0; prep_rate = 0;
 	__atomic_store_n(&prep_built, 0, __ATOMIC_RELAXED);
 	if (prep_full()) {
         fprintf(stderr, "    shader prep: %d total (%d predicted variants)\n", prep_total, prep_variants);
@@ -6180,7 +6180,15 @@ static void warm_recipes_done(void) {   /* the recipes' warm-up is queued: the p
 	warm_archive();
 	if (predict_on() && gxp_index_count()) {
 		rc.warm_phase = 6; rc.pred_at = 0; rc.pred_t0 = rc_us(); if (!prep_full()) pred_throttle(1);
-		if (pipe_predict_on()) { pred_states(); if (rc.npst) rc.stand_vs = stand_in_vs(); }
+		if (pipe_predict_on()) {
+            if (!prep_full()) pred_states();
+            if (rc.npst) rc.stand_vs = stand_in_vs();
+            if (prep_full() && rc.npst && !rc.stand_vs) {
+                prep_job_done(0);
+                __atomic_sub_fetch(&prep_total, prep_variants * rc.npst, __ATOMIC_RELEASE);
+                rc.npst = 0;
+            }
+        }
 	}
 	else rc.warm_phase = 5;
 }
@@ -6216,6 +6224,7 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
             continue;
         }
         rc.warm_at = 0;
+        if (pipe_predict_on() && prep_variants) pred_states();
         prep_start();
         if (rc.w_need_sh) rc.warm_phase = 3;
         else warm_recipes_done();
@@ -6255,11 +6264,12 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 		pthread_mutex_lock(&bq_m); const int queued = bq_low, game = bq_inflight - bq_low; pthread_mutex_unlock(&bq_m);
 		if (queued > 16 || game > 0) break;   /* (a few modules waiting at a time; none added while the game's own builds are in flight) */
 		if (rc.pred_at >= gxp_index_count()) { rc.warm_phase = 7; break; }
-		int prior = rc.p_warm, failed = rc.p_fail;
+		int prior = rc.p_pp_warm, failed = rc.p_fail;
         predict_warm(gxp_index_hash_at(rc.pred_at++), 0);
         if (prep_full()) {
-            for (; failed < rc.p_fail; ++failed) prep_job_done(0);
-            __atomic_add_fetch(&prep_built, rc.p_warm - prior, __ATOMIC_RELAXED);
+            for (; failed < rc.p_fail; ++failed)
+                for (int i = 0; i <= rc.npst; i++) prep_job_done(0);
+            __atomic_add_fetch(&prep_built, rc.p_pp_warm - prior, __ATOMIC_RELAXED);
         }
 	}
 	if (rc.warm_phase == 7) {

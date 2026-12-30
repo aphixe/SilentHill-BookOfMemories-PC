@@ -812,14 +812,20 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 	std::error_code texture_ec;
     if (fs::exists(root/"Textures"/"enabled",texture_ec) && fs::exists(root/"Textures"/"Current"/"ready",texture_ec))
         env.push_back({"BOM_TEXTURES","../Textures/Current"});
-#ifdef __APPLE__
     if (prebuild) {
         // Applied last by apply_env, overriding the pack default only for this launch.
         env.emplace_back("RECOMP_SHADER_PREDICT", "1");
         env.emplace_back("RECOMP_SHADER_PREP", "2");
         env.emplace_back("RECOMP_SHADER_LOADER", "1");
+#ifdef __APPLE__
         env.emplace_back("RECOMP_PIPE_PREDICT", "0");
+#else
+        // Vulkan compiles when creating pipelines. Use the most frequent recorded state.
+        env.emplace_back("RECOMP_PIPE_PREDICT", "1");
+        env.emplace_back("RECOMP_PIPE_PREDICT_N", "1");
+#endif
     }
+#ifdef __APPLE__
     if (uses_library_files(root)) env.emplace_back("RECOMP_LINKED_CONTENT", "1");
     const auto icon = P(plat::exe_path()) / "Contents/Resources/AppIcon.png";
     std::error_code icon_ec;
@@ -935,8 +941,8 @@ int app_command_line(int argc, char **argv) {
 		auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
 		if (a == "--root") root = next();
 		else if (a == "--install") install = true;
-#ifdef __APPLE__
         else if (a == "--prebuild-shaders") g_auto_play = g_auto_prebuild = true;
+#ifdef __APPLE__
         else if (a == "--link-library") g_link_library = true;
 #endif
 		else if (a == "--play") g_auto_play = true;
@@ -1735,12 +1741,10 @@ static void page_play() {
 	if (!running && !g_play_focused) { ImGui::SetKeyboardFocusHere(); g_play_focused = true; }   // (the controller starts on PLAY)
 	bool launch = accent_button(running ? "Running..." : "PLAY", ImVec2(-1, px(64)), !running);
     bool prebuild = false;
-#ifdef __APPLE__
     ImGui::BeginDisabled(running || g_game_build != APP_VERSION);
     prebuild = ImGui::Button("Pre-build shaders & play", ImVec2(-1, px(40)));
     ImGui::EndDisabled();
     dim(g_game_build != APP_VERSION ? "Update this install once to enable shader preparation." : "Waits for known and predicted shaders before play. The first run may take several minutes.");
-#endif
     if (launch || prebuild) {
 		std::string err;
 		if (play(g_root, &err, nullptr, prebuild)) { set_status(""); g_finished_banner = false; plat::window_minimize(); }
