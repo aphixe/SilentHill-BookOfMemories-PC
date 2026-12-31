@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Publish a finished build from the temporary build folder into <target>/Game.
 Standalone installs contain their own game files. Linked Mac installs retain links to the player's source files.
-Firmware, licences and generated code are not kept. Saves and settings already there stay."""
+Linux keeps generated sources and object files for updates. Original firmware and licences are not cached. Saves and settings already there stay."""
 import os, shutil, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -95,6 +95,9 @@ if stamp.is_file():
 else:
     installed_stamp.unlink(missing_ok=True)
 
-# the library held the firmware, the licence and the generated code: none of it stays
+# Preserve the compiler cache separately before discarding the import workspace.
+if sys.platform.startswith("linux") and os.environ.get("BOOK_INCREMENTAL"):
+    import linux_update
+    linux_update.save(Path(target), g)
 vitarecomp.remove_tree(vitarecomp.DUMP)
 print("portable folder ready:", target)

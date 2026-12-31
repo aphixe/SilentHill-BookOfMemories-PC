@@ -667,7 +667,10 @@ static void install_thread(Job *jp, Footer f) {
 #endif
 	std::string py = tools.python, driver = S(source / "pipeline" / "vitarecomp.py");
     const auto scripts = source / "releases";
-    const auto title = base_title(j.game);
+#ifdef __linux__
+    env.emplace_back("BOOK_INCREMENTAL", "1");
+#endif
+    const auto title = j.game.empty() ? std::string() : base_title(j.game);
 #ifndef __APPLE__
 	int compiled = 0;
 #endif
@@ -699,6 +702,14 @@ static void install_thread(Job *jp, Footer f) {
 	};
 	auto step = [&](Step s) { j.step = s; j.part = -1; };
 
+#ifdef __linux__
+    if (j.game.empty()) {
+        step(S_COMPILE);
+        if (!tool({py, S(scripts / "linux_update.py"), S(j.target)}, "Quick update")) return;
+        step(S_FINISH);
+    } else
+#endif
+    {
     step(S_FIRMWARE);
 #ifdef __APPLE__
     auto adapter = S(scripts / "mac/install.py");
@@ -727,6 +738,7 @@ static void install_thread(Job *jp, Footer f) {
 	if (!tool({py, driver, "build", title}, "Compiling the game")) return;
 	step(S_FINISH);
 	if (!tool({py, S(scripts / "make_portable.py"), S(destination), title}, "Making the installation folder")) return;
+    }
 
 #ifdef __APPLE__
     if (!tool({py, adapter, "publish", S(j.target), exe, storage}, "Installing the app bundle")) return;
@@ -1009,6 +1021,13 @@ int app_command_line(int argc, char **argv) {
         }
 #else
         if (!read_footer(exe,&f)) return 2;
+#ifdef __linux__
+        if (game.empty() && !target.empty() && installed_at(P(target)) && firmware.empty() && extras.patch.empty() && extras.dlc.empty()) {
+            start_install(P(target), "", "", {}, false, f);
+            g_job->thread.join();
+            return g_job->done ? 0 : 1;
+        }
+#endif
 #endif
         Check required_firmware = check_firmware(firmware);
         if (!required_firmware.ok) {
@@ -1308,6 +1327,21 @@ static void page_setup() {
 	}
 	{
 #ifndef __APPLE__
+#ifdef __linux__
+        if (g_has_payload && installed_at(P(g_target))) {
+            std::error_code err;
+            if (fs::is_regular_file(P(g_target) / ".book-build" / "manifest.json", err)) {
+                if (accent_button("Quick update", ImVec2(-1, px(44)), true)) {
+                    g_root = P(g_target);
+                    g_finished_banner = false;
+                    start_install(g_root, "", "", {}, false, g_footer);
+                    g_page = P_PROGRESS;
+                    return;
+                }
+                dim("Reuse compiled game files and keep your DLC, textures and saves. Use full setup below to change game content.");
+            } else dim("This install needs one full rebuild to enable quick updates. Select your firmware, game, update and DLC below.");
+        }
+#endif
         begin_card("optional_artwork");
         heading("Optional HD textures v3");
         dim("US and Europe 1.00 / 1.01, with or without DLC. The expansion requires regional update 1.01.");
@@ -1730,7 +1764,7 @@ static void page_play() {
 #ifdef __APPLE__
         dim("Rebuild in this portable folder using the new Mac build. Your saves and settings stay here.");
 #else
-		dim("Build the game in this folder to get the new Display options. Your saves and settings stay.");
+		dim("Choose this folder in Setup to update. Your saves and settings stay.");
 #endif
 		ImGui::BeginDisabled(running);
 		if (ImGui::Button("Update this install")) show_setup();

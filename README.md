@@ -2,7 +2,7 @@
 
 An unofficial native port for Windows, Linux, Steam Deck and Apple silicon Macs, built with [Project Nativ](https://github.com/TheLostPantheon/nativ). Setup compiles the game locally from your own copy. No game files, firmware or licenses are included.
 
-[Windows and Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
+[Windows download](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.48) · [Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
 
 ## What experimental and test builds mean
 
@@ -170,6 +170,8 @@ To add these controls to an existing installation, put the new Setup in your ins
 Choose **Pre-build shaders & play** in the launcher to prepare Vulkan shaders and pipelines before play. The game starts automatically when the queue finishes. Use **PLAY** for regular launches. In Steam, use `--prebuild-shaders` for one launch, then restore `--play`.
 
 ## Install on a Steam Deck
+
+[Linux Quick update instructions](releases/RELEASE-NOTES-v0.3.49.md) · Builds made before v0.3.49 need one full setup to enable incremental updates.
 
 1. Switch to Desktop Mode, and copy your firmware file and game folder onto the Deck.
 2. Download either the x86-64 AppImage or `SilentHillBoM-Linux-Setup-<version>` from the [latest release](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest). Both contain the same installer.

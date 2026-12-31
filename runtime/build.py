@@ -107,6 +107,13 @@ def made_from(paths):
     out = []
     for p in paths:
         try:
+            if sys.platform.startswith("linux") and os.environ.get("BOOK_INCREMENTAL"):
+                with open(p, "rb") as f:
+                    h = hashlib.sha256()
+                    for chunk in iter(lambda: f.read(1048576), b""):
+                        h.update(chunk)
+                out.append(f"{os.path.relpath(p, ROOT)}\t{h.hexdigest()}")
+                continue
             st = os.stat(p); out.append(f"{p}\t{st.st_mtime_ns}\t{st.st_size}")
         except OSError:
             out.append(f"{p}\t-")
