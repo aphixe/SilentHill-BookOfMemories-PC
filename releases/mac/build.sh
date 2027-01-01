@@ -26,8 +26,7 @@ versions = [tuple(map(int,m.groups())) for f in Path("releases").glob("RELEASE-N
 print(".".join(map(str, max(versions))))
 PYVER
 )
-build_id="v$version"
-if [[ "$version" == 0.3.47 ]]; then build_id="$build_id-mac.5"; fi
+build_id="v${version}-mac.1"
 mkdir -p releases/out
 stage=$(mktemp -d "$PWD/releases/out/setup.XXXXXX")
 clang -std=c11 -Wall -Wextra -Werror dev/sh-bom/test_mac_adaptive.c -o "$stage/test_mac_adaptive"

@@ -2,7 +2,7 @@
 
 An unofficial native port for Windows, Linux, Steam Deck and Apple silicon Macs, built with [Project Nativ](https://github.com/TheLostPantheon/nativ). Setup compiles the game locally from your own copy. No game files, firmware or licenses are included.
 
-[Windows download](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.50) · [Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
+[Windows download](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.50) · [Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest) · [Mac download (experimental)](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.50) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
 
 ## What experimental and test builds mean
 
@@ -10,15 +10,15 @@ We've seen these builds run. We're asking players to look for major bugs, crashe
 
 ## Apple silicon Mac
 
-[![Apple silicon Mac experimental build out now](assets/mac-experimental.png)](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5)
+[![Apple silicon Mac experimental build out now](assets/mac-experimental.png)](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.50)
 
-**Mac Build 5** improves frame pacing in Native mode, loads HD textures in the background and adds **Pre-build shaders & play**. For puzzles, hold **LB/L1**, aim with either stick, hold **A/Cross** to drag and release it to drop. Switching sticks keeps one front cursor.
+**Mac v0.3.50-mac.1** adds experimental camera controls, enemy targeting and the 16:10 cabinet fix. For puzzles, hold **LB/L1**, aim with either stick, hold **A/Cross** to drag and release it to drop. Switching sticks keeps one front cursor.
 
 **Already installed?** Back up your saves, replace the app beside `Game`, then choose **Update this install** for a one-time rebuild. Keep the same region, patch, DLC and storage options. [Mac update guide](docs/MAC.md)
 
 **Use [Project Nativ for Mac](https://github.com/TheLostPantheon/nativ) first.** Complete setup and decryption there for your own firmware, game and any matching update or DLC. Have your matching base game license ready. Our installer reads the prepared files.
 
-1. [Download the experimental Mac build](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5), extract the ZIP and open **Book of Memories.app**. You need macOS 13 or later, Apple Command Line Tools and at least 10 GB free. The app is ad-hoc signed and has no Apple notarization.
+1. [Download the experimental Mac build](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.50), extract the ZIP and open **Book of Memories.app**. You need macOS 13 or later, Apple Command Line Tools and at least 10 GB free. The app is ad-hoc signed and has no Apple notarization.
 2. Check the automatic scan. Use **Rescan Project Nativ library** or **Browse** for missing folders. Choose US or Europe, v1.00 or v1.01. The Expansion Pack requires the matching v1.01 update.
 3. Choose a separate test folder and click **Install**. **Copy game files (portable)** keeps an independent copy. **Keep game files in Project Nativ** saves space and requires the source files to stay in place.
 

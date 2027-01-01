@@ -1,4 +1,6 @@
-# Book of Memories v0.3.50 for Windows and Linux
+# Book of Memories v0.3.50 for Windows, Linux and macOS
+
+[Windows setup](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/download/v0.3.50/SilentHillBoM-PC-Setup-v0.3.50.exe) · [Linux AppImage](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/download/v0.3.50/SilentHillBoM-v0.3.50-x86_64.AppImage) · [Linux standalone](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/download/v0.3.50/SilentHillBoM-Linux-Setup-v0.3.50) · [Mac setup (Apple Silicon, experimental)](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/download/v0.3.50/Book-of-Memories-Mac-Setup-v0.3.50-mac.1.zip)
 
 ## Experimental camera and lock-on (#20)
 
@@ -18,5 +20,6 @@ Back up your Saves folder and close the game first. Use your own game and firmwa
 
 - **Windows** — Download SilentHillBoM-PC-Setup-v0.3.50.exe. Run it beside your existing Game and Saves folders, choose **Update this install** and rebuild.
 - **Linux and Steam Deck** — Choose the AppImage or standalone Linux setup, mark it executable and select your existing installation. **Use full setup for this release.** The new targeting hooks require regenerating game code, so a v0.3.49 Quick update cache is incompatible.
+- **Mac (experimental v0.3.50-mac.1)** — Extract the ZIP and open **Book of Memories.app**. Requires Apple Silicon, macOS 13 or later and Apple Command Line Tools. The app is ad-hoc signed and has no Apple notarization. For an existing installation, replace the app beside Game, choose **Update this install** and run a full rebuild with the same storage options. [Mac setup guide](https://github.com/aphixe/SilentHill-BookOfMemories-PC/blob/codex/macos/docs/MAC.md)
 
-This release updates the standard PC game. VR and Mac builds remain separate.
+VR builds remain separate.
