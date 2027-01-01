@@ -135,7 +135,15 @@ tools, the firmware and everything else it no longer needs.
 
 ## Windows VR preview
 
-VR is in public testing. The floating stereo screen, grip controls, depth settings, touch cursor, and **F10** menu have been tested on a **Meta Quest 3 with Virtual Desktop**. The preview requires Windows and the US edition of the game updated to v1.01 (`PCSE00011`). [Download the VR preview](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.44-vr.1)
+**[Download Windows VR Setup v0.3.50-vr.1](https://media.githubusercontent.com/media/aphixe/SilentHill-BookOfMemories-PC/480d69c3b27d8b800a3f25fccf046cf0378f9b9b/downloads/SilentHillBoM-PC-Setup-v0.3.50-vr.1.exe)** (184 MiB) · [SHA-256 checksum](https://raw.githubusercontent.com/aphixe/SilentHill-BookOfMemories-PC/480d69c3b27d8b800a3f25fccf046cf0378f9b9b/downloads/SilentHillBoM-PC-Setup-v0.3.50-vr.1.exe.sha256)
+
+This experimental preview requires Windows and the US edition updated to v1.01 (`PCSE00011`). Back up your saves before updating. The floating stereo screen, grip controls, depth settings, touch cursor and F10 menu have been tested on Quest 3 with Virtual Desktop. The new camera and targeting features have been tested with simulated headset input. Feedback on comfort and ring alignment is welcome.
+
+- **Camera** — Press **F3** to switch between the default overhead view and third person. Head tracking works in both views. Open **F10 → Controls → Experimental camera and targeting** to adjust camera distance, switch to **Over the shoulder** or enable **Fade blocking walls**.
+- **Targeting** — Enable **Enemy lock and ring** with the standard touch layout. Tap **R3**, **Tab** or **middle-click** to lock onto the nearest eligible enemy. Tap again to cycle or hold for 0.4 seconds to release. Move sideways to strafe around the marked enemy. A closer enemy won't take the lock.
+- **Camera follow** — Enable **Follow locked enemy** to turn the third-person camera toward your target. Pan with the right stick or mouse to override it temporarily. Leave this off if automatic turns feel uncomfortable.
+
+This build also fixes the 16:10 picture squeeze when searching cabinets and keeps the journal aligned with the centered HUD.
 
 ### Quest 3 with Virtual Desktop
 
