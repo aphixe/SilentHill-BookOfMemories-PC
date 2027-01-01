@@ -248,59 +248,7 @@ static void sh_apply_attributes(void) {
 	}
 }
 
-/* CGameView update, after the room camera has finished and before
- * restoring s16 (frame time) and r8 (view). Only follow the local player
- * in the normal overhead view. Leave scripted shots and other actors alone. */
-void recomp_ihook_sh_view(Cpu *c, int reg) {
-	extern int window_book_camera(float *, float *, float *, float *, int *);
-	static uint32_t owner;
-	static float heading, pitch;
-	uint32_t view = c->r[8], player = cheats.player ? RD32(cheats.player) : 0;
-	if (!view || !player || RD32(view + 0x98c) != player) { owner = 0; return; }
-	float normal[3];
-	memcpy(normal, G(view + 0x1c), sizeof normal);
-	if (!(normal[0] > 0.90f && normal[0] < 1.01f && fabsf(normal[1] - 0.785398f) < 0.05f)) return;
-	float look[5];
-	if (book_vr_look(look)) {
-		float pos[3];
-		memcpy(pos, G(view + 4), sizeof pos);
-		const float s = sinf(normal[1]), co = cosf(normal[1]);
-		pos[0] += look[2] * co + look[4] * s;
-		pos[1] += look[3];
-		pos[2] += look[4] * co - look[2] * s;
-		normal[0] = fminf(1.30f, fmaxf(0.48f, normal[0] - look[1]));
-		normal[1] += look[0];
-		memcpy(G(view + 4), pos, sizeof pos);
-		memcpy(G(view + 0x94), pos, sizeof pos);
-		memcpy(G(view + 0x1c), normal, sizeof normal);
-		owner = 0;
-		return;
-	}
-	float dx, dy, ax, ay;
-	int reset;
-	if (!window_book_camera(&dx, &dy, &ax, &ay, &reset)) { owner = 0; return; }
-	if (owner != player || reset) {
-		owner = player;
-		memcpy(&heading, G(player + 0xa8), sizeof heading);
-		if (!isfinite(heading)) heading = normal[1];
-		pitch = 0.30f;
-		dx = dy = 0;
-	}
-	float dt = c->vfp.f[16];
-	if (!(dt >= 0 && dt <= 0.1f)) dt = 0;
-	heading = remainderf(heading + ax * dt * 2.6f + dx * 0.003f, 6.2831853f);
-	pitch = fminf(0.85f, fmaxf(0.12f, pitch + ay * dt * 1.55f + dy * 0.003f));
-	float pos[3], distance = 9.0f, planar = cosf(pitch) * distance;
-	memcpy(pos, G(player + 0x8c), sizeof pos);
-	pos[0] -= sinf(heading) * planar;
-	pos[1] += 2.6f + sinf(pitch) * distance;
-	pos[2] -= cosf(heading) * planar;
-	float rotation[] = { pitch, heading, 0 };
-	memcpy(G(view + 4), pos, sizeof pos);
-	memcpy(G(view + 0x94), pos, sizeof pos);
-	memcpy(G(view + 0x1c), rotation, sizeof rotation);
-}
-
+#include "book_camera.h"
 #include "book_shop.h"
 #include "spatial.h"
 #include "combat.h"

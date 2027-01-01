@@ -562,7 +562,8 @@ static void start_install(const fs::path &target, const std::string &firmware, c
 // ---- launching
 static plat::Game *g_game;
 static bool g_running_book_vr;
-static std::string read_launch(const fs::path &root, std::vector<std::string> &args, plat::Env &env) {
+static bool g_auto_prebuild;
+static std::string read_launch(const fs::path &root, std::vector<std::string> &args, plat::Env &env, bool prebuild) {
 	std::ifstream in(root / "Game" / "launch.cfg");
 	std::string line, exe;
 	while (std::getline(in, line)) {
@@ -576,6 +577,13 @@ static std::string read_launch(const fs::path &root, std::vector<std::string> &a
 	std::error_code texture_ec;
     if (fs::exists(root/"Textures"/"enabled",texture_ec) && fs::exists(root/"Textures"/"Current"/"ready",texture_ec))
         env.push_back({"BOM_TEXTURES","../Textures/Current"});
+    if (prebuild) {
+        env.emplace_back("RECOMP_SHADER_PREDICT", "1");
+        env.emplace_back("RECOMP_SHADER_PREP", "2");
+        env.emplace_back("RECOMP_SHADER_LOADER", "1");
+        env.emplace_back("RECOMP_PIPE_PREDICT", "1");
+        env.emplace_back("RECOMP_PIPE_PREDICT_N", "1");
+    }
     return exe;
 }
 static bool g_god_mode, g_durability, g_lock_karma, g_custom_karma;
@@ -604,10 +612,10 @@ static BookVrLaunch read_book_vr_launch(const fs::path &root) {
 	return {};
 }
 static bool play(const fs::path &root, std::string *err, rooms::Room *session=nullptr,
-                 const BookVrLaunch &vr={}, const char *vr_runtime="virtual-desktop", bool copy_save=false) {
+                 const BookVrLaunch &vr={}, const char *vr_runtime="virtual-desktop", bool copy_save=false, bool prebuild=false) {
 	std::vector<std::string> args;
 	plat::Env env;
-	std::string exe = read_launch(root, args, env);
+	std::string exe = read_launch(root, args, env, prebuild);
 	if (exe.empty()) { *err = "The Game folder is incomplete. Run setup again."; return false; }
 	std::error_code ec;
 	fs::create_directories(root / "Saves", ec);
@@ -704,7 +712,8 @@ int app_command_line(int argc, char **argv) {
 		auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
 		if (a == "--root") root = next();
 		else if (a == "--install") install = true;
-		else if (a == "--play") g_auto_play = true;
+		else if (a == "--prebuild-shaders") g_auto_play = g_auto_prebuild = true;
+        else if (a == "--play") g_auto_play = true;
 		else if (a == "--target") target = next();
 		else if (a == "--firmware") firmware = next();
 		else if (a == "--game") game = next();
@@ -726,7 +735,7 @@ int app_command_line(int argc, char **argv) {
 		// (where the platform can, straight into the game with no window of ours: what a Steam entry wants)
 		std::vector<std::string> args;
 		plat::Env env;
-		std::string exe = read_launch(P(root), args, env);
+		std::string exe = read_launch(P(root), args, env, g_auto_prebuild);
 		fs::path game = P(root) / "Game";
 		std::error_code ec;
 		fs::create_directories(P(root) / "Saves", ec);
@@ -1219,9 +1228,9 @@ static void multiplayer_panel(){
         else {set_status(""); code[0]=0;}
     }
 }
-static void play_from_launcher(bool copy_save = false) {
+static void play_from_launcher(bool copy_save = false, bool prebuild = false) {
 	std::string err;
-	if (play(g_root, &err, nullptr, g_play_vr ? g_book_vr : BookVrLaunch{}, vr_runtime_ids[g_vr_runtime], copy_save)) {
+	if (play(g_root, &err, nullptr, g_play_vr ? g_book_vr : BookVrLaunch{}, vr_runtime_ids[g_vr_runtime], copy_save, prebuild)) {
 		set_status("");
 		g_finished_banner = false;
 		plat::window_minimize();
@@ -1250,7 +1259,11 @@ static void page_play() {
 	if (!running && !g_play_focused) { ImGui::SetKeyboardFocusHere(); g_play_focused = true; }   // (the controller starts on PLAY)
 	if (accent_button(running ? "Running..." : "PLAY", ImVec2(-1, px(64)), !running)) {
 		play_from_launcher();
-	}
+    }
+    ImGui::BeginDisabled(running || g_game_build != APP_VERSION);
+    if (ImGui::Button("Pre-build shaders & play", ImVec2(-1, px(40)))) play_from_launcher(false, true);
+    ImGui::EndDisabled();
+    dim("Prepares shaders for the selected mode. The first run may take several minutes.");
 	ImGui::Spacing();
 	ImGui::BeginDisabled(running);
 	if (g_book_vr) {
@@ -1285,7 +1298,7 @@ static void page_play() {
 	ImGui::Checkbox("Third-person camera (experimental)", &g_third_person);
 	if (g_third_person) {
 		dim("Look with the mouse, right stick or I/J/K/L. Home recenters.");
-		dim("Walls may block the view. Press F3 to switch cameras.");
+		dim("F3 switches views. F10 > Controls adjusts distance, wall fading and targeting.");
 	}
 	if (ImGui::CollapsingHeader("Cheats")) {
 		ImGui::Checkbox("God mode (1 HP minimum)", &g_god_mode);
@@ -1419,7 +1432,7 @@ void app_frame() {
 	if (g_auto_play && g_page == P_PLAY) {
 		g_auto_play = false;
 		std::string err;
-		if (play(g_root, &err)) plat::window_minimize(); else set_status(err, true);
+		if (play(g_root, &err, nullptr, {}, "virtual-desktop", false, g_auto_prebuild)) plat::window_minimize(); else set_status(err, true);
 	}
 	if (g_game) {
 		int code = 0;

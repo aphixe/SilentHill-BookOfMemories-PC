@@ -41,11 +41,11 @@ static float window_aspect_widen(void) { return 1; }
 static int overlay_is_open(void) { return 0; }
 static int overlay_dialog_active(void) { return 0; }
 """
-source += extract(window, "float window_book_vertical_projection(void) {", "/* the mouse (window points)")
+source += extract(window, "float window_book_vertical_projection(void) {", "/* Only copy camera-relative coordinates")
 source += extract(window, "static int book_in_play(", "int window_book_custom_hud(")
 source += extract(gpu, "static float book_hud_y =", "static void hud_note_present(")
 source += "static int display_pstv_active(void) {return 0;}\n"
-source += extract(window, "static uint64_t book_bag_frame;", "static int book_in_play(")
+source += extract(window, "void window_book_bag_drawn(", "static int book_in_play(")
 source += extract(window, "static int book_bag_slots(", "/* Guest touch coordinates.")
 source += r"""
 static void check_rect(int width, int height, int top) {
@@ -103,6 +103,24 @@ int main(void) {
             assert(abs(gfx_gpu_book_hud_touch_y(1600,shown)-y)<=1);
         }
     }
+    // A paused world still has a live backpack. Keep the room at 800
+    // and the HUD centered, without enabling shortcuts during the pause.
+    book_view_frame=42;
+    window_book_bag_drawn(5);
+    check_rect(1280,800,0);
+    assert(window_book_hud_projection()==.9f && !book_bag_slots());
+    window_book_bag_drawn(1);
+    check_rect(1920,1200,0);
+    mode=1;
+    assert(window_book_hud_projection()==window_book_vertical_projection());
+    mode=2;
+    book_bag_frame=(97ULL<<4)|5;
+    check_rect(1280,800,40);
+    assert(window_book_hud_projection()==1);
+    window_book_page(256);
+    check_rect(1280,800,0);
+    window_book_page(0);
+    book_view_frame=99;
     mode=1;
     gfx_gpu_book_hud_scale(window_book_hud_projection());
     assert(!book_hud_centered && book_hud_y==window_book_vertical_projection());

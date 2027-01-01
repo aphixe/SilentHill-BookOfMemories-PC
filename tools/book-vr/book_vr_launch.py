@@ -203,6 +203,8 @@ def launch(install, runtime="virtual-desktop", copy_save=False):
             display.write_text("1280x720\n", encoding="ascii")
         env = dict(os.environ)
         env.update(options)
+        if env.get("RECOMP_SHADER_PREP") == "2":
+            env["RECOMP_SHADER_PREDICT"] = "1"
         # SteamVR and isolated save tests have their own working directories.
         textures = install / "Textures"
         env.pop("BOM_TEXTURES", None)

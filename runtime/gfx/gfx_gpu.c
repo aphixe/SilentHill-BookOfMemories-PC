@@ -683,6 +683,12 @@ static struct WarmDone { uint64_t key; int kind; } *warm_dones; static int nwarm
 static struct WarmRel { ShaderEntry *e; SDL_GPUGraphicsPipeline *pipe; } *warm_rels; static int nwarm_rels, warm_rels_cap;
 static int warm_record;   /* warm.txt is open: every build that works goes into it (the OS's shader cache has it from then on) */
 static uint32_t prep_built;   /* the warm-up's builds finished, shaders and pipelines (any thread: the shader prep card's progress, below) */
+static int prep_variants, prep_failed;
+static void prep_job_done(int ok) {
+    if (!ok) __atomic_add_fetch(&prep_failed, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&prep_built, 1, __ATOMIC_RELAXED);
+}
+
 static void warm_done(uint64_t key, int kind, int ok) {   /* any thread: a build that worked, for warm.txt */
 	if (!ok || !key || !__atomic_load_n(&warm_record, __ATOMIC_RELAXED)) return;
 	pthread_mutex_lock(&warm_m);
@@ -709,7 +715,7 @@ static void shader_build(ShaderJob *j) {   /* the MSL and the compile, on the re
 	__atomic_store_n(&e->pending, 0, __ATOMIC_RELEASE);
 	bq_release();
 	warm_done(e->wkey, 's', e->ok);
-	if (e->warm) { __atomic_add_fetch(&prep_built, 1, __ATOMIC_RELAXED); warm_unref(e); }
+	if (e->warm) { prep_job_done(e->ok); warm_unref(e); }
 }
 static void pipeline_build(PipeJob *j);   /* (with the pipelines, below) */
 static void view_variant_build(ViewJob *j);   /* (with the views, below) */
@@ -861,7 +867,7 @@ static struct {
 	uint32_t (*preg)[2]; int npreg, preg_at, preg_cap;   /* registered programs no recipe names, for predict_registered: address and content hash */
 	uint64_t burst_t0, t_render; int burst, regs, built_sh, built_pp, have, skipped, stale, built_pred;   /* a burst: the work a level's registrations started (built_pred: predict_registered's) */
 	int used_sh, used_pp, verified, differ, recorded, too_many_sa, p_missed;
-	int warm_phase, warm_at, warm_fd, w_keyed, w_missing, w_built, w_fail, w_sh, w_pp, w_need_sh, w_need_pp; uint32_t scratch[2]; uint64_t warm_t0, t_warm;   /* the warm-up (recipes_warm): phase 0 off, 1 waiting for the program index, 2 keys, 3 builds, 4 queued, 6 predicted shaders (predict_warm), 7 their builds queued, 5 done */
+	int warm_phase, warm_at, warm_fd, w_keyed, w_missing, w_built, w_fail, w_sh, w_pp, w_need_sh, w_need_pp; uint32_t scratch[2]; uint64_t warm_t0, t_warm;   /* the warm-up (recipes_warm): phase 0 off, 1 waiting for the program index, 2 keys, 3 builds, 4 queued, 6 predicted shaders (predict_warm), 7 their builds queued, 8 counting variants, 5 done */
 	int pred_at, p_frag, p_sh, p_warm, p_recorded, p_fail; uint64_t pred_t0;   /* the predicted shaders' pass */
 	int32_t pst[8][26]; int npst, p_pp, p_pp_warm; ShaderEntry *stand_vs;   /* predicted pipelines (pipe_predict_on): their states (pred_states) and stand-in vertex shader */
 } rc = { .fd = -1, .warm_fd = -1 };
@@ -1666,6 +1672,7 @@ typedef struct {
 	uint16_t bx0, by0, bx1, by1;  /* the box (guest pixels, end exclusive) the GPU has changed since guest memory last held all of it:
 	                               * draws add their region (box_add), an upload or download empties it, a whole-texture write fills
 	                               * it. Outside it guest memory is as new as the GPU texture, or newer (box_misses) */
+	int book_page;
 } TargetEntry;
 static void box_none(TargetEntry *e) { e->bx0 = e->by0 = e->bx1 = e->by1 = 0; }
 static void box_all(TargetEntry *e) { e->bx0 = e->by0 = 0; e->bx1 = (uint16_t)e->width; e->by1 = (uint16_t)e->height; }
@@ -2301,7 +2308,7 @@ static void pipeline_build(PipeJob *j) {
 	if (!j->ci.vertex_shader || !j->ci.fragment_shader) {   /* a shader that failed to compile: no pipeline -- its draws are dropped at the flush */
 		fprintf(stderr, "    gpu: pipeline %#x/%#x: a shader failed to build\n", j->vprog, j->fprog);
 		j->p->pipe = 0; __atomic_store_n(&j->p->pending, 0, __ATOMIC_RELEASE);
-		if (j->warm) { warm_unref(j->vse); warm_unref(j->fse); free(j->p); }
+		if (j->warm) { prep_job_done(0); warm_unref(j->vse); warm_unref(j->fse); free(j->p); }
 		return;
 	}
 	uint64_t tpb0 = us_now();
@@ -2320,7 +2327,7 @@ static void pipeline_build(PipeJob *j) {
 	j->p->pipe = pp;
 	__atomic_store_n(&j->p->pending, 0, __ATOMIC_RELEASE);
 	warm_done(j->wkey, 'p', pp != 0);
-	if (j->warm) __atomic_add_fetch(&prep_built, 1, __ATOMIC_RELAXED);
+	if (j->warm) prep_job_done(pp != 0);
 	if (j->warm) { if (pp) warm_release(0, pp); warm_unref(j->vse); warm_unref(j->fse); free(j->p); }   /* (its shaders' last reference releases them) */
 }
 static int pipeline_pending(const PipeEntry *p) { return p && __atomic_load_n(&p->pending, __ATOMIC_ACQUIRE); }
@@ -2917,10 +2924,14 @@ static int book_custom;
 extern int window_book_custom_hud(void);
 static float book_hud_y = 1.0f;
 static int book_hud_centered;
+static int book_layers, book_edge;
+extern int window_book_layers(void);
+extern void window_book_page(int alpha);
 typedef struct { float left, top, right, bottom, scale, offset; } BookHudRegion;
 static BookHudRegion book_hud_pending[128], book_hud_visible[128];
 static int book_hud_pending_count, book_hud_visible_count;
 void gfx_gpu_book_hud_scale(float scale) {
+	book_layers = window_book_layers();
 	book_custom = window_book_custom_hud();
 	if (book_custom) book_custom_layout = book_read_layout();
 	book_hud_y = scale;
@@ -3561,6 +3572,8 @@ void gfx_gpu_begin_scene(const GfxTarget *t) {
 	static int no_depth_only = -1; if (no_depth_only < 0) no_depth_only = getenv("RECOMP_GPU_NO_DEPTH_ONLY") != 0;   /* RECOMP_GPU_NO_DEPTH_ONLY=1: depth-only scenes on the software path, as before */
 	scene_entry = t->data ? get_target(t) : t->depth && t->ds_data && t->width && !no_depth_only ? scratch_target(t) : 0;
 	scene_first_draw = 1;
+    book_edge = 0;
+    if (scene_entry) scene_entry->book_page = 0;
 	scene_soft = !scene_entry;
 	scene_depth_entry = 0;
 #ifdef _WIN32
@@ -6036,7 +6049,7 @@ static void predict_pipe(ShaderEntry *vs, ShaderEntry *fs, const int32_t v[NPV])
 	if (*rc_slot(key ^ WTAG_P)) { rc.p_pp_warm++; return; }
 	GfxDraw d; draw_of_state(v, &d);
 	int null_fs = 0; SDL_GPUGraphicsPipelineCreateInfo ci; SDL_GPUColorTargetDescription ctd;
-	PipeEntry *p = calloc(1, sizeof *p); if (!p) return;
+	PipeEntry *p = calloc(1, sizeof *p); if (!p) { prep_job_done(0); return; }
 	pipe_create_info(&d, vs, fs, v[2], v[3], v[4], v[5], v[1], &null_fs, &ci, &ctd);
 	p->pending = 1; p->prebuilt = 1;
 	__atomic_add_fetch(&vs->wrefs, 1, __ATOMIC_ACQ_REL); __atomic_add_fetch(&fs->wrefs, 1, __ATOMIC_ACQ_REL);
@@ -6044,14 +6057,14 @@ static void predict_pipe(ShaderEntry *vs, ShaderEntry *fs, const int32_t v[NPV])
 	if (!build_enqueue(&bj)) pipeline_build(&bj.pj);
 	rc.p_pp++;
 }
-static void predict_warm(uint32_t hash) {   /* a program in the game's files: its predicted fragment shader (predict_on) built and released, unless warm already */
-	if (rc_prog(hash, 0)) { rc.p_recorded++; return; }   /* (a recipe names it: the warm-up built it as recorded) */
+static void predict_warm(uint32_t hash, int count_only) {   /* a program in the game's files: its predicted fragment shader (predict_on) built and released, unless warm already */
+	if (rc_prog(hash, 0)) { if (!count_only) rc.p_recorded++; return; }   /* (a recipe names it: the warm-up built it as recorded) */
 	uint32_t sz; const uint8_t *b = gxp_index_program(hash, &sz);
 	if (!b || sz > WARM_SCRATCH || !warm_scratch()) return;
 	memcpy(G(rc.scratch[0]), b, sz < 128 ? 128 : sz);
 	UsseProgram *prog = usse_decode_uncached(rc.scratch[0]);
 	if (!prog || usse_program_hash(prog) != hash || !usse_is_fragment(prog)) { usse_program_free(prog); return; }
-	rc.p_frag++;
+	if (!count_only) rc.p_frag++;
 	const UsseFragLayout *fl = usse_fragment_layout(prog);
 	UsseDraw d; memset(&d, 0, sizeof d); usse_setup_registers(prog, &d, 0, 0);   /* (its literals and dependent-sampler table: no uniform buffers) */
 	uint32_t sa[256]; for (int i = 0; i < 256; i++) sa[i] = d.sa_unit[i] ? d.sa_unit[i] - 1u : d.sa[i].u;   /* (gfx_gpu_draw's sa_for_smp) */
@@ -6059,15 +6072,16 @@ static void predict_warm(uint32_t hash) {   /* a program in the game's files: it
 	for (int k = 0; k < 3; k++) {   /* kind 0; and 1, 2 for a raw-word colour (usse_spirv_key keeps those) */
 		int kind = k; uint32_t c = cube; usse_spirv_key(prog, fl, sa, &kind, &c, 0);
 		if (kind != k) break;
+		if (count_only) { prep_variants++; continue; }
 		ShaderEntry *e = calloc(1, sizeof *e); ShaderJob sj;
-		if (!e) break;
+		if (!e) { rc.p_fail++; continue; }
 		e->addr = rc.scratch[0]; e->hash = hash; e->kind = kind; e->cube_mask = c; e->prebuilt = 1;   /* (prebuilt: no hitch log) */
 		e->pcf_unit = shadow_unit(rc.scratch[0], hash); e->pcf = e->pcf_unit >= 0 && shadow_filter_want() ? 16 : 0;
 		if (!shader_translate(e, prog, 0, fl, sa, 0, &sj)) { free(e); rc.p_fail++; continue; }
 		const int warm = *rc_slot(e->wkey ^ WTAG_S) != 0;
 		int need = !warm;   /* (or one of its predicted pipelines isn't warm) */
 		for (int st = 0; !need && rc.stand_vs && st < rc.npst; st++) need = !*rc_slot(pipe_warm_key(rc.stand_vs->wkey, e->wkey, rc.pst[st]) ^ WTAG_P);
-		if (!need) { usse_spirv_free(&sj.m); free(e); rc.p_warm++; rc.p_pp_warm += rc.stand_vs ? rc.npst : 0; continue; }
+		if (!need) { usse_spirv_free(&sj.m); free(e); prep_job_done(1); rc.p_warm++; rc.p_pp_warm += rc.stand_vs ? rc.npst : 0; continue; }
 		e->warm = 1; e->wrefs = 2; e->pred = 1;   /* (references: its build's, and this pass's while it queues pipelines; pred: no MSL file) */
 		if (warm) rc.p_warm++; else rc.p_sh++;
 		shader_enqueue(&sj, 2);   /* (warm already but with pipelines to make: the module again -- on Vulkan it costs nothing) */
@@ -6131,11 +6145,10 @@ void gfx_gpu_quit(void) {   /* the window closes (window.c: _exit, no atexit han
  * paused game doesn't present, so the window's loop steps the warm-up instead (gfx_gpu_shader_prep_tick: any pause,
  * the menu's too). Later starts find the OS's shader cache warm and finish under the limit: no card. An update's new
  * recipes, or an OS update that cleared the cache, bring it back for what's missing. Settings "shader_prep" 0: never;
- * RECOMP_SHADER_PREP=0 never, =1 always (the card's own test). The predicted shaders that follow the recipes aren't
- * waited for: they build behind the game as before. */
+ * RECOMP_SHADER_PREP=0 never, =1 always, =2 wait for the predicted Metal pass as well. */
 enum { PREP_OFF, PREP_MEASURE, PREP_QUIET, PREP_CARD, PREP_BACKGROUND, PREP_FINISHED };
 static int prep_state;   /* (under the renderer lock; read by the overlay without it) */
-static int prep_total, prep_reserve = -1, prep_said; static uint64_t prep_t0, prep_first, prep_rate_t; static uint32_t prep_rate_n; static double prep_rate;
+static int prep_total, prep_reserve = -1, prep_said; static uint64_t prep_t0, prep_first, prep_rate_t; static uint32_t prep_rate_n; static double prep_rate; static int prep_eta = -1;
 static int prep_force(void) { static int v = -2; if (v == -2) { const char *e = getenv("RECOMP_SHADER_PREP"); v = e && *e ? atoi(e) : -1; } return v; }
 static void prep_workers(int all) {   /* the card up: every worker on the warm-up; down: the reserve for draws back */
 	pthread_mutex_lock(&bq_m);
@@ -6143,26 +6156,42 @@ static void prep_workers(int all) {   /* the card up: every worker on the warm-u
 	else if (!all && prep_reserve >= 0) { bq_low_cap = prep_reserve; prep_reserve = -1; }
 	pthread_mutex_unlock(&bq_m);
 }
+/* Explicit launch. Count shader variants, cache hits and, on Vulkan,
+ * the stand-in vertex shader and predicted pipelines. */
+static int prep_full(void) { return prep_force() == 2 && predict_on(); }
+static void prep_index(void) {
+    extern int window_active(void);
+    if (!prep_full() || !window_active() || bq_workers <= 0) return;
+    prep_workers(1);
+    __atomic_store_n(&prep_state, PREP_CARD, __ATOMIC_RELEASE);
+}
 static void prep_start(void) {   /* the warm-up's builds begin: rc.w_need_sh shaders and rc.w_need_pp pipelines */
 	extern int window_active(void); extern int settings_int(const char *, int);
-	prep_total = rc.w_need_sh + rc.w_need_pp; prep_t0 = prep_rate_t = rc_us(); prep_first = 0; prep_rate_n = 0; prep_rate = 0;
+	__atomic_store_n(&prep_total, rc.w_need_sh + rc.w_need_pp + prep_variants * (1 + rc.npst) + (rc.npst != 0), __ATOMIC_RELEASE); prep_t0 = prep_rate_t = rc_us(); prep_first = 0; prep_rate_n = 0; prep_rate = 0;
 	__atomic_store_n(&prep_built, 0, __ATOMIC_RELAXED);
-	const int f = prep_force();
+	if (prep_full()) {
+        fprintf(stderr, "    shader prep: %d total (%d predicted variants)\n", prep_total, prep_variants);
+        prep_index();
+        return;
+    }
+    const int f = prep_force();
 	prep_state = f == 0 || !window_active() || bq_workers <= 0 || !gpu_async() || (f < 0 && !settings_int("shader_prep", 1)) ? PREP_OFF : PREP_MEASURE;
 }
 static void prep_finish(void) {   /* the recipes' builds are all done */
 	if (prep_state == PREP_OFF || prep_state == PREP_FINISHED) return;
-	if (prep_state != PREP_QUIET) fprintf(stderr, "    gpu: shader prep: %d builds in %.1f s%s\n", prep_total, (rc_us() - prep_t0) / 1e6, prep_state == PREP_BACKGROUND ? " (skipped: built behind the game)" : "");
+	if (prep_state != PREP_QUIET) fprintf(stderr, "    gpu: shader prep: %d jobs processed in %.1f s%s\n", prep_total, (rc_us() - prep_t0) / 1e6, prep_state == PREP_BACKGROUND ? " (skipped: built behind the game)" : "");
 	__atomic_store_n(&prep_state, prep_state == PREP_QUIET ? PREP_OFF : PREP_FINISHED, __ATOMIC_RELEASE);
 	prep_workers(0);
 }
 static void prep_update(void) {   /* each warm-up step: the rate, and whether to ask for the card */
+	if (!prep_total) return;
 	if (prep_state != PREP_MEASURE && prep_state != PREP_CARD && prep_state != PREP_BACKGROUND) return;
 	const uint64_t now = rc_us(); const uint32_t b = __atomic_load_n(&prep_built, __ATOMIC_RELAXED);
 	if (now - prep_rate_t >= 1000000) {   /* (the rate over the last second or so, smoothed: the card's speed, not the measuring's) */
 		const double r = (b - prep_rate_n) / ((now - prep_rate_t) / 1e6); prep_rate = prep_rate > 0 ? prep_rate * 0.7 + r * 0.3 : r; prep_rate_t = now; prep_rate_n = b;
 	}
-	if (prep_state != PREP_MEASURE) return;
+	if (prep_rate > 0) __atomic_store_n(&prep_eta, (int)((prep_total > (int)b ? prep_total - (int)b : 0) / prep_rate), __ATOMIC_RELAXED);
+    if (prep_state != PREP_MEASURE) return;
 	if (b && !prep_first) { prep_first = now; prep_rate_t = now; prep_rate_n = b; }
 	/* the rate from the first build done, not from the start: the first cold compiles take a while to come back (Uncharted's
 	 * cold start: none done at 2 s, all 268 at 5.2 s), and counted from the start they made a 5 s warm-up look endless */
@@ -6177,11 +6206,14 @@ static void prep_update(void) {   /* each warm-up step: the rate, and whether to
 }
 /* the overlay's view: 0 nothing to show, 1 the card, 2 skipped (building behind the game: the corner line), 3 just
  * finished after showing either (once); done / total builds, seconds left (< 0: not known yet) */
+int gfx_gpu_shader_prep_failed(void) {
+    return __atomic_load_n(&prep_failed, __ATOMIC_RELAXED);
+}
 int gfx_gpu_shader_prep(int *done, int *total, double *eta_s) {
 	const int st = __atomic_load_n(&prep_state, __ATOMIC_ACQUIRE);
 	const int d = (int)__atomic_load_n(&prep_built, __ATOMIC_RELAXED);
-	*total = prep_total; *done = d < prep_total ? d : prep_total;
-	*eta_s = prep_rate > 0 ? (prep_total - *done) / prep_rate : -1;
+	*total = __atomic_load_n(&prep_total, __ATOMIC_ACQUIRE); *done = d < *total ? d : *total;
+	*eta_s = __atomic_load_n(&prep_eta, __ATOMIC_RELAXED);
 	if (st == PREP_FINISHED) { if (!__atomic_exchange_n(&prep_said, 1, __ATOMIC_ACQ_REL)) return 3; return 0; }
 	return st == PREP_CARD ? 1 : st == PREP_BACKGROUND ? 2 : 0;
 }
@@ -6194,11 +6226,19 @@ void gfx_gpu_shader_prep_tick(void) {   /* the window's loop, while the game is 
 	if (gpu() && rc.warm_phase && rc.warm_phase != 5) recipes_step();
 }
 static void warm_recipes_done(void) {   /* the recipes' warm-up is queued: the predicted shaders next, or done */
-	prep_finish();
+	if (!prep_full() || !gxp_index_count()) prep_finish();
 	warm_archive();
 	if (predict_on() && gxp_index_count()) {
-		rc.warm_phase = 6; rc.pred_at = 0; rc.pred_t0 = rc_us(); pred_throttle(1);
-		if (pipe_predict_on()) { pred_states(); if (rc.npst) rc.stand_vs = stand_in_vs(); }
+		rc.warm_phase = 6; rc.pred_at = 0; rc.pred_t0 = rc_us(); if (!prep_full()) pred_throttle(1);
+		if (pipe_predict_on()) {
+            if (!prep_full()) pred_states();
+            if (rc.npst) rc.stand_vs = stand_in_vs();
+            if (prep_full() && rc.npst && !rc.stand_vs) {
+                prep_job_done(0);
+                __atomic_sub_fetch(&prep_total, prep_variants * rc.npst, __ATOMIC_RELEASE);
+                rc.npst = 0;
+            }
+        }
 	}
 	else rc.warm_phase = 5;
 }
@@ -6214,7 +6254,12 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 			for (int i = 0; i < rc.nr; i++) { Recipe *r = &rc.r[i]; r->wneed = r->wstate == 1 && (r->wleft || !*rc_slot(r->wkey ^ WTAG_S)); rc.w_need_sh += r->wneed; }
 			fprintf(stderr, "    gpu: shader recipes: warm-up: %d of %d shaders translated from the game's files (%d built for this session already or not at this render scale, %d not in the files); %d shaders and %d pipelines aren't warm yet (%.0f ms of the render thread over %.1f s)\n",
 			        rc.w_keyed, rc.nr, rc.w_built, rc.w_missing, rc.w_need_sh, rc.w_need_pp, (rc.t_warm + rc_us() - t0) / 1e3, (rc_us() - rc.warm_t0) / 1e6);
-			rc.warm_at = 0; if (rc.w_need_sh) { rc.warm_phase = 3; prep_start(); } else warm_recipes_done();
+			if (prep_full()) {
+                rc.warm_phase = 8;
+                rc.pred_at = 0;
+                break;
+            }
+            rc.warm_at = 0; if (rc.w_need_sh) { rc.warm_phase = 3; prep_start(); } else warm_recipes_done();
 			break;
 		}
 		Recipe *r = &rc.r[rc.warm_at++];
@@ -6223,7 +6268,18 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 		if (k == 1) { r->wkey = warm_shader_key(&sj); usse_spirv_free(&sj.m); r->wstate = 1; rc.w_keyed++; }
 		else { r->wstate = 2; rc.w_missing += k < 0; }
 	}
-	while (rc.warm_phase == 3 && rc_us() - t0 < budget) {   /* the builds, in the order play first used them */
+    while (rc.warm_phase == 8 && rc_us() - t0 < budget) {
+        if (rc.pred_at < gxp_index_count()) {
+            predict_warm(gxp_index_hash_at(rc.pred_at++), 1);
+            continue;
+        }
+        rc.warm_at = 0;
+        if (pipe_predict_on() && prep_variants) pred_states();
+        prep_start();
+        if (rc.w_need_sh) rc.warm_phase = 3;
+        else warm_recipes_done();
+    }
+    while (rc.warm_phase == 3 && rc_us() - t0 < budget) {   /* the builds, in the order play first used them */
 		pthread_mutex_lock(&bq_m); const int queued = bq_low; pthread_mutex_unlock(&bq_m);
 		if (queued > 48) break;   /* (a few dozen modules waiting at a time, not thousands) */
 		if (rc.warm_at == rc.nr) {
@@ -6236,12 +6292,12 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 		ShaderEntry *e = calloc(1, sizeof *e); ShaderJob sj;
 		const int k = e ? warm_translate(i, e, &sj) : -1;
 		if (k != 1 || warm_shader_key(&sj) != r->wkey) {   /* (not as it was keyed: its pipelines go unbuilt) */
-			rc.w_fail++;
+			rc.w_fail++; prep_job_done(0);
 			if (k == 1) usse_spirv_free(&sj.m);
 			free(e); r->wneed = 0;
 			for (int l = r->pipes; l; l = rc.l[l - 1].next) { PipeRecipe *q = &rc.p[rc.l[l - 1].pipe];
 				if (!q->wneed || q->wdone) continue;
-				q->wdone = 1; Recipe *o = &rc.r[q->vs == i ? q->fs : q->vs]; if (o != r && --o->wleft == 0) warm_hold_done(o); }
+				prep_job_done(0); q->wdone = 1; Recipe *o = &rc.r[q->vs == i ? q->fs : q->vs]; if (o != r && --o->wleft == 0) warm_hold_done(o); }
 			continue;
 		}
 		e->warm = 1; e->wrefs = 2; e->wkey = r->wkey; r->we = e; r->wheld = 1;   /* (two references: its build's and the warm-up's, until its pipelines are made) */
@@ -6258,7 +6314,13 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 		pthread_mutex_lock(&bq_m); const int queued = bq_low, game = bq_inflight - bq_low; pthread_mutex_unlock(&bq_m);
 		if (queued > 16 || game > 0) break;   /* (a few modules waiting at a time; none added while the game's own builds are in flight) */
 		if (rc.pred_at >= gxp_index_count()) { rc.warm_phase = 7; break; }
-		predict_warm(gxp_index_hash_at(rc.pred_at++));
+		int prior = rc.p_pp_warm, failed = rc.p_fail;
+        predict_warm(gxp_index_hash_at(rc.pred_at++), 0);
+        if (prep_full()) {
+            for (; failed < rc.p_fail; ++failed)
+                for (int i = 0; i <= rc.npst; i++) prep_job_done(0);
+            __atomic_add_fetch(&prep_built, rc.p_pp_warm - prior, __ATOMIC_RELAXED);
+        }
 	}
 	if (rc.warm_phase == 7) {
 		pthread_mutex_lock(&bq_m); const int left = bq_low; pthread_mutex_unlock(&bq_m);
@@ -6267,7 +6329,11 @@ static void recipes_warm_slice(uint64_t t0, uint64_t budget) {
 			fprintf(stderr, "    gpu: shader recipes: predicted shaders: %d fragment programs in the game's files without a recipe -- %d shaders built and released, %d warm already, %d not translated (%d programs had recipes); %d pipelines in %d states built, %d warm already; %.1f s\n",
 			        rc.p_frag, rc.p_sh, rc.p_warm, rc.p_fail, rc.p_recorded, rc.p_pp, rc.npst, rc.p_pp_warm, (rc_us() - rc.pred_t0) / 1e6);
 			if (rc.stand_vs) { warm_unref(rc.stand_vs); rc.stand_vs = 0; }
-			pred_throttle(0);
+			if (prep_full()) {
+                warm_drain();
+                fprintf(stderr, "    shader prep: queue empty, %u/%d processed\n", __atomic_load_n(&prep_built, __ATOMIC_RELAXED), prep_total);
+                prep_finish();
+            } else pred_throttle(0);
 		}
 	}
 }
@@ -6277,6 +6343,7 @@ static void recipes_step(void) {   /* each present: the programs registered sinc
 	if (recipes_verify() && gpu_frame_no % 300 == 0)
 		fprintf(stderr, "    gpu: recipes: frame %llu: draws waited %.0f ms for builds so far; %d prebuilt shaders and %d pipelines used; %d records new this session; %d fragment shaders the prediction missed\n",
 		        (unsigned long long)gpu_frame_no, __atomic_load_n(&build_wait_total, __ATOMIC_RELAXED) / 1e6, rc.used_sh, rc.used_pp, rc.recorded, rc.p_missed);
+	if (rc.warm_phase && prep_state == PREP_OFF) prep_index();
 	warm_drain();
 	prep_update();
 	static uint64_t budget; if (!budget) { const char *e = getenv("RECOMP_SHADER_PREBUILD_MS"); budget = (uint64_t)((e && atof(e) > 0 ? atof(e) : 2.0) * 1000); }
@@ -6432,7 +6499,14 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	}
 	/* an F32F32 surface given more half floats than it has channels: their words stored as they are (usse_spirv.c kind 6) */
 	const int fkind = scene_entry->kind == TK_F32 && (scene_entry->format & 0xf1800000u) == 0x11000000u && fl && fl->color_type == 5 /* TY_F16 */ && fl->color_comps > 2 ? 6 : scene_entry->kind;
-	ShaderEntry *fs = get_shader(d->fprog, fp, vp, vl, fl, sa_for_smp, fkind, cube_mask, snap_mask, 0, 0);
+	/* Only the static room material in the main depth pass. The postprocess
+     * quad also writes depth, as do characters and their silhouettes. */
+    extern float window_book_fade(float plane[2]);
+    float floor_plane[2], fade_distance = 0;
+    if (scene_entry->width == 960 && d->depth_write && d->depth_func == 3 &&
+        !d->viewport_disabled && usse_program_hash(fp) == 0x65b9eba5u &&
+        (fade_distance = window_book_fade(floor_plane)) > 0) cube_mask |= BOOK_FADE;
+    ShaderEntry *fs = get_shader(d->fprog, fp, vp, vl, fl, sa_for_smp, fkind, cube_mask, snap_mask, 0, 0);
 	{	/* RECOMP_GXM_PATCHER_LOG=1: each fragment program's first draw, against when the game's shader patcher made it (hooks.c gxm_fp_create) */
 		static int on = -1; if (on < 0) on = getenv("RECOMP_GXM_PATCHER_LOG") != 0;
 		if (on) { static uint32_t seen[4096]; static int ns; int k = 0; for (; k < ns && seen[k] != d->fprog; k++) {}
@@ -6768,7 +6842,21 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		batch.clear_ds = ds_clear; batch.clear_z = scene_target.ds_data ? scene_target.ds_background_depth : 1.0f; batch.clear_s = scene_target.ds_data ? scene_target.ds_background_stencil : 0;
 	}
 	b->pipe = pipe; b->stencil_ref = d->stencil_ref; b->indexed = indexed; b->nsbuf = vs->nldst || vs_layout_uniform() ? 2 : 1; b->ntsb = ntsb; b->qslot = -1;
-	if (scene_hud && vp2.w > 0 && vp2.h > 0) {
+	/* The journal starts with a thin right edge followed by the parchment.
+     * The world copy precedes both. Keep it at the full camera height. */
+    if (book_layers && scene_hud && d->count == 5 && !scene_entry->book_page) {
+        float p[6];
+        if (book_edge && d->tex[0].width == 1024 && d->tex[0].height == 1024 &&
+            gfx_draw_clip_bounds(d, 16, p) && p[0] < -.99f && p[1] > .99f && p[2] < -.99f && p[3] > .99f) {
+            /* Page shader tint alpha, including the game's own fade on both paths.
+             * Reserve zero for frames without a page. */
+            float opacity = vdraw.sa[43].f;
+            scene_entry->book_page = 1 + (int)(255.f * fminf(1.f, fmaxf(0.f, opacity)) + .5f);
+        }
+        book_edge = d->tex[0].width == 1 && d->tex[0].height == 1 &&
+            gfx_draw_clip_bounds(d,16,p) && p[0] > .98f && p[1] > 1.f && p[2] < -.99f && p[3] > .99f;
+    }
+    if (!scene_entry->book_page && scene_hud && vp2.w > 0 && vp2.h > 0) {
 		if (d->viewport_set && !d->viewport_disabled) {
 			int adjust = book_custom || book_hud_y < 1.0f;
             if ((adjust || d->count == 5) && book_hud_draw(d, b->hud_b) && adjust) b->hud = HUD_BOOK_VERTICAL;
@@ -6796,7 +6884,14 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	}
 	if (fetch_ev >= 0 && !b->hud) fetch_narrow(d, vs, &batch.ev[fetch_ev], vw, sx0, sy0, sx1, sy1);
 	b->vp = vp2; b->sc = (SDL_Rect){ sx0 * scene_sx, sy0 * scene_sy, (sx1 - sx0) * scene_sx, (sy1 - sy0) * scene_sy };
-	if (b->hud == HUD_BOOK_VERTICAL) {
+	if (scene_entry->book_page) {
+        float offset = .05f * scene_entry->height * scene_sy;
+        b->vp.y = offset + .9f * b->vp.y;
+        b->vp.h *= .9f;
+        int top = (int)floorf(offset + .9f * b->sc.y);
+        b->sc.h = (int)ceilf(offset + .9f * (b->sc.y + b->sc.h)) - top;
+        b->sc.y = top;
+    } else if (b->hud == HUD_BOOK_VERTICAL) {
 		float width = (float)vw * scene_sx, height = (float)scene_entry->height * scene_sy;
 		float left = vp2.x + (b->hud_b[0] + 1.0f) * 0.5f * vp2.w;
 		float right = vp2.x + (b->hud_b[1] + 1.0f) * 0.5f * vp2.w;
@@ -6854,7 +6949,15 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		int vz_on = d->viewport_set && !d->viewport_disabled;
 		b->vu.viewport_z[0] = b->fu.viewport_z[0] = vz_on ? d->vp_zoff : 0.0f; b->vu.viewport_z[1] = b->fu.viewport_z[1] = vz_on ? d->vp_zscale : 1.0f;
 		b->vu.viewport_z[2] = b->vu.viewport_z[3] = b->fu.viewport_z[2] = b->fu.viewport_z[3] = 0;
-		if (d->viewport_set && d->viewport_disabled && !g_points_draw) { b->vu.viewport_z[2] = 2.0f / (float)vw; b->vu.viewport_z[3] = 2.0f / (float)scene_entry->height; }   /* (emit_vert_epilogue's pixel -> clip mapping) */
+		if (cube_mask & BOOK_FADE) {
+            /* Fragment shaders do not use the vertex stream descriptors. */
+            memcpy(b->fu.stream[0], floor_plane, sizeof floor_plane);
+            b->fu.viewport_z[0] = 2.f / (scene_entry->width * scene_sx);
+            b->fu.viewport_z[1] = 2.f / (scene_entry->height * scene_sy);
+            b->fu.viewport_z[2] = 1.f / fade_distance;
+            b->fu.viewport_z[3] = fade_distance * (fade_distance - 1.f);
+        }
+        if (d->viewport_set && d->viewport_disabled && !g_points_draw) { b->vu.viewport_z[2] = 2.0f / (float)vw; b->vu.viewport_z[3] = 2.0f / (float)scene_entry->height; }   /* (emit_vert_epilogue's pixel -> clip mapping) */
 		if (g_points_draw) {   /* point sprites: half a target pixel in NDC per axis, signed for the screen's directions (gfx_soft.c's render_points_interp) */
 			float kx, ky; int ydown, xleft = 0;
 			if (d->viewport_set && d->viewport_disabled) { kx = ky = 1; ydown = 1; }
@@ -7190,6 +7293,7 @@ void gfx_gpu_present(uint32_t base, uint32_t width, uint32_t height, uint32_t pi
 			if (x->addr == base && x->color && x->width == pitch && x->height == height && x->type == 0 && (x->kind == TK_U8 || x->kind == TK_U8S) && (!e || x->gen > e->gen)) e = x;
 		}
 		if (e) e->used = ++target_clock; else e = get_target(&t);
+        window_book_page(e ? e->book_page : 0);
 		static const char *dump = (const char *)1; if (dump == (const char *)1) dump = getenv("RECOMP_GPU_DUMP_PRESENT");
 		static int shots = -1; if (shots < 0) shots = getenv("RECOMP_SHOT") != 0;
 		if (dump && e->color && (e->kind == TK_U8 || e->kind == TK_U8S) && (!shots || gfx_soft_shot_due())) {   /* (what the GPU drew last: a replay may have restored guest memory over it since); with RECOMP_SHOT, on the shot frames, "%u" in the path the frame */   /* RECOMP_GPU_DUMP_PRESENT=path: the frame at the render scale (guest memory and RECOMP_SHOT hold it at 1x), overwritten each present */

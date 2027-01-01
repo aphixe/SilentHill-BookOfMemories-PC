@@ -88,6 +88,7 @@ int gfx_gpu_hud_supported(void);   /* the game names its HUD draws (RECOMP_HUD_D
 int gfx_gpu_ssao_supported(void);   /* the game names its main 3D scene (RECOMP_SSAO): the ambient occlusion rows apply */
 int gfx_gpu_fsr_supported(void);   /* the game's pack verified FSR 3.1 (RECOMP_FSR_SUPPORTED): the anti-aliasing row offers it */
 int gfx_gpu_target_scale_supported(void);   /* the game names buffers it draws below the screen's resolution (RECOMP_TARGET_SCALE) */
+int gfx_gpu_shader_prep_failed(void);
 int gfx_gpu_shader_prep(int *done, int *total, double *eta_s); void gfx_gpu_shader_prep_skip(void);   /* the shader prep card's state (build_prep) */
 int display_pstv_looked(void);   /* display.c: the game asked for a PS TV's pad (the controller layout row applies) */
 /* window.c: the swapchain's size in pixels (0 x 0 before the first frame); wider aspect support */
@@ -95,6 +96,11 @@ void window_pixel_size(uint32_t *w, uint32_t *h);
 int window_aspect_supported(void);
 float window_aspect_widen(void);
 float window_book_vertical_projection(void);
+int window_book_third_person(void);
+void window_book_toggle_view(void);
+float window_book_distance(void);
+int window_book_ring(float, float, float *);
+int window_book_borders(float, float, float *, float *);
 int window_book_slot_points(float *, float *, float *);
 /* metrics.c: the F1 overlay's level, direct (not just cycling) and F1's cycle, and the live fps for the Performance page */
 int metrics_osd_level(void); void metrics_osd_set(int level); void metrics_osd_cycle(void);
@@ -183,7 +189,21 @@ static void intro_end(void) {   /* the touch card, done or skipped: never again 
 	g_intro = false; settings_set_int("touch_intro_shown", 1); settings_save();
 	g_paused = false; apply_pause();
 }
+static void prep_result() {
+    const int failed = gfx_gpu_shader_prep_failed();
+    if (failed) {
+        char message[128];
+        snprintf(message, sizeof message, "%d shader or pipeline builds skipped. See Game/session.log for details.", failed);
+        fprintf(stderr, "    shader prep: %s\n", message);
+        overlay_toast_titled("Shader preparation finished", message, 7.0);
+    } else overlay_toast_titled("Shaders ready", "Shader preparation finished.", 4.0);
+}
+static bool full_prep() {
+    const char *mode = std::getenv("RECOMP_SHADER_PREP");
+    return mode && !strcmp(mode, "2");
+}
 void overlay_close(void) {   /* closing the menu resumes: a Game > Pause doesn't outlive it */
+	if (g_prep_card && full_prep()) { g_quit_card = false; return; }
 	if (g_layout_card) { g_layout_card = false; g_layout_ask = 0; g_layout_answer = 1; }   /* (Escape on the layout card: touch, the default) */
 	intro_end();
 	if (g_prep_card) { g_prep_card = false; gfx_gpu_shader_prep_skip(); }   /* (the card closed before the builds were done: Skip) */
@@ -381,6 +401,32 @@ static void book_camera_option(const char *label, const char *key, int default_v
 		settings_save();
 	}
 }
+static void book_camera_experiments(bool rows) {
+    bool third = window_book_third_person() != 0;
+    if (rows) ui::row("Camera view", "Switch for this session, just like F3. Some rooms may clip.");
+    if (ImGui::Checkbox("Third-person camera", &third)) window_book_toggle_view();
+    if (third) {
+        if (rows) ui::row("Framing", "Move the camera to the right. Turn off for a centered view.");
+        book_camera_option("Over the shoulder", "book_shoulder");
+        if (rows) ui::row("Camera distance", "Move left for a closer view or right to pull back. Default is 9.0.");
+        else ImGui::TextDisabled("Camera distance");
+        float distance = window_book_distance();
+        ImGui::SetNextItemWidth(rows ? -ImGui::CalcTextSize("Reset").x - 2*ImGui::GetStyle().FramePadding.x - ImGui::GetStyle().ItemSpacing.x : 146.f);
+        bool changed = ImGui::SliderFloat("##bookDistance", &distance, 5.5f, 14.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SameLine();
+        if (ImGui::Button("Reset##bookDistance")) { distance = 9.f; changed = true; }
+        if (changed) {
+            settings_set_float("book_camera_distance", distance);
+            settings_save();
+        }
+    }
+    if (rows) ui::row("Camera tracking", "Turn toward the selected enemy in third person. Use the right stick or mouse to override.");
+    book_camera_option("Follow locked enemy", "book_track");
+    if (rows) ui::row("Targeting", "Tap R3, Tab or middle-click to lock or cycle. Hold to release. Ctrl+Tab uses the original Tab binding.");
+    book_camera_option("Enemy lock and ring (R3 / Tab / middle-click)", "book_r3_lock");
+    if (rows) ui::row("Visibility", "Fade nearby scenery in either view. Some objects may disappear or look grainy.");
+    book_camera_option("Fade blocking walls", "book_fade");
+}
 static const char *heal_pad_label() {
 	int input = window_pad_input(PBA_QUICK_HEAL);
 	if (input != PBI_NONE) return pad_input_label(input);
@@ -404,7 +450,7 @@ static void book_quick_heal_option(void) {
 static void book_stick_slider(float width) {
 	float speed = window_book_stick_sensitivity();
 	ImGui::SetNextItemWidth(width);
-	if (ImGui::SliderFloat("##bookStick", &speed, 0.1f, 5.f, "%.2f×", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) {
+	if (ImGui::SliderFloat("##bookStick", &speed, 0.1f, 5.f, "%.2fÃƒâ€”", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) {
 		settings_set_float("book_camera_stick_sensitivity", speed);
 		settings_save();
 	}
@@ -626,12 +672,12 @@ static void page_display(void) {
 	ui::row("Render scale", "How finely the game draws the scene. Higher values are sharper and use more GPU power.");
 	{	int rs = gfx_gpu_render_scale_wanted(), mx = gfx_gpu_render_scale_max(), v = rs - 1;   /* (a pick shows at once: it applies at the game's next scene) */
 		static char names[8][16]; const char *labels[8];
-		for (int n = 1; n <= mx && n <= 8; n++) { std::snprintf(names[n - 1], sizeof names[0], "%d×##rs", n); labels[n - 1] = names[n - 1]; }
+		for (int n = 1; n <= mx && n <= 8; n++) { std::snprintf(names[n - 1], sizeof names[0], "%dÃƒâ€”##rs", n); labels[n - 1] = names[n - 1]; }
 		if (ui::segmented(labels, mx < 8 ? mx : 8, &v)) gfx_gpu_render_scale_request(v + 1);
 		char b[48]; scale_label(b, sizeof b, rs);
 		ImGui::TextDisabled("%s", b + 5);
 		int mw = scale_for_window();
-		if (mw && mw != rs) { ImGui::SameLine(); char l[40]; std::snprintf(l, sizeof l, "Match the window (%d×)", mw); if (ImGui::TextLink(l)) gfx_gpu_render_scale_request(mw); }
+		if (mw && mw != rs) { ImGui::SameLine(); char l[40]; std::snprintf(l, sizeof l, "Match the window (%dÃƒâ€”)", mw); if (ImGui::TextLink(l)) gfx_gpu_render_scale_request(mw); }
 	}
 	ui::row("Picture fit", "How the picture fills the window.");
 	{ int am = window_get_aspect(); if (ui::segmented(g_aspect_names, 3, &am)) window_set_aspect(am); }
@@ -689,7 +735,7 @@ static void page_display(void) {
 	ui::row("Frame generation", "Makes a frame between each two of the game's, for smoother motion where the display refreshes faster than the game draws (a 30 fps game on a 60 Hz display). Adds a little delay to the picture.");
 	{ bool fg = settings_int("frame_gen", 0) != 0; if (ui::toggle("fgen", &fg)) { settings_set_int("frame_gen", fg ? 1 : 0); settings_save(); } }
 	ui::row("Texture filtering", "Keeps textures crisp when seen at an angle.");
-	{	static const int an[5] = {1, 2, 4, 8, 16}; static const char *const names[5] = {"Off##af", "2×##af", "4×##af", "8×##af", "16×##af"};
+	{	static const int an[5] = {1, 2, 4, 8, 16}; static const char *const names[5] = {"Off##af", "2Ãƒâ€”##af", "4Ãƒâ€”##af", "8Ãƒâ€”##af", "16Ãƒâ€”##af"};
 		int cur = settings_int("anisotropy", 16), v = 4; for (int i = 0; i < 5; i++) if (an[i] == cur) v = i;
 		if (ui::segmented(names, 5, &v)) { settings_set_int("anisotropy", an[v]); settings_save(); }
 	}
@@ -726,20 +772,20 @@ static void page_game(void) {
 		}
 	}
 	if (game_option("fov")) {
-		ui::row("Field of view", "A wider view. 1.00× is the game's own.");
-		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##fov", &P.fov, 0.75f, 1.5f, "%.2f×")) set_fov(P.fov);
+		ui::row("Field of view", "A wider view. 1.00Ãƒâ€” is the game's own.");
+		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##fov", &P.fov, 0.75f, 1.5f, "%.2fÃƒâ€”")) set_fov(P.fov);
 	}
 	if (game_option("view_distance")) {
-		ui::row("View distance", "How far fading scenery reaches. 1.00× is the game's own.");
-		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##view", &P.view, 1.0f, 3.0f, "%.2f×")) set_view(P.view);
+		ui::row("View distance", "How far fading scenery reaches. 1.00Ãƒâ€” is the game's own.");
+		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##view", &P.view, 1.0f, 3.0f, "%.2fÃƒâ€”")) set_view(P.view);
 	}
 	if (game_option("scenery_detail")) {
-		ui::row("Scenery detail", "How far small scenery details stay visible. 1.00× is the game's own; walls and buildings keep the game's own detail switching.");
-		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##scen", &P.scen, 1.0f, 8.0f, "%.1f×")) set_scen(P.scen);
+		ui::row("Scenery detail", "How far small scenery details stay visible. 1.00Ãƒâ€” is the game's own; walls and buildings keep the game's own detail switching.");
+		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##scen", &P.scen, 1.0f, 8.0f, "%.1fÃƒâ€”")) set_scen(P.scen);
 	}
 	if (game_option("character_detail")) {
-		ui::row("Character detail", "How far characters and props keep their full detail. 1.00× is the game's own.");
-		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##chr", &P.chr, 1.0f, 8.0f, "%.1f×")) set_chr(P.chr);
+		ui::row("Character detail", "How far characters and props keep their full detail. 1.00Ãƒâ€” is the game's own.");
+		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##chr", &P.chr, 1.0f, 8.0f, "%.1fÃƒâ€”")) set_chr(P.chr);
 	}
 	if (display_pstv_looked()) {   /* (display.c's PS TV mode: a game with a PS TV layout of its own) */
 		ui::row("Controller layout", "How the touch screen's actions are done, chosen as the game starts and kept until you quit. Standard: the game as on a handheld, with keyboard, mouse or a controller (its touch cursor). PS TV: the game's own PS TV layout, every action on buttons and sticks, a controller only. Ask: a choice at each start while a controller is connected, Standard otherwise. Applies the next time the game starts.");
@@ -826,7 +872,7 @@ static void page_controls(void) {
 		{ static const char *const names[2] = {"Direct##ma", "Stick##ma"}; int v = window_raw_look() ? 0 : 1; if (ui::segmented(names, 2, &v)) window_set_raw_look(v == 0); }
 		ui::row("Mouse sensitivity");
 		{ static float sens = -1; if (sens < 0) sens = (float)settings_float("mouse_sens", 1.0); ImGui::SetNextItemWidth(-FLT_MIN);
-		  if (ImGui::SliderFloat("##ms", &sens, 0.1f, 5.0f, "%.2f×", ImGuiSliderFlags_Logarithmic)) { settings_set_float("mouse_sens", sens); settings_save(); } }
+		  if (ImGui::SliderFloat("##ms", &sens, 0.1f, 5.0f, "%.2fÃƒâ€”", ImGuiSliderFlags_Logarithmic)) { settings_set_float("mouse_sens", sens); settings_save(); } }
 		ui::row("Invert vertical look");
 		{ bool inv = settings_int("mouse_invert", 0) != 0; if (ui::toggle("mi", &inv)) { settings_set_int("mouse_invert", inv ? 1 : 0); settings_save(); } }
 		ui::row("L and R buttons", "The shoulder pair that is the game's L and R (aim and fire in a shooter). The other pair holds the touch cursor, or is L2 and R2 in a PS TV layout.");
@@ -834,9 +880,9 @@ static void page_controls(void) {
 		  const char *const names[2] = {n0, n1}; char cur[16]; int v = !strcmp(settings_str("shoulder_buttons", "triggers", cur, sizeof cur), "bumpers");
 		  if (ui::segmented(names, 2, &v)) { settings_set_str("shoulder_buttons", v ? "bumpers" : "triggers"); settings_save(); } }
 		ui::row("Touch cursor speed", "Hold the shoulder pair that isn't L and R, and move a stick: the cursor is a finger on the touch screen (Cross, L or R presses). Move both sticks for two fingers.");
-		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##tcs", &P.tcs, 0.25f, 3.0f, "%.2f×")) set_tcs(P.tcs);
+		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##tcs", &P.tcs, 0.25f, 3.0f, "%.2fÃƒâ€”")) set_tcs(P.tcs);
 		if (is_book_of_memories()) {
-			ui::row("Right stick sensitivity", "Third-person camera speed for both axes. Set to 1.00× for the original speed.");
+			ui::row("Right stick sensitivity", "Third-person camera speed for both axes. Set to 1.00Ãƒâ€” for the original speed.");
 			book_stick_slider(-FLT_MIN);
 			ui::row("Invert Y", "Flip vertical right-stick movement in third-person view.");
 			book_camera_option("Invert right stick Y", "book_invert_y");
@@ -844,12 +890,19 @@ static void page_controls(void) {
             book_backpack_options();
             ui::row("Quick heal", "Tap the health pack in the open backpack. Change the shortcut below under Buttons.");
 			book_quick_heal_option();
-			ui::row("Camera shortcuts", "L3 switches cameras. R3 resets the view. Hold LB with L3 or RB with R3 to lock touch cursors.");
+			ui::row("Camera shortcuts", "L3 switches cameras. R3 resets unless targeting is enabled. Hold LB with L3 or RB with R3 to lock touch cursors.");
 			book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
 		}
 		ui::row("Stick deadzone", "How far a controller's stick moves before the game sees it: raise it if the camera or your character drifts on its own.");
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##dz", &P.deadzone, 0.0f, 50.0f, "%.0f%%")) set_deadzone(P.deadzone);
 		ui::rows_end();
+	}
+	if (is_book_of_memories()) {
+		section_label("Experimental camera and targeting");
+        if (ui::rows_begin("camera_experiments")) {
+            book_camera_experiments(true);
+            ui::rows_end();
+        }
 	}
 	section_label("Motion");
 	if (ui::rows_begin("motion")) {
@@ -858,7 +911,7 @@ static void page_controls(void) {
 		ui::row("A level controller is a Vita held", "Upright, as in your hands, or flat on a table.");
 		{ static const char *const names[2] = {"Upright##gp", "Flat##gp"}; int v = P.gyro_flat ? 1 : 0; if (ui::segmented(names, 2, &v)) set_gyro_pose(v); }
 		ui::row("Gyro sensitivity");
-		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##gs", &P.gyro_sens, 0.25f, 3.0f, "%.2f×")) set_gyro_sens(P.gyro_sens);
+		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##gs", &P.gyro_sens, 0.25f, 3.0f, "%.2fÃƒâ€”")) set_gyro_sens(P.gyro_sens);
 		ui::row("Recentre", "Makes the way the controller points now the centre. R3 does the same.");
 		if (ImGui::Button("Recentre the gyro")) motion_recenter();
 		ui::row("Rear camera", "What the Vita's camera sees -- Uncharted's parchment puzzles want a light. F7 switches the lamp.");
@@ -887,11 +940,11 @@ static void page_controls(void) {
 			ImGui::TableNextRow(); ImGui::PushID(row);
 			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(kb ? window_kb_label(i) : pad_action_label(a));
 			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding();
-			if (kb) { const char *k = window_kb_key_name(i); if (g_rebind == i) ImGui::TextColored(ui::accent, "Press a key…"); else ui::chip(k && *k ? k : "none", ui::text); }
+			if (kb) { const char *k = window_kb_key_name(i); if (g_rebind == i) ImGui::TextColored(ui::accent, "Press a keyÃ¢â‚¬Â¦"); else ui::chip(k && *k ? k : "none", ui::text); }
 			ImGui::TableNextColumn();
 			if (kb && ImGui::Button("Change")) { g_rebind = i; g_prebind = -1; g_prebind_end = 0; }
 			ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding();
-			if (a >= 0) { const int in = window_pad_input(a); if (g_prebind == a) ImGui::TextColored(ui::accent, "Press a button…"); else if (a == PBA_QUICK_HEAL) ui::chip(heal_pad_label(), ui::text); else ui::chip(pad_input_label(in), in < 0 ? ui::muted : ui::text); }
+			if (a >= 0) { const int in = window_pad_input(a); if (g_prebind == a) ImGui::TextColored(ui::accent, "Press a buttonÃ¢â‚¬Â¦"); else if (a == PBA_QUICK_HEAL) ui::chip(heal_pad_label(), ui::text); else ui::chip(pad_input_label(in), in < 0 ? ui::muted : ui::text); }
 			ImGui::TableNextColumn();
 			if (a >= 0) {
 				ImGui::BeginDisabled(g_prebind >= 0);   // (disabled while one waits: the press that ends it must not click this again)
@@ -929,7 +982,7 @@ static void page_help(void) {
 	ImGui::TextWrapped("Project Nativ: this PS Vita game, statically recompiled to native code, running on this computer's own CPU and GPU.");
 	const char *title = std::getenv("RECOMP_TITLE");
 	int v = SDL_GetVersion();
-	ImGui::TextDisabled("%s  ·  Dear ImGui %s  ·  SDL %d.%d.%d", title && *title ? title : "unknown title", IMGUI_VERSION, SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
+	ImGui::TextDisabled("%s  Ã‚Â·  Dear ImGui %s  Ã‚Â·  SDL %d.%d.%d", title && *title ? title : "unknown title", IMGUI_VERSION, SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
 	ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.3f));
 	ui::muted_wrapped("The menu bar: move the mouse to the top edge of the window (or tap the tab there). This menu: F10, or the PS button; the game pauses while it's up.");
 }
@@ -1061,7 +1114,7 @@ static void menu_game(void) {
 	ImGui::TextUnformatted("Volume"); ImGui::SameLine(); volume_slider();
 	if (is_book_of_memories()) { ImGui::TextUnformatted("Music"); ImGui::SameLine(); music_slider(ImGui::GetFontSize() * 10); }
 	if (ImGui::MenuItem("Capture frame", "F12")) g_want_capture = true;
-	if (ImGui::MenuItem("Full menu…", "F10")) overlay_open();
+	if (ImGui::MenuItem("Full menuÃ¢â‚¬Â¦", "F10")) overlay_open();
 	ImGui::Separator();
 	if (ImGui::MenuItem(quit_label())) g_want_quit = true;
 }
@@ -1123,6 +1176,10 @@ static void menu_controls(void) {
 		book_stick_slider(170);
 		book_camera_option("Invert right stick Y", "book_invert_y");
 		book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
+        if (ImGui::BeginMenu("Experimental camera")) {
+            book_camera_experiments(false);
+            ImGui::EndMenu();
+        }
 		book_quick_heal_option();
 		book_backpack_options();
 		bool look = settings_int("mouse_look", 1) != 0;
@@ -1148,11 +1205,11 @@ static void menu_controls(void) {
 	if (ImGui::SliderFloat("##gs", &P.gyro_sens, 0.25f, 3.0f, "%.2fx")) set_gyro_sens(P.gyro_sens);
 	if (ImGui::MenuItem("Recentre the gyro", "R3")) motion_recenter();
 	ImGui::Separator();
-	if (ImGui::MenuItem("Controls reference…")) open_page(TAB_CONTROLS);   /* (the full menu: pauses) */
+	if (ImGui::MenuItem("Controls referenceÃ¢â‚¬Â¦")) open_page(TAB_CONTROLS);   /* (the full menu: pauses) */
 }
 static void menu_help(void) {
-	if (ImGui::MenuItem("Shortcuts…")) open_page(TAB_HELP);
-	if (ImGui::MenuItem("About…")) open_page(TAB_HELP);
+	if (ImGui::MenuItem("ShortcutsÃ¢â‚¬Â¦")) open_page(TAB_HELP);
+	if (ImGui::MenuItem("AboutÃ¢â‚¬Â¦")) open_page(TAB_HELP);
 }
 /* the bar: a window the width of the display, exactly one menu-bar high, parked above the top edge by
  * (1 - vis) of its height -- the slide. Its menus are ImGui popups below it. */
@@ -1688,7 +1745,7 @@ static void build_closed(void) {
 		if (g_layout_ask && !g_layout_card && !g_intro && !g_open) { g_layout_card = true; g_open = true; apply_pause(); }   /* (the game waits for it: before the prep card) */
 		else if (ps == 1 && !g_intro && !g_open && !g_layout_card) { g_prep_card = true; g_open = true; apply_pause(); }
 		else if (ps == 2 && total > 0) build_prep_corner(w, hgt, done, total);
-		else if (ps == 3) overlay_toast_titled("Shaders ready", "Built for this computer: no more pauses to build them.", 4.0);
+		else if (ps == 3) prep_result();
 	}
 	if (g_bar_vis > 0) build_bar(w);
 	if (g_tab_a > 0) build_tab(w, t);
@@ -1707,7 +1764,7 @@ static void build_closed(void) {
  * function sets them itself from the caller's w/h/dt_s (headless: see this file's own header
  * comment on the render paths). A frame that drew nothing (the bar away, no HUD) costs no render pass. */
 static void update_menu_scale(const ImGuiIO &io, bool pause_menu) {
-	/* Keep the existing size on smaller windows and reach 2.5× at 3840×2160.
+	/* Keep the existing size on smaller windows and reach 2.5Ãƒâ€” at 3840Ãƒâ€”2160.
 	 * Use the shorter relative side so a wide but short window still fits. */
 	float scale = pause_menu && is_book_of_memories()
 		? fmaxf(1.0f, fminf(io.DisplaySize.x / 1536.0f, io.DisplaySize.y / 864.0f)) : 1.0f;
@@ -1741,6 +1798,22 @@ static bool render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint
 	}
 	update_menu_scale(io, build == build_ui);
 	ImGui::NewFrame();
+    float ring[4];
+    if (!g_open && !overlay_dialog_active() && window_book_ring(io.DisplaySize.x, io.DisplaySize.y, ring)) {
+        ImDrawList *dl = ImGui::GetBackgroundDrawList();
+        ImVec2 center(ring[0],ring[1]), radius(ring[2],ring[3]);
+        float stroke = ImMax(1.6f, io.DisplaySize.y / 440.f);
+        dl->AddEllipse(center, radius, IM_COL32(30,6,3,225), 0, 48, stroke*2.5f);
+        dl->AddEllipse(center, radius, IM_COL32(255,185,68,255), 0, 48, stroke);
+    }
+    float top, bottom;
+    int opacity = window_book_borders(io.DisplaySize.x, io.DisplaySize.y, &top, &bottom);
+    if (opacity > 0) {
+        ImDrawList *dl = ImGui::GetBackgroundDrawList();
+        ImU32 shade = IM_COL32(0,0,0,opacity);
+        if (top > 0) dl->AddRectFilled(ImVec2(0,0), ImVec2(io.DisplaySize.x,top), shade);
+        if (bottom < io.DisplaySize.y) dl->AddRectFilled(ImVec2(0,bottom), io.DisplaySize, shade);
+    }
 	g_mouse_captured = io.WantCaptureMouse;   /* (computed by NewFrame from where the pointer was: the bar, a menu, the tab) */
 	build();
 	ImGui::Render();
@@ -2023,8 +2096,9 @@ static void build_prep(void) {
 	if (g_prep_demo[0] >= 0) { done = g_prep_demo[0]; total = g_prep_demo[1]; eta = g_prep_demo[2]; }
 	else ps = gfx_gpu_shader_prep(&done, &total, &eta);
 	if (ps != 1) {   /* the builds are done (or the card was never meant): back to the game */
+		if (full_prep()) fprintf(stderr, "    shader prep: resuming game\n");
 		g_prep_card = false; hud_editing = false; g_open = false; g_paused = false; apply_pause();
-		if (ps == 3) overlay_toast_titled("Shaders ready", "Built for this computer: no more pauses to build them.", 4.0);
+		if (ps == 3) prep_result();
 		return;
 	}
 	const ImGuiViewport *vp = ImGui::GetMainViewport(); const float em = ImGui::GetFontSize();
@@ -2036,12 +2110,15 @@ static void build_prep(void) {
 	ImGui::Begin("##prepcard", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
 	ui::heading("Preparing shaders", em * 1.35f);
 	const char *game = std::getenv("RECOMP_GAME_NAME"); char body[256];
-	snprintf(body, sizeof body, "Building %s's shaders for this computer, so it plays without pauses. This happens once: later starts are quick.", game && *game ? game : "the game");
+	if (full_prep()) snprintf(body, sizeof body, "%s", total ? "The game will start automatically when preparation finishes." : "Scanning game files and counting shader variants...");
+    else snprintf(body, sizeof body, "Building %s's shaders for this computer, so it plays without pauses. This happens once: later starts are quick.", game && *game ? game : "the game");
 	ImGui::TextWrapped("%s", body);
 	ImGui::Dummy(ImVec2(0, em * 0.3f));
 	char a[16], b[16], over[48]; fmt_count(a, sizeof a, done); fmt_count(b, sizeof b, total); snprintf(over, sizeof over, "%s of %s", a, b);
 	ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ui::accent);
-	ImGui::ProgressBar(total ? (float)done / (float)total : 0.0f, ImVec2(-1, em * 1.4f), over);
+	if (full_prep() && total) snprintf(over, sizeof over, "%s of %s  |  %d left", a, b, total - done);
+    if (full_prep() && !total) over[0] = 0;
+    ImGui::ProgressBar(total ? (float)done / (float)total : 0.0f, ImVec2(-1, em * 1.4f), over);
 	ImGui::PopStyleColor();
 	char left[64];
 	if (eta < 0) snprintf(left, sizeof left, "Working out the time left");
@@ -2049,10 +2126,12 @@ static void build_prep(void) {
 	else snprintf(left, sizeof left, "About %d minute%s left", (int)ceil(eta / 60), eta > 60 ? "s" : "");
 	ui::muted_wrapped(left);
 	ImGui::Dummy(ImVec2(0, em * 0.4f));
+	if (!full_prep()) {
 	if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
 	if (ImGui::Button("Skip")) overlay_close();   /* (closing is Skip: overlay_close) */
 	ImGui::Dummy(ImVec2(0, em * 0.2f));
 	ui::muted_wrapped("Skipping starts the game now. You may see short pauses until the shaders are built: they keep building while you play.");
+    }
 	ImGui::End();
 	ImGui::PopStyleVar();
 }

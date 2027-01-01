@@ -280,6 +280,21 @@ static void h_rtc_parse3339(Cpu *c) {
 	int64_t t = (days_from_civil(y, mo, d) + 719162) * (int64_t)US_DAY + ((int64_t)h * 3600 + mi * 60 + s - (int64_t)tz * 60) * 1000000 + us;
 	WR64(A0, (uint64_t)t); RET(0);
 }
+/* Read only a complete, still allocated guest record. */
+int sysmem_read_record(uint32_t addr, void *dst, uint32_t size) {
+    int found = 0;
+    pthread_mutex_lock(&block_lock);
+    for (int i = 0; i < nblocks; ++i) {
+        if (blocks[i][1] >= size && addr >= blocks[i][0] && addr - blocks[i][0] <= blocks[i][1] - size) {
+            memcpy(dst, G(addr), size);
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&block_lock);
+    return found;
+}
+
 /* the guest addresses (4-aligned) of every live memory block word equal to `value` -- the objects
  * whose vtable pointer is `value`, for verify.c's RECOMP_DATAWATCH_NEW */
 int sysmem_scan_u32(uint32_t value, uint32_t *out, int max) {
