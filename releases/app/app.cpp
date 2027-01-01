@@ -707,9 +707,8 @@ static void install_thread(Job *jp, Footer f) {
         step(S_COMPILE);
         if (!tool({py, S(scripts / "linux_update.py"), S(j.target)}, "Quick update")) return;
         step(S_FINISH);
-    } else
+    } else {
 #endif
-    {
     step(S_FIRMWARE);
 #ifdef __APPLE__
     auto adapter = S(scripts / "mac/install.py");
@@ -738,7 +737,9 @@ static void install_thread(Job *jp, Footer f) {
 	if (!tool({py, driver, "build", title}, "Compiling the game")) return;
 	step(S_FINISH);
 	if (!tool({py, S(scripts / "make_portable.py"), S(destination), title}, "Making the installation folder")) return;
+#ifdef __linux__
     }
+#endif
 
 #ifdef __APPLE__
     if (!tool({py, adapter, "publish", S(j.target), exe, storage}, "Installing the app bundle")) return;
