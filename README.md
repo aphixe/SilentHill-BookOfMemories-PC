@@ -2,7 +2,7 @@
 
 An unofficial native port for Windows, Linux, Steam Deck and Apple silicon Macs, built with [Project Nativ](https://github.com/TheLostPantheon/nativ). Setup compiles the game locally from your own copy. No game files, firmware or licenses are included.
 
-[Windows download](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.48) · [Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
+[Windows download](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.50) · [Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
 
 ## What experimental and test builds mean
 
@@ -171,6 +171,8 @@ Choose **Pre-build shaders & play** in the launcher to prepare Vulkan shaders an
 
 ## Install on a Steam Deck
 
+**Updating to v0.3.50 requires full setup** because the targeting hooks change the generated game code.
+
 [Linux Quick update instructions](releases/RELEASE-NOTES-v0.3.49.md) · Builds made before v0.3.49 need one full setup to enable incremental updates.
 
 1. Switch to Desktop Mode, and copy your firmware file and game folder onto the Deck.
@@ -246,8 +248,16 @@ Everyone should back up their **Saves** folder and rebuild with the [v0.3.30 ins
 
 Select **Third-person camera** before pressing **PLAY**, or press **F3** during gameplay to switch between the original view and a closer view that follows your character. The original view is the default.
 
+Scroll down to **F10 → Controls → Experimental camera and targeting**. Switch on **Third-person camera** here or press **F3**. This switch lasts for the session. The other options save automatically.
+
+- **Camera distance** adjusts both third-person views from 5.5 to 14.0. Select **Reset** to return to 9.0.
+- **Over the shoulder** moves the camera to the right. Leave this off for the original centered third-person view.
+- **Follow locked enemy** turns either third-person view toward your current target. Pan manually to interrupt tracking. The vertical angle stays under your control.
+- **Enemy lock and ring (R3 / Tab / middle-click)** lets you click the right stick, press **Tab** or click the **middle mouse button** to lock onto the nearest eligible enemy in overhead or third person. During gameplay, **Ctrl+Tab** keeps the original Tab binding. In menus, Tab works as usual. A gold ring marks your target. Move the left stick sideways to strafe around it while facing it, or forward and back to close or open the distance. A closer enemy won't steal the lock. Tap any of the three controls to cycle through eligible enemies. Hold one for 0.4 seconds to release. Use **Home** to reset the camera and the rear touch modifier plus **R3** to lock the rear cursor. This shortcut uses the touch controller layout. The game's regular hold-to-target control still works.
+- **Fade blocking walls** fades nearby room surfaces around the center of the picture in either view. Some scenery may still block the camera or look grainy.
+
 - Under **F10 → Controls**, enable **Invert right stick Y** to reverse vertical camera movement. Mouse, keyboard and touch cursor movement keep their own directions.
-- Enable **L3 / R3 camera controls** in the same menu to switch cameras with **L3** and reset the third-person view with **R3**. Both settings save automatically and default to off.
+- Enable **L3 / R3 camera controls** in the same menu to switch cameras with **L3** and reset the third-person view with **R3** when R3 targeting is off. Both settings save automatically and default to off.
 - With camera clicks enabled, hold **LB + L3** to lock the front cursor or **RB + R3** for the rear cursor, then release the bumper. Click either stick to exit the cursor before using camera shortcuts. If you swapped the shoulder controls, use the corresponding touch trigger instead.
 - Open **F10 → Controls → Right stick sensitivity** to adjust third-person camera speed from **0.10× to 5.00×**. The default is **1.00×**. This saves automatically and leaves mouse, keyboard and touch cursor speed unchanged. The quick Controls menu has the same slider.
 - On Windows, the game polls the active controller every frame. We tested a real Xbox Series X controller over Bluetooth through XInput in headless gameplay. At full right deflection, setting 0.50× halved the default rotation speed and 2.00× doubled it.

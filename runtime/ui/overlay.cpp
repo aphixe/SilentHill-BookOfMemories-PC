@@ -98,6 +98,10 @@ void window_pixel_size(uint32_t *w, uint32_t *h);
 int window_aspect_supported(void);
 float window_aspect_widen(void);
 float window_book_vertical_projection(void);
+int window_book_third_person(void);
+void window_book_toggle_view(void);
+float window_book_distance(void);
+int window_book_ring(float, float, float *);
 int window_book_borders(float, float, float *, float *);
 int window_book_slot_points(float *, float *, float *);
 int window_book_bag_chord_slots(void);
@@ -402,6 +406,32 @@ static void book_camera_option(const char *label, const char *key, int default_v
 		settings_set_int(key, enabled);
 		settings_save();
 	}
+}
+static void book_camera_experiments(bool rows) {
+    bool third = window_book_third_person() != 0;
+    if (rows) ui::row("Camera view", "Switch for this session, just like F3. Some rooms may clip.");
+    if (ImGui::Checkbox("Third-person camera", &third)) window_book_toggle_view();
+    if (third) {
+        if (rows) ui::row("Framing", "Move the camera to the right. Turn off for a centered view.");
+        book_camera_option("Over the shoulder", "book_shoulder");
+        if (rows) ui::row("Camera distance", "Move left for a closer view or right to pull back. Default is 9.0.");
+        else ImGui::TextDisabled("Camera distance");
+        float distance = window_book_distance();
+        ImGui::SetNextItemWidth(rows ? -ImGui::CalcTextSize("Reset").x - 2*ImGui::GetStyle().FramePadding.x - ImGui::GetStyle().ItemSpacing.x : 146.f);
+        bool changed = ImGui::SliderFloat("##bookDistance", &distance, 5.5f, 14.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SameLine();
+        if (ImGui::Button("Reset##bookDistance")) { distance = 9.f; changed = true; }
+        if (changed) {
+            settings_set_float("book_camera_distance", distance);
+            settings_save();
+        }
+    }
+    if (rows) ui::row("Camera tracking", "Turn toward the selected enemy in third person. Use the right stick or mouse to override.");
+    book_camera_option("Follow locked enemy", "book_track");
+    if (rows) ui::row("Targeting", "Tap R3, Tab or middle-click to lock or cycle. Hold to release. Ctrl+Tab uses the original Tab binding.");
+    book_camera_option("Enemy lock and ring (R3 / Tab / middle-click)", "book_r3_lock");
+    if (rows) ui::row("Visibility", "Fade nearby scenery in either view. Some objects may disappear or look grainy.");
+    book_camera_option("Fade blocking walls", "book_fade");
 }
 static const char *heal_pad_label() {
 	int input = window_pad_input(PBA_QUICK_HEAL);
@@ -906,7 +936,7 @@ static void page_controls(void) {
 			book_camera_option("Invert right stick Y", "book_invert_y");
             ui::row("Quick heal", "Tap the health pack in the open backpack. Change the shortcut below under Buttons.");
 			book_quick_heal_option();
-			ui::row("Camera shortcuts", "L3 switches cameras. R3 resets the view. Hold LB with L3 or RB with R3 to lock touch cursors.");
+			ui::row("Camera shortcuts", "L3 switches cameras. R3 resets unless targeting is enabled. Hold LB with L3 or RB with R3 to lock touch cursors.");
 			book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
 		}
 		ui::row("Stick deadzone", "How far a controller's stick moves before the game sees it: raise it if the camera or your character drifts on its own.");
@@ -914,7 +944,12 @@ static void page_controls(void) {
 		ui::rows_end();
 	}
 	if (is_book_of_memories()) {
-		section_label("Backpack");
+		section_label("Experimental camera and targeting");
+        if (ui::rows_begin("camera_experiments")) {
+            book_camera_experiments(true);
+            ui::rows_end();
+        }
+        section_label("Backpack");
 		if (ui::rows_begin("backpack")) {
 			ui::row("Keyboard and mouse", "1-4 along the bottom, 5-8 from the upper right. 9 toggles the bag. Scroll to cycle weapon slots. Remap under Buttons.");
 			book_backpack_options();
@@ -1194,6 +1229,10 @@ static void menu_controls(void) {
 		book_stick_slider(170);
 		book_camera_option("Invert right stick Y", "book_invert_y");
 		book_camera_option("L3 / R3 camera controls", "book_camera_clicks");
+        if (ImGui::BeginMenu("Experimental camera")) {
+            book_camera_experiments(false);
+            ImGui::EndMenu();
+        }
 		book_quick_heal_option();
 		book_backpack_options();
 		bool look = settings_int("mouse_look", 1) != 0;
@@ -1874,6 +1913,14 @@ static void render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint
 	}
 	update_menu_scale(io, build == build_ui);
 	ImGui::NewFrame();
+    float ring[4];
+    if (!g_open && !overlay_dialog_active() && window_book_ring(io.DisplaySize.x, io.DisplaySize.y, ring)) {
+        ImDrawList *dl = ImGui::GetBackgroundDrawList();
+        ImVec2 center(ring[0],ring[1]), radius(ring[2],ring[3]);
+        float stroke = ImMax(1.6f, io.DisplaySize.y / 440.f);
+        dl->AddEllipse(center, radius, IM_COL32(30,6,3,225), 0, 48, stroke*2.5f);
+        dl->AddEllipse(center, radius, IM_COL32(255,185,68,255), 0, 48, stroke);
+    }
     float top, bottom;
     int opacity = window_book_borders(io.DisplaySize.x, io.DisplaySize.y, &top, &bottom);
     if (opacity > 0) {

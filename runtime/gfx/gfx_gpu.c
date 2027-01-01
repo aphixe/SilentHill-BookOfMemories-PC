@@ -6449,7 +6449,14 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	}
 	/* an F32F32 surface given more half floats than it has channels: their words stored as they are (usse_spirv.c kind 6) */
 	const int fkind = scene_entry->kind == TK_F32 && (scene_entry->format & 0xf1800000u) == 0x11000000u && fl && fl->color_type == 5 /* TY_F16 */ && fl->color_comps > 2 ? 6 : scene_entry->kind;
-	ShaderEntry *fs = get_shader(d->fprog, fp, vp, vl, fl, sa_for_smp, fkind, cube_mask, snap_mask, 0, 0);
+	/* Only the static room material in the main depth pass. The postprocess
+     * quad also writes depth, as do characters and their silhouettes. */
+    extern float window_book_fade(float plane[2]);
+    float floor_plane[2], fade_distance = 0;
+    if (scene_entry->width == 960 && d->depth_write && d->depth_func == 3 &&
+        !d->viewport_disabled && usse_program_hash(fp) == 0x65b9eba5u &&
+        (fade_distance = window_book_fade(floor_plane)) > 0) cube_mask |= BOOK_FADE;
+    ShaderEntry *fs = get_shader(d->fprog, fp, vp, vl, fl, sa_for_smp, fkind, cube_mask, snap_mask, 0, 0);
 	{	/* RECOMP_GXM_PATCHER_LOG=1: each fragment program's first draw, against when the game's shader patcher made it (hooks.c gxm_fp_create) */
 		static int on = -1; if (on < 0) on = getenv("RECOMP_GXM_PATCHER_LOG") != 0;
 		if (on) { static uint32_t seen[4096]; static int ns; int k = 0; for (; k < ns && seen[k] != d->fprog; k++) {}
@@ -6889,7 +6896,15 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		int vz_on = d->viewport_set && !d->viewport_disabled;
 		b->vu.viewport_z[0] = b->fu.viewport_z[0] = vz_on ? d->vp_zoff : 0.0f; b->vu.viewport_z[1] = b->fu.viewport_z[1] = vz_on ? d->vp_zscale : 1.0f;
 		b->vu.viewport_z[2] = b->vu.viewport_z[3] = b->fu.viewport_z[2] = b->fu.viewport_z[3] = 0;
-		if (d->viewport_set && d->viewport_disabled && !g_points_draw) { b->vu.viewport_z[2] = 2.0f / (float)vw; b->vu.viewport_z[3] = 2.0f / (float)scene_entry->height; }   /* (emit_vert_epilogue's pixel -> clip mapping) */
+		if (cube_mask & BOOK_FADE) {
+            /* Fragment shaders do not use the vertex stream descriptors. */
+            memcpy(b->fu.stream[0], floor_plane, sizeof floor_plane);
+            b->fu.viewport_z[0] = 2.f / (scene_entry->width * scene_sx);
+            b->fu.viewport_z[1] = 2.f / (scene_entry->height * scene_sy);
+            b->fu.viewport_z[2] = 1.f / fade_distance;
+            b->fu.viewport_z[3] = fade_distance * (fade_distance - 1.f);
+        }
+        if (d->viewport_set && d->viewport_disabled && !g_points_draw) { b->vu.viewport_z[2] = 2.0f / (float)vw; b->vu.viewport_z[3] = 2.0f / (float)scene_entry->height; }   /* (emit_vert_epilogue's pixel -> clip mapping) */
 		if (g_points_draw) {   /* point sprites: half a target pixel in NDC per axis, signed for the screen's directions (gfx_soft.c's render_points_interp) */
 			float kx, ky; int ydown, xleft = 0;
 			if (d->viewport_set && d->viewport_disabled) { kx = ky = 1; ydown = 1; }

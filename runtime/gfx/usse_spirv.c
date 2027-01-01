@@ -1128,7 +1128,7 @@ void usse_spirv_key(const UsseProgram *prog, const UsseFragLayout *fl, const uin
 		if (unit >= 0 && unit < 16) used |= 1u << unit;
 	}
 	if (fl) for (int i = 0; i < fl->niters; i++) if (fl->iters[i].is_tex && fl->iters[i].tex_unit >= 0 && fl->iters[i].tex_unit < 16) used |= 1u << fl->iters[i].tex_unit;
-	if (cube_mask) *cube_mask &= used;
+	if (cube_mask) *cube_mask &= used | BOOK_FADE;
 	if (snap_mask) *snap_mask &= used | (used << 16);
 	if (color_kind && *color_kind >= 0) *color_kind = *color_kind == 5 || *color_kind == 6 ? *color_kind : fl && (fl->color_type == TY_U32 || fl->color_type == TY_S32) && (*color_kind == 1 || *color_kind == 2) ? *color_kind : 0;   /* (emit_frag_epilogue: raw words by kind 1, 2, else bytes; kind 5 packs every colour; kind 6: half floats packed in an F32F32 surface's words) */
 }
@@ -2406,7 +2406,54 @@ SpirvModule usse_spirv_translate(const UsseProgram *prog, const UsseVertexLayout
 			INS(&s->decos, SpvOpDecorate, g.var_frag_coord, SpvDecorationBuiltIn, SpvBuiltInFragCoord);
 			break;
 		}
-		emit_frag_prologue(&g, sa_tex_unit, &ok);
+		if (g.cube_mask & BOOK_FADE) {
+            if (!g.var_frag_coord) {
+                g.var_frag_coord = global_var(s, t_ptr(s, SpvStorageInput, t_v4), SpvStorageInput, 0);
+                INS(&s->decos, SpvOpDecorate, g.var_frag_coord, SpvDecorationBuiltIn, SpvBuiltInFragCoord);
+            }
+            uint32_t tf = t_float(s), fc = load(s, t_vec(s, tf, 4), g.var_frag_coord);
+            uint32_t w = composite_extract1(s, tf, fc, 3);
+            uint32_t x = composite_extract1(s, tf, fc, 0), y = composite_extract1(s, tf, fc, 1);
+            uint32_t noise = glsl1(s, 10 /* Fract */, fop2(s, SpvOpFAdd, fop2(s, SpvOpFMul, x, c_float(s, 0.7548777f)), fop2(s, SpvOpFMul, y, c_float(s, 0.5698403f))));
+            /* FragCoord.w is reciprocal camera distance. Dither across
+             * one world unit so moving past a wall doesn't pop a whole face. */
+            uint32_t ptr = nid(s);
+            INS(&s->func, SpvOpAccessChain, t_ptr(s, SpvStorageUniform, t_v4), ptr, g.var_sa, c_uint(s, 1));
+            uint32_t params = load(s, t_v4, ptr);
+            uint32_t amount = fop2(s, SpvOpFMul, composite_extract1(s,tf,params,3),
+                fop2(s, SpvOpFSub, w, composite_extract1(s,tf,params,2)));
+            /* Feather the opening around the sight line. Preserve the sides
+             * of the room and the floor in front of an overhead camera. */
+            uint32_t radius = c_float(s, 0), screen_y = 0;
+            for (int axis = 0; axis < 2; axis++) {
+                uint32_t d = fop2(s, SpvOpFSub, fop2(s, SpvOpFMul, axis ? y : x,
+                    composite_extract1(s,tf,params,axis)), c_float(s,1));
+                if (axis) screen_y = d;
+                else d = fop2(s, SpvOpFMul, d, c_float(s,1.65f));
+                radius = fop2(s, SpvOpFAdd, radius, fop2(s, SpvOpFMul,d,d));
+            }
+            /* Keep surfaces below the player's feet opaque even inside the
+             * opening. A raised surface can still occlude the character. */
+            uint32_t plane[2];
+            for (int i = 0; i < 2; ++i) {
+                uint32_t addr = nid(s);
+                INS(&s->func, SpvOpAccessChain, g.ptr_sa_u, addr, g.var_sa, c_uint(s, 5), c_uint(s, 0), c_uint(s, i));
+                plane[i] = result1(s, &s->func, SpvOpBitcast, tf, load(s, t_uint(s), addr));
+            }
+            uint32_t floor_w = fop2(s, SpvOpFAdd, plane[0], fop2(s, SpvOpFMul, screen_y, plane[1]));
+            uint32_t above = fop2(s, SpvOpFMul, c_float(s, 128.f), fop2(s, SpvOpFSub, w, floor_w));
+            amount = glsl2(s, GLSLFMin, amount, above);
+            uint32_t edge = fop2(s, SpvOpFMul, c_float(s,3.f), fop2(s, SpvOpFSub,c_float(s,.90f),radius));
+            uint32_t coverage = fclamp(s,glsl2(s, GLSLFMin,amount,edge),0.f,.96f);
+            uint32_t cond = result2(s, &s->func, SpvOpFOrdGreaterThan, t_bool(s), coverage, noise);
+            uint32_t killblk = nid(s), merge = nid(s);
+            INS(&s->func, SpvOpSelectionMerge, merge, 0);
+            INS(&s->func, SpvOpBranchConditional, cond, killblk, merge);
+            INS(&s->func, SpvOpLabel, killblk);
+            INS0(&s->func, SpvOpKill);
+            INS(&s->func, SpvOpLabel, merge);
+        }
+        emit_frag_prologue(&g, sa_tex_unit, &ok);
 		if (ok && g.fetch) emit_frag_fetch(&g, &ok);
 	}
 

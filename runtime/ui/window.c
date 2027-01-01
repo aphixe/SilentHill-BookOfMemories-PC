@@ -30,6 +30,7 @@
  */
 #include <SDL3/SDL.h>
 #include "book_launch_display.h"
+#include "book_lock.h"
 #include "present_pacing.h"
 #include "gpulock.h"   /* every SDL submit/fence call below is the locked one: Homebrew SDL 3.4.16's Metal fence race, see that header */
 #include <pthread.h>
@@ -548,6 +549,16 @@ static int book_camera_recent(uint64_t frame) {
 	uint64_t seen = __atomic_load_n(&book_view_frame, __ATOMIC_RELAXED);
 	return seen && frame - seen <= 4;
 }
+/* Searching a cabinet pauses the camera, but the world and backpack
+ * are still drawn under the item panel. Keep the gameplay presentation
+ * for as long as that HUD is refreshed. Never extend gameplay input,
+ * targeting, or camera effects just because the HUD is visible. */
+static uint64_t book_bag_frame;
+static int book_world_visible(void) {
+    uint64_t bag = __atomic_load_n(&book_bag_frame, __ATOMIC_RELAXED) >> 4;
+    uint64_t frame = display_frames();
+    return book_camera_recent(frame) || (bag && frame >= bag && frame - bag <= 2);
+}
 /* Journal frames already contain a centered book over the full-height world.
  * Other menus still arrive as a single finished image. */
 static int book_page;
@@ -557,7 +568,7 @@ int window_book_layers(void) {
     return window_book_vertical_projection() < 1.f && settings_int("book_hud_16_10", 2) == 2;
 }
 static int book_center_menu(void) {
-    return !book_page_active() && window_book_layers() && !book_camera_recent(display_frames());
+    return !book_page_active() && window_book_layers() && !book_world_visible();
 }
 static float picture_aspect(void) {
 	return (960.0f / 544.0f) * window_aspect_widen() * window_book_vertical_projection();
@@ -595,6 +606,45 @@ static void present_rect(float ww, float wh, float sw, float sh,
 		*dw = ew * s; *dh = sh * s; *dx = (ww - *dw) * 0.5f; *dy = (wh - *dh) * 0.5f;
 	}
 	}
+}
+/* Only copy camera-relative coordinates across threads. The UI never
+ * holds a guest pointer and draws against the current fit/crop rectangle. */
+static pthread_mutex_t target_mutex = PTHREAD_MUTEX_INITIALIZER;
+static float target_x, target_y, target_z, projection_x, projection_y, target_pitch;
+static uint64_t target_frame;
+void window_book_projection(float x, float y) {
+    if (!(x > 0.1f && x < 5 && y > 0.1f && y < 8)) return;
+    pthread_mutex_lock(&target_mutex);
+    projection_x = x;
+    projection_y = y;
+    pthread_mutex_unlock(&target_mutex);
+}
+void window_book_target(const float *p, const float *camera, float yaw, float pitch) {
+    float x = p[0] - camera[0], y = p[1] + .14f - camera[1], z = p[2] - camera[2];
+    float forward = x * sinf(yaw) + z * cosf(yaw);
+    pthread_mutex_lock(&target_mutex);
+    target_x = x * cosf(yaw) - z * sinf(yaw);
+    target_y = y * cosf(pitch) + forward * sinf(pitch);
+    target_z = forward * cosf(pitch) - y * sinf(pitch);
+    target_pitch = pitch;
+    target_frame = display_frames();
+    pthread_mutex_unlock(&target_mutex);
+}
+int window_book_ring(float width, float height, float *out) {
+    pthread_mutex_lock(&target_mutex);
+    float x = target_x, y = target_y, z = target_z, px = projection_x, py = projection_y, pitch = target_pitch;
+    uint64_t frame = target_frame;
+    pthread_mutex_unlock(&target_mutex);
+    if (!frame || display_frames() - frame > 2 || !(z > 1 && px > 0 && py > 0)) return 0;
+    float sx,sy,sw,sh,dx,dy,dw,dh;
+    present_rect(width,height,960,544,&sx,&sy,&sw,&sh,&dx,&dy,&dw,&dh);
+    float u = 480 * (1 + px*x/z), v = 272 * (1 - py*y/z);
+    if (!(u >= sx && u <= sx+sw && v >= sy && v <= sy+sh)) return 0;
+    out[0] = dx + (u-sx)*dw/sw;
+    out[1] = dy + (v-sy)*dh/sh;
+    out[2] = fminf(.13f*dw, fmaxf(.015f*dw, 480*px*1.55f/z*dw/sw));
+    out[3] = out[2] * fmaxf(.22f, sinf(pitch));
+    return 1;
 }
 /* Follow the actual fit/crop rectangle, including resizes and high DPI. */
 int window_book_borders(float width, float height, float *top, float *bottom) {
@@ -663,7 +713,7 @@ void window_controls_row(int i, const char **action, const char **key, const cha
 		if (book_controls() && !display_pstv_active())
 			snprintf(buf[i], sizeof buf[i], "%s toggles right-stick cursor. Hold %s and aim with either stick. Hold %s, %s or %s to drag. Release to drop.",
 			         LAB(rear ? PBA_R3 : PBA_L3), LAB(rear ? PBA_R2 : PBA_L2), LAB(PBA_CROSS), LAB(PBA_L), LAB(PBA_R));
-		if (book_controls() && !display_pstv_active() && settings_int("book_camera_clicks", 0))
+		if (book_controls() && !display_pstv_active() && (settings_int("book_camera_clicks", 0) || (rear && settings_int("book_r3_lock", 0))))
 			snprintf(buf[i], sizeof buf[i], "Hold %s and click %s to lock. Click either stick to exit.",
 			         LAB(rear ? PBA_R2 : PBA_L2), LAB(rear ? PBA_R3 : PBA_L3));
 		*pad = buf[i];
@@ -720,7 +770,6 @@ static uint64_t book_tap_state;
 static int book_heal_held;
 static int book_bag_held, book_bag_modifier_consumed;
 static unsigned book_bag_consumed;
-static uint64_t book_bag_frame;
 void window_book_bag_drawn(unsigned slots) {
     __atomic_store_n(&book_bag_frame, (display_frames()<<4) | slots, __ATOMIC_RELAXED);
 }
@@ -733,12 +782,12 @@ float window_book_hud_projection(void) {
 	/* The separate menu presentation path already handles its own input. */
 	int mode = settings_int("book_hud_16_10", 2);
 	if (mode == 0) return 1.0f;
-	if (mode == 1) return book_in_play(display_frames()) ? scale : 1.0f;
-	if (!book_camera_recent(display_frames())) return 1.0f;
+	if (!book_world_visible()) return 1.0f;
+    if (mode == 1) return !overlay_is_open() && !overlay_dialog_active() ? scale : 1.0f;
 	return 0.9f;  /* (16:10) / (16:9), independent of the 960x544 camera */
 }
 int window_book_custom_hud(void) {
-	return book_controls() && book_camera_recent(display_frames()) && settings_int("book_hud_custom",0) &&
+	return book_controls() && book_world_visible() && settings_int("book_hud_custom",0) &&
 	       (window_book_vertical_projection() >= 1.f || settings_int("book_hud_16_10",2) == 2);
 }
 static int last_touch_key[2];   /* the input behind each panel's latest contact (window_last_touch_key) */
@@ -1285,10 +1334,100 @@ void window_present(uint32_t base, uint32_t w, uint32_t h, uint32_t pitch) {
 }
 
 static int book_camera_on(void);
+static int book_lock;
+static uint64_t combat_frame;
+static int book_combat_active(void) {
+    uint64_t seen = __atomic_load_n(&combat_frame, __ATOMIC_RELAXED);
+    return seen && display_frames()-seen <= 4 && !overlay_is_open() && !overlay_dialog_active();
+}
+static int orbit_angle;
+int window_book_r3_state(void) {
+    return __atomic_load_n(&book_lock, __ATOMIC_RELAXED);
+}
+void window_book_release_target(void) {
+    __atomic_store_n(&book_lock, 0, __ATOMIC_RELAXED);
+}
+void window_book_set_orbit(float angle) {
+    if (isfinite(angle))
+        __atomic_store_n(&orbit_angle, (int)(remainderf(angle,6.2831853f)*100000.f), __ATOMIC_RELAXED);
+}
+void window_book_combat(uint32_t player, int locked) {
+    static uint32_t last_player;
+    static unsigned misses;
+    if (last_player != player) window_book_release_target();
+    last_player = player;
+    __atomic_store_n(&combat_frame, display_frames(), __ATOMIC_RELAXED);
+    int state = window_book_r3_state();
+    if (!state) misses = 0;
+    else if (state == BOOK_RELEASE_FOR_NEXT) {
+        if (!locked) {
+            misses = 0;
+            __atomic_compare_exchange_n(&book_lock,&state,BOOK_NEXT,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+        } else if (++misses > 15) {
+            misses = 0;
+            window_book_release_target();
+        }
+    } else if (locked) {
+        misses = 0;
+        int pending = state;
+        __atomic_compare_exchange_n(&book_lock,&pending,BOOK_LOCKED,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+    } else if (state == BOOK_LOCKED || ++misses > 15) {
+        misses = 0;
+        window_book_release_target();
+    }
+}
+static void book_orbit_input(uint8_t s[4]) {
+    /* Map horizontal input onto the tangent and vertical onto the radius.
+     * Let the game's own L action handle facing, attacks and collisions. */
+    float a = __atomic_load_n(&orbit_angle,__ATOMIC_RELAXED) / 100000.f;
+    float x = s[0]-128, y = s[1]-128, sn = sinf(a), cs = cosf(a);
+    /* Rotate outside the per-axis dead zone. Otherwise a shallow turn
+     * loses the smaller component and walks away from the target. */
+    const float dead = 24.f;
+    x = copysignf(fmaxf(0, fabsf(x)-dead), x);
+    y = copysignf(fmaxf(0, fabsf(y)-dead), y);
+    float scale = (127.f-dead) / fmaxf(127.f-dead,hypotf(x,y));
+    float u = (x*cs-y*sn)*scale, v = (x*sn+y*cs)*scale;
+    s[0] = (uint8_t)(128 + (fabsf(u)<.5f ? 0 : lroundf(u+copysignf(dead,u))));
+    s[1] = (uint8_t)(128 + (fabsf(v)<.5f ? 0 : lroundf(v+copysignf(dead,v))));
+}
+/* Publish a single camera snapshot. The projection can change with aspect ratio. */
+static float fade_distance, fade_plane[2];
+float window_book_fade(float plane[2]) {
+    if (!book_camera_recent(display_frames())) return 0;
+    pthread_mutex_lock(&target_mutex);
+    float distance = fade_distance;
+    memcpy(plane, fade_plane, sizeof fade_plane);
+    pthread_mutex_unlock(&target_mutex);
+    return distance;
+}
+void window_book_set_fade(float distance, float height, float pitch) {
+    pthread_mutex_lock(&target_mutex);
+    fade_distance = 0;
+    if (distance > 1 && height > .25f && projection_y > 0) {
+        /* Reciprocal depth of the plane just above the player's feet,
+         * as a linear function of screen Y in [-1,1] (positive down). */
+        float h = height - .25f;
+        fade_plane[0] = sinf(pitch) / h;
+        fade_plane[1] = cosf(pitch) / (projection_y * h);
+        fade_distance = distance;
+    }
+    pthread_mutex_unlock(&target_mutex);
+}
+
 void window_input(uint32_t *b, uint8_t s[4]) {
-	*b = buttons & ~(L3 | R3 | PAD_L2 | PAD_R2);
+    *b = buttons & ~(L3 | R3 | PAD_L2 | PAD_R2);
+    int r3 = window_book_r3_state();
+    if (r3) {
+        if (!book_combat_active() || cur_mode || !settings_int("book_r3_lock", 0)) { window_book_release_target(); r3 = 0; }
+        else if (r3 != BOOK_RELEASE_FOR_NEXT) *b |= LTRIG;
+    }
 	for (int i = 0; i < 4; i++) s[i] = sticks[i];
-	/* the sticks are the touch cursor while a bumper is held -- unless the touchpad is doing the touching
+	if (r3) {
+        s[2] = s[3] = 128; /* no native right-stick retarget while latched */
+        if (r3 == BOOK_LOCKED) book_orbit_input(s);
+    }
+    /* the sticks are the touch cursor while a bumper is held -- unless the touchpad is doing the touching
 	 * (RB held only to put its fingers on the rear panel: the sticks stay the game's) */
 	if (cur_mode && !touchpad_active()) {
 		if (!cursor_lock) s[0] = s[1] = 128;
@@ -1310,6 +1449,12 @@ static void book_switch_camera(void) {
 	__atomic_store_n(&book_reset_pending, 0, __ATOMIC_RELAXED);
 	__atomic_fetch_xor(&book_camera_toggle, 1, __ATOMIC_RELAXED);
 	overlay_toast_titled("Camera", book_camera_on() ? "Third person (experimental)" : "Original", 2.0);
+}
+int window_book_third_person(void) { return book_camera_on(); }
+void window_book_toggle_view(void) { book_switch_camera(); }
+float window_book_distance(void) {
+    float d = (float)settings_float("book_camera_distance", 9.0);
+    return d >= 5.5f && d <= 14.f ? d : 9.f;
 }
 static void book_look_key(SDL_Keycode k, SDL_Scancode scan, int down, int repeat) {
     int bit = k == SDLK_J ? 1 : k == SDLK_L ? 2 : k == SDLK_I ? 4 : k == SDLK_K ? 8 : k == SDLK_HOME ? 16 : 0;
@@ -1476,6 +1621,65 @@ static void toggle_mouse_look(void) {
 	settings_save();
 	overlay_toast_titled("Mouse look", look ? "On" : "Off - cursor released", 1.5);
 }
+/* Input thread only. Acquire on first press. When already locked,
+ * distinguish a tap to cycle from a hold to release before switching. */
+enum { TARGET_TAB = 1, TARGET_MOUSE, TARGET_PAD };
+static int target_button, target_cycle;
+static uint64_t target_start;
+static void book_target_hold(void) {
+    if (target_button && now_us() - target_start >= 400000) {
+        window_book_release_target();
+        target_button = 0;
+    }
+}
+static void book_target_press(int button, int down) {
+    if (down) {
+        if (target_button) return;
+        target_button = button;
+        target_start = now_us();
+        int state = window_book_r3_state();
+        target_cycle = state == BOOK_LOCKED;
+        if (!state) __atomic_store_n(&book_lock, BOOK_ACQUIRE, __ATOMIC_RELAXED);
+    } else if (target_button == button) {
+        book_target_hold();
+        if (target_button && target_cycle) {
+            int locked = BOOK_LOCKED;
+            __atomic_compare_exchange_n(&book_lock,&locked,BOOK_RELEASE_FOR_NEXT,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+        }
+        target_button = 0;
+    }
+}
+static int book_target_event(const SDL_Event *event) {
+    static int tab_down;
+    if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST) tab_down = target_button = 0;
+    int keyboard = event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP;
+    if (keyboard) {
+        if (event->key.key != SDLK_TAB) return 0;
+        if (event->type == SDL_EVENT_KEY_UP) {
+            int consumed = tab_down;
+            tab_down = 0;
+            book_target_press(TARGET_TAB, 0);
+            return consumed;
+        }
+        if (event->key.repeat) return tab_down;
+        tab_down = 0;
+        if (event->key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT)) return 0;
+    } else {
+        if ((event->type != SDL_EVENT_MOUSE_BUTTON_DOWN && event->type != SDL_EVENT_MOUSE_BUTTON_UP) ||
+            event->button.button != SDL_BUTTON_MIDDLE) return 0;
+        if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+            book_target_press(TARGET_MOUSE, 0);
+            return 1;
+        }
+    }
+    if (!book_controls() || display_pstv_active() || cur_mode ||
+        !settings_int("book_r3_lock", 0) || !book_combat_active()) return 0;
+    if (keyboard) tab_down = 1;
+    kbm_used();
+    kbm_auto = 1;
+    book_target_press(keyboard ? TARGET_TAB : TARGET_MOUSE, 1);
+    return 1;
+}
 static int book_shortcut(SDL_Keycode key, int repeat) {
 	if (!book_controls()) return 0;
 	int action = window_key_action(key);
@@ -1524,7 +1728,12 @@ static void pad_input(SDL_Gamepad *pad, int in, int dn) {
 	if (a == PBA_L || a == PBA_R) pad_main(pad, a == PBA_R, dn);
 	else if (a == PBA_L2 || a == PBA_R2) pad_second(pad, a == PBA_R2, dn);
 	else if ((a == PBA_L3 || a == PBA_R3) && book_controls() && !display_pstv_active()) {
-		if (settings_int("book_camera_clicks", 0)) {
+		int targeting = a == PBA_R3 && settings_int("book_r3_lock", 0);
+        if (targeting && !cursor_lock && !lb_held && !rb_held && book_combat_active()) {
+            book_target_press(TARGET_PAD, dn);
+            return;
+        }
+        if (settings_int("book_camera_clicks", 0) || (targeting && (rb_held || cursor_lock))) {
 			if (!dn || overlay_is_open() || overlay_dialog_active()) return;
 			int mode = a == PBA_L3 ? 1 : 2;
 			if (lb_held || rb_held) {
@@ -1734,6 +1943,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			 * the input to keyboard + mouse */
 			if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) { screen_finger(&e); continue; }
 			if ((e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID) || ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.which == SDL_TOUCH_MOUSEID)) continue;
+			if (book_target_event(&e)) continue;
 			if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y && book_bag_slots()>=4 &&
                 settings_int("book_wheel_weapons",1)) {
                 float dy=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
@@ -1785,7 +1995,8 @@ void window_run(void *(*fn)(void *), void *arg) {
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F8) raw_look_toggle();   /* the experimental raw mouse look (hooks.c) */
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F4) { extern void gfx_gpu_fsr_toggle(void); gfx_gpu_fsr_toggle(); }   /* FSR 3.1 anti-aliasing off and on, live (RECOMP_FSR: gfx_gpu.c) */
 			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F7) { extern void camera_light_toggle(void); camera_light_toggle(); }   /* the rear camera's lamp (camera.c: Uncharted's hold-it-to-the-light puzzles) */
-			if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) __atomic_store_n(&book_camera_keys, 0, __ATOMIC_RELAXED);
+			if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) window_book_release_target();
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) __atomic_store_n(&book_camera_keys, 0, __ATOMIC_RELAXED);
 			if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && book_controls()) {
 				SDL_Keycode k = e.key.key;
 				int down = e.type == SDL_EVENT_KEY_DOWN;
@@ -1820,7 +2031,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 				pad_gyro = g && a;
 				fprintf(stderr, "gamepad: %s%s%s\n", SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "?", SDL_GetNumGamepadTouchpads(pad) > 0 ? ", touchpad" : "", pad_gyro ? ", gyro" : "");
 			}
-			if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) { SDL_CloseGamepad(pad); pad = 0; __atomic_store_n(&pad_connected, 0, __ATOMIC_RELAXED); pad_gyro = 0; __atomic_store_n(&book_look_axes, 0x8080, __ATOMIC_RELAXED); motion_lost(); gamepad_touch_release(); buttons = 0; for (int i = 0; i < 4; i++) { sticks[i] = 128; pad_raw[i] = 0; } }
+			if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) { target_button = 0; window_book_release_target(); SDL_CloseGamepad(pad); pad = 0; __atomic_store_n(&pad_connected, 0, __ATOMIC_RELAXED); pad_gyro = 0; __atomic_store_n(&book_look_axes, 0x8080, __ATOMIC_RELAXED); motion_lost(); gamepad_touch_release(); buttons = 0; for (int i = 0; i < 4; i++) { sticks[i] = 128; pad_raw[i] = 0; } }
 			if (e.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE) {
 				if (e.gsensor.sensor == SDL_SENSOR_ACCEL) motion_feed_accel(e.gsensor.data, e.gsensor.sensor_timestamp);
 				else if (e.gsensor.sensor == SDL_SENSOR_GYRO) motion_feed_gyro(e.gsensor.data, e.gsensor.sensor_timestamp);
@@ -2128,7 +2339,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 		{	/* the menu just closed (any way: F10, Escape, a pad combo, its Resume button): the sticks moved
 			 * while it had the events -- a stick let go with the menu up would otherwise stay deflected */
 			static int was_open; int open = overlay_is_open() || overlay_dialog_active();   /* (the save dialog too) */
-			if (open && !was_open) { __atomic_store_n(&book_camera_keys, 0, __ATOMIC_RELAXED); buttons = 0; touch_down = 0; gamepad_touch_release(); for (int i = 0; i < KB_N; i++) kb_binds[i].held = 0; }   /* let go of what was held as it opened */
+			if (open && !was_open) { target_button = 0; window_book_release_target(); __atomic_store_n(&book_camera_keys, 0, __ATOMIC_RELAXED); buttons = 0; touch_down = 0; gamepad_touch_release(); for (int i = 0; i < KB_N; i++) kb_binds[i].held = 0; }   /* let go of what was held as it opened */
 			if (was_open && !open) {
 				kb_reload();   /* (the Controls page may have rebound keys) */
 				for (int i = 0; i < 4; i++) pad_raw[i] = pad ? SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i) : 0;
@@ -2137,7 +2348,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			}
 			was_open = open;
 		}
-		if (book_controls()) book_poll_look(pad);
+		if (book_controls()) { book_target_hold(); book_poll_look(pad); }
 		if (overlay_wants_quit()) { extern void host_summary(const char *why); extern void gfx_gpu_quit(void); host_summary("window closed"); gfx_gpu_quit(); _exit(0); }
 		if (overlay_wants_capture()) { extern void gfxcap_request(void); gfxcap_request(); fprintf(stderr, "capture requested (overlay)\n"); }
 

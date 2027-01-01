@@ -93,8 +93,10 @@ void recomp_ihook_book_aspect(Cpu *c, int reg) {
 	(void)reg;
 	extern float window_book_vertical_projection(void);
 	float scale = window_book_vertical_projection();
-	if (scale == 1.0f) return;
-	c->vfp.f[1] *= scale;
+	extern void window_book_projection(float, float);
+    window_book_projection(c->vfp.f[0], c->vfp.f[1] * scale);
+    if (scale == 1.0f) return;
+    c->vfp.f[1] *= scale;
 	c->vfp.f[5] *= scale;
 }
 

@@ -149,4 +149,8 @@ void usse_spirv_set_pcf(int unit, int taps);
  * Fragment: iterators flagged point_coord read that varying (gfx_soft.c's render_points_interp, on the GPU). */
 void usse_spirv_set_points(int on);
 void usse_spirv_set_probe_off(int off);   /* the next translation without RECOMP_PROBE (gfx_gpu.c: RECOMP_PROBE_FPROG=<addr> probes that fragment program only) */
+/* Cube samplers use bits 0..15. Separate the scenery variant so normal
+ * shaders do not pay for discard or require a cache flush. */
+/* New key so cached depth-only fade shaders are never reused. */
+#define BOOK_FADE (1u << 29)
 #endif
