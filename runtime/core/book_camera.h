@@ -92,6 +92,8 @@ static void book_orbit_angle(uint32_t player, const float *target, float camera)
 	window_book_set_orbit(atan2f(target[0] - pos[0], target[2] - pos[2]) - camera);
 }
 
+#include "../gfx/book_fog.h"
+
 /* CGameView update, after the room camera has finished and before
  * restoring s16 (frame time) and r8 (view). Only follow the local player
  * in the normal overhead view. Leave scripted shots and other actors alone. */
@@ -135,6 +137,11 @@ void recomp_ihook_sh_view(Cpu *c, int reg) {
 			if (depth > 4 && depth < 60) cutoff = depth;
 		}
 		window_book_set_fade(cutoff, height, normal[0]);
+		if (book_fog_tracks_scene()) {
+			float pos[3];
+			memcpy(pos, G(player + 0x8c), sizeof pos);
+			window_book_set_fog_camera(camera, normal, pos);
+		}
 		if (arena && locked && targeting) book_orbit_angle(player, target, normal[1]);
 		if (arena && locked) window_book_target(target, camera, normal[1], normal[0]);
 		owner = 0;
@@ -180,6 +187,11 @@ void recomp_ihook_sh_view(Cpu *c, int reg) {
 	if (locked && targeting) book_orbit_angle(player, target, heading);
 	if (locked) window_book_target(target, pos, heading, pitch);
 	float rotation[] = {pitch, heading, 0};
+	if (book_fog_tracks_scene()) {
+		float player_pos[3];
+		memcpy(player_pos, G(player + 0x8c), sizeof player_pos);
+		window_book_set_fog_camera(pos, rotation, player_pos);
+	}
 	memcpy(G(view + 4), pos, sizeof pos);
 	memcpy(G(view + 0x94), pos, sizeof pos);
 	memcpy(G(view + 0x1c), rotation, sizeof rotation);

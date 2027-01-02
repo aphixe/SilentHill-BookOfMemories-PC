@@ -2,7 +2,7 @@
 
 An unofficial native port for Windows, Linux, Steam Deck and Apple silicon Macs, built with [Project Nativ](https://github.com/TheLostPantheon/nativ). Setup compiles the game locally from your own copy. No game files, firmware or licenses are included.
 
-[Windows download](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.50) · [Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/latest) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
+[Windows download](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.51) · [Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.50) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
 
 ## What experimental and test builds mean
 
@@ -322,6 +322,14 @@ The shortcut uses the game's normal zone transition. To change zones during a ru
 **Modify attributes** sets individual base stats from 1 to 25. Leave a slider at 0 for normal progression. Equipment can still change the displayed totals. **Back up Saves first.** The game saves changed attributes. Turning the cheat off does not restore previous values.
 
 The checkboxes reset after launching. Back up your saves first because the game can save changes such as a custom karma level. Shortcuts that skip the launcher also skip the cheat controls.
+
+## Custom fog
+
+Custom fog starts off. In the standard Windows Vulkan build, open **F10 → Display → Tune fog** and check **Enable custom fog**. Once you enter a zone, the preview beside the sliders updates while gameplay is paused.
+
+Adjust **Density** up to 350%. **Near mist** controls fog close to your character, **Fog noise** shapes the clouds, and **Film grain** controls the fine speckles. Fog works with the overhead and third-person cameras, including the shoulder view.
+
+![Custom fog in third-person gameplay](docs/book-of-memories-custom-fog.png)
 
 ## Display effects
 

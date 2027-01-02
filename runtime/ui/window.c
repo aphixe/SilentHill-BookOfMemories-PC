@@ -610,8 +610,42 @@ static void present_rect(float ww, float wh, float sw, float sh,
 /* Only copy camera-relative coordinates across threads. The UI never
  * holds a guest pointer and draws against the current fit/crop rectangle. */
 static pthread_mutex_t target_mutex = PTHREAD_MUTEX_INITIALIZER;
+#include "../gfx/book_fog.h"
 static float target_x, target_y, target_z, projection_x, projection_y, target_pitch;
 static uint64_t target_frame;
+static BookFogCamera fog_camera;
+static uint64_t fog_camera_frame;
+
+void window_book_set_fog_camera(const float *position, const float *rotation, const float *player) {
+    const float pitch = rotation[0], yaw = rotation[1];
+    float forward = (player[0] - position[0]) * sinf(yaw) + (player[2] - position[2]) * cosf(yaw);
+    float distance = forward * cosf(pitch) - (player[1] - position[1] - 1.0f) * sinf(pitch);
+    if (!(distance > 0.0f && distance < 100.0f)) return;
+    pthread_mutex_lock(&target_mutex);
+    memcpy(fog_camera.position, position, sizeof fog_camera.position);
+    fog_camera.pitch = pitch;
+    fog_camera.yaw = yaw;
+    fog_camera.player_depth = distance;
+    fog_camera_frame = display_frames();
+    pthread_mutex_unlock(&target_mutex);
+}
+
+int window_book_fog_camera(BookFogCamera *camera) {
+    if (!book_world_visible()) return 0;
+    const uint64_t frame = display_frames();
+    const uint64_t bag = __atomic_load_n(&book_bag_frame, __ATOMIC_RELAXED) >> 4;
+    pthread_mutex_lock(&target_mutex);
+    int ready = fog_camera_frame && projection_x > 0 && projection_y > 0 &&
+        (frame - fog_camera_frame <= 4 || (bag && frame - bag <= 2));
+    if (ready) {
+        *camera = fog_camera;
+        camera->projection[0] = projection_x;
+        camera->projection[1] = projection_y;
+    }
+    pthread_mutex_unlock(&target_mutex);
+    return ready;
+}
+
 void window_book_projection(float x, float y) {
     if (!(x > 0.1f && x < 5 && y > 0.1f && y < 8)) return;
     pthread_mutex_lock(&target_mutex);
