@@ -2,7 +2,7 @@
 
 An unofficial native port for Windows, Linux, Steam Deck and Apple silicon Macs, built with [Project Nativ](https://github.com/TheLostPantheon/nativ). Setup compiles the game locally from your own copy. No game files, firmware or licenses are included.
 
-[Windows download](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.51) · [Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.50) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
+[Windows download](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.51) · [Linux downloads](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.51) · [Mac prerelease](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.47-mac.5) · [HD textures](#hd-textures) · [Controls](#controls) · [Saves](#saves) · [Release history](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases)
 
 ## What experimental and test builds mean
 
@@ -135,7 +135,7 @@ tools, the firmware and everything else it no longer needs.
 
 ## Windows VR preview
 
-**[Download Windows VR Setup v0.3.50-vr.1](https://media.githubusercontent.com/media/aphixe/SilentHill-BookOfMemories-PC/480d69c3b27d8b800a3f25fccf046cf0378f9b9b/downloads/SilentHillBoM-PC-Setup-v0.3.50-vr.1.exe)** (184 MiB) · [SHA-256 checksum](https://raw.githubusercontent.com/aphixe/SilentHill-BookOfMemories-PC/480d69c3b27d8b800a3f25fccf046cf0378f9b9b/downloads/SilentHillBoM-PC-Setup-v0.3.50-vr.1.exe.sha256)
+**[Download Windows VR Setup v0.3.51-vr.1](https://github.com/aphixe/SilentHill-BookOfMemories-PC/releases/tag/v0.3.51-vr.1)**
 
 This experimental preview requires Windows and the US edition updated to v1.01 (`PCSE00011`). Back up your saves before updating. The floating stereo screen, grip controls, depth settings, touch cursor and F10 menu have been tested on Quest 3 with Virtual Desktop. The new camera and targeting features have been tested with simulated headset input. Feedback on comfort and ring alignment is welcome.
 
@@ -325,7 +325,7 @@ The checkboxes reset after launching. Back up your saves first because the game 
 
 ## Custom fog
 
-Custom fog starts off. In the standard Windows Vulkan build, open **F10 → Display → Tune fog** and check **Enable custom fog**. Once you enter a zone, the preview beside the sliders updates while gameplay is paused.
+Custom fog starts off. In the Windows or Linux Vulkan build, including the Windows VR preview, open **F10 → Display → Tune fog** and check **Enable custom fog**. Once you enter a zone, the preview beside the sliders updates while gameplay is paused.
 
 Adjust **Density** up to 350%. **Near mist** controls fog close to your character, **Fog noise** shapes the clouds, and **Film grain** controls the fine speckles. Fog works with the overhead and third-person cameras, including the shoulder view.
 
