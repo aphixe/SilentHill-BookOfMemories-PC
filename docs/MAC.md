@@ -34,7 +34,9 @@ Setup checks the executable against the regional pack and layers any update in s
 
 Under **Saves**, use **Open save folder** to copy saves between Mac and Windows with the game closed. You can also use **Export to zip** on either platform and **Import** on the other. Import accepts a ZIP or a save folder and copies your current saves to **Save Backups** first.
 
-**Mac v0.3.50-mac.1 requires a full rebuild for the new targeting hooks.** Quit the game and launcher, back up Saves and replace Book of Memories.app beside Game. Open the new app and choose **Update this install**. Confirm the same region, patch, expansion and storage option as before, then install into that same folder. Keep any linked source folders available. The installer preserves saves and settings. New users can run the same app from the extracted folder and follow the installation steps above.
+**Run a full rebuild to update to Mac v0.3.51-mac.1.** Quit the game and launcher, back up Saves and replace Book of Memories.app beside Game. Open the new app and choose **Update this install**. Confirm the same region, patch, expansion and storage option as before, then install into that same folder. Keep any linked source folders available. The installer preserves saves and settings. New users can run the same app from the extracted folder and follow the installation steps above.
+
+**Custom fog** starts off. Enter a zone and open **F10 → Display → Tune fog** (Fn+F10 on some keyboards). Enable custom fog to preview changes to density, near mist, noise and film grain while paused. Select **Reset fog settings** to restore the defaults.
 
 **Puzzle controls** — Hold **LB/L1** to aim with either stick. Hold **A/Cross** or a trigger over the piece, drag it to its slot, then release the button before letting go of LB/L1. The cursor stays still for the first 50 milliseconds of an A press to prevent bumps. The front screen uses one contact even when switching sticks. Rear two-point Karma controls still work with **RB/R1**.
 

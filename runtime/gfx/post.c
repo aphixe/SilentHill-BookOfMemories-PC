@@ -171,7 +171,7 @@ static SDL_GPUGraphicsPipeline *display_pipeline(SDL_GPUDevice *gpu, SDL_GPUText
 	return effect;
 }
 static float control(int i) {
-	const BookControl *opt = &book_controls[i];
+	const BookControl *opt = &book_display_controls[i];
 	float v = (float)settings_float(opt->key, opt->initial);
 	return v >= opt->low && v <= opt->high ? v : opt->initial;
 }

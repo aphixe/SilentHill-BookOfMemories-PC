@@ -2,7 +2,7 @@
 /* The menu and render pass share ranges, default values and uniform order.
  * Percentages are stored as displayed. See book_display.frag. */
 typedef struct { const char *key, *label, *format; float initial, low, high; } BookControl;
-static const BookControl book_controls[] = {
+static const BookControl book_display_controls[] = {
 	{"book_bloom", "Bloom", "%.0f%%", 35, 0, 150},
 	{"book_vignette", "Vignette", "%.0f%%", 38, 0, 100},
 	{"book_curve", "Curvature", "%.0f%%", 24, 0, 100},
