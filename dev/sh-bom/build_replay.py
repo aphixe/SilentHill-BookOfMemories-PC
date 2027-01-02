@@ -65,6 +65,11 @@ def resolve(rel):
 SHIM = """/* written by build_replay.py: the POSIX names gfxreplay.c uses that win32_compat.h doesn't give it */
 #include <stdlib.h>
 static inline int setenv(const char *k, const char *v, int overwrite) { return !overwrite && getenv(k) ? 0 : _putenv_s(k, v); }
+#if __has_include("book_fog.h")
+#include "book_fog.h"
+/* Old captures carry the draws and depth but have no live camera snapshot. */
+int window_book_fog_camera(BookFogCamera *camera) { (void)camera; return 0; }
+#endif
 """
 
 
@@ -111,6 +116,8 @@ def main():
     if not os.path.isfile(CC): sys.exit(f"build_replay: no compiler at {CC}")
     os.makedirs(OUT_DIR, exist_ok=True)
     srcs = [resolve(r) for r in SOURCES]
+    if os.path.isfile(os.path.join(RT, "gfx", "book_fog.c")):
+        srcs.append(resolve("gfx/book_fog.c"))
     shim = write_shim()
 
     cpu = os.environ.get("RECOMP_CPU") or "native"

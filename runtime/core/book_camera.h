@@ -92,6 +92,7 @@ static void book_orbit_angle(uint32_t player, const float *target, float camera)
 	window_book_set_orbit(atan2f(target[0] - pos[0], target[2] - pos[2]) - camera);
 }
 
+#include "../gfx/book_fog.h"
 #include "book_vr.h"
 /* Compose one fresh viewer sample with the base view. Do not feed head
  * motion back into the orbit, target follow smoothing or next frame. */
@@ -155,6 +156,11 @@ void recomp_ihook_sh_view(Cpu *c, int reg) {
 			if (depth > 4 && depth < 60) cutoff = depth;
 		}
 		window_book_set_fade(cutoff, height, normal[0]);
+		if (book_fog_tracks_scene()) {
+			float pos[3];
+			memcpy(pos, G(player + 0x8c), sizeof pos);
+			window_book_set_fog_camera(camera, normal, pos);
+		}
 		if (arena && locked && targeting) book_orbit_angle(player, target, normal[1]);
 		if (arena && locked) window_book_target(target, camera, normal[1], normal[0]);
 		owner = 0;
@@ -207,6 +213,7 @@ void recomp_ihook_sh_view(Cpu *c, int reg) {
     window_book_set_fade(fade ? depth - .1f : 0, pos[1]-feet[1], rotation[0]);
     if (locked && targeting) book_orbit_angle(player, target, rotation[1]);
     if (locked) window_book_target(target, pos, rotation[1], rotation[0]);
+    if (book_fog_tracks_scene()) window_book_set_fog_camera(pos, rotation, feet);
     memcpy(G(view + 4), pos, sizeof pos);
 	memcpy(G(view + 0x94), pos, sizeof pos);
 	memcpy(G(view + 0x1c), rotation, sizeof rotation);

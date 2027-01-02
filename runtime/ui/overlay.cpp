@@ -115,7 +115,7 @@ static bool g_has_window;      /* overlay_init was given a real SDL_Window: the 
 /* written by the window thread, read by the game thread (display.c's pause, window.c's audio): atomic,
  * like every other flag that crosses those threads (rscale_req, osd_level_v). g_paused: Game > Pause
  * in the menu bar -- the game held (display.c, as for the menu) with nothing but a banner on screen */
-static bool hud_editing;
+static bool hud_editing, fog_editing, fog_preview_used;
 static std::atomic<bool> g_open, g_want_quit, g_want_capture, g_paused;
 static std::atomic<bool> g_intro;                 /* the touch card is up (the game paused under it) */
 static void intro_end(void); static void build_intro(void);
@@ -489,15 +489,14 @@ static void slider_row(const char *id, float *v, float lo, float hi, const char 
 	ImGui::SliderFloat(id, v, lo, hi, fmt, fl);
 }
 #include "../gfx/book_display.h"
+#include "../gfx/book_fog_gpu.h"
 static bool book_switch(const char *key, const char *label, const char *help) {
 	ui::row(label, help);
 	bool on = settings_int(key, 0) != 0;
 	if (ui::toggle(key, &on)) { settings_set_int(key, on); settings_save(); }
 	return on;
 }
-static void book_slider(int i) {
-	const BookControl &opt = book_controls[i];
-	ui::row(opt.label);
+static void book_slider_control(const BookControl &opt) {
 	float value = (float)settings_float(opt.key, opt.initial);
 	ImGui::PushID(opt.key);
 	ImGui::SetNextItemWidth(-FLT_MIN);
@@ -505,6 +504,62 @@ static void book_slider(int i) {
 		settings_set_float(opt.key, value);
 	if (ImGui::IsItemDeactivatedAfterEdit()) settings_save();
 	ImGui::PopID();
+}
+static void book_slider(const BookControl &opt) {
+	ui::row(opt.label);
+	book_slider_control(opt);
+}
+static void book_slider(int i) { book_slider(book_display_controls[i]); }
+
+static void book_fog_controls_panel() {
+	bool on = settings_int(BOOK_FOG_ENABLED, 0) != 0;
+	if (ImGui::Checkbox("Enable custom fog", &on)) {
+		settings_set_int(BOOK_FOG_ENABLED, on);
+		settings_save();
+	}
+	ImGui::BeginDisabled(!on);
+	for (const BookControl &opt : book_fog_controls) {
+		ImGui::TextUnformatted(opt.label);
+		book_slider_control(opt);
+	}
+	if (ImGui::Button("Reset fog settings")) {
+		for (const BookControl &opt : book_fog_controls) settings_set_float(opt.key, opt.initial);
+		settings_save();
+	}
+	ImGui::EndDisabled();
+}
+
+static void book_fog_preview_panel(float max_height) {
+	ImGui::TextUnformatted("Live preview");
+	if (SDL_GPUTexture *image = book_fog_preview_texture()) {
+		const float aspect = window_book_vertical_projection() * (960.f / 544.f);
+		const float width = ImMin(ImGui::GetContentRegionAvail().x, ImMax(1.f, max_height) * aspect);
+		ImGui::Image((ImTextureID)(intptr_t)image, ImVec2(width, width / aspect));
+		fog_preview_used = true;
+	} else {
+		ui::muted_wrapped("Enter a zone to preview fog here.");
+	}
+}
+
+static void book_fog_editor() {
+	if (ImGui::Button("Back to Display")) fog_editing = false;
+	const ImVec2 room = ImGui::GetContentRegionAvail();
+	const float em = ImGui::GetFontSize(), gap = ImGui::GetStyle().ItemSpacing.x;
+	if (room.x >= 32 * em) {
+		const float controls = room.x * 0.42f;
+		ImGui::BeginChild("fog controls", ImVec2(controls, 0));
+		book_fog_controls_panel();
+		ImGui::EndChild();
+		ImGui::SameLine(0, gap);
+		ImGui::BeginChild("fog picture", ImVec2(room.x - controls - gap, 0));
+		book_fog_preview_panel(room.y - ImGui::GetTextLineHeightWithSpacing());
+		ImGui::EndChild();
+	} else {
+		book_fog_preview_panel(room.y * 0.35f);
+		ImGui::BeginChild("fog controls");
+		book_fog_controls_panel();
+		ImGui::EndChild();
+	}
 }
 static void book_display_options() {
 	bool crt = book_switch("book_crt", "CRT television", "Add a curved screen, soft glow and horizontal scanlines.");
@@ -523,7 +578,7 @@ static void book_display_options() {
 	if (crt || toon) {
 		ui::row("Display effects", "Restore the sliders and turn off the rolling band.");
 		if (ImGui::Button("Reset effects")) {
-			for (const BookControl &opt : book_controls) settings_set_float(opt.key, opt.initial);
+			for (const BookControl &opt : book_display_controls) settings_set_float(opt.key, opt.initial);
 			settings_set_int("book_rolling", 0);
 			settings_save();
 		}
@@ -636,6 +691,10 @@ static void hud_editor() {
 static void page_display(void) {
 	if (!ui::rows_begin("display")) return;
 	if (is_book_of_memories()) {
+		if (book_fog_supported()) {
+			ui::row("Custom fog");
+			if (ImGui::Button("Tune fog...")) fog_editing = true;
+		}
 		ui::row("Output resolution", "Start fullscreen at your display resolution, or choose a custom window size.");
 		int mode = window_get_book_display();
 		if (book_display_picker(mode)) choose_book_output(mode);
@@ -1035,7 +1094,10 @@ static void build_ui(void) {
 		int i = order[k]; bool on = g_section == i;
 		ImVec2 p = ImGui::GetCursorScreenPos(); float h = ImGui::GetFrameHeight() * 1.15f, w = ImGui::GetContentRegionAvail().x;
 		ImGui::PushID(i);
-		if (ImGui::InvisibleButton("sec", ImVec2(w, h))) g_section = i;
+		if (ImGui::InvisibleButton("sec", ImVec2(w, h))) {
+			g_section = i;
+			if (i == TAB_DISPLAY) fog_editing = false;
+		}
 		bool focused = ImGui::IsItemFocused(), hov = ImGui::IsItemHovered() || focused;
 		ImDrawList *dl = ImGui::GetWindowDrawList();
 		const ImVec2 end(p.x + w, p.y + h);
@@ -1054,15 +1116,17 @@ static void build_ui(void) {
 	ImGui::EndChild();
 	ImGui::SameLine(0, em * 0.8f);
 	/* the page */
+	const bool fog_page = g_section == TAB_DISPLAY && fog_editing && book && book_fog_supported();
 	ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::bg);
-	ImGui::BeginChild("page", ImVec2(0, -foot), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+	ImGui::BeginChild(fog_page ? "fog page" : "page", ImVec2(0, -foot), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
 	ImGui::PopStyleColor();
-	ui::heading(g_tab_names[g_section], em * 1.25f);
-	ImGui::TextDisabled("%s", g_tab_blurbs[g_section]);
+	ui::heading(fog_page ? "Custom fog" : g_tab_names[g_section], em * 1.25f);
+	if (!fog_page) ImGui::TextDisabled("%s", g_tab_blurbs[g_section]);
 	if (focus_page) { ImGui::SetKeyboardFocusHere(); focus_page = false; }   /* (the page's first control) */
 	ImGui::Dummy(ImVec2(0, em * 0.2f));
 	static void (*const pages[TAB_N])(void) = {page_display, page_performance, page_game, page_controls, page_help};
-	pages[g_section]();
+	if (fog_page) book_fog_editor();
+	else pages[g_section]();
 	ImGui::EndChild();
 	/* the foot */
 	ImGui::Dummy(ImVec2(0, em * 0.15f));
@@ -1815,10 +1879,12 @@ static bool render_frame(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, uint
         if (bottom < io.DisplaySize.y) dl->AddRectFilled(ImVec2(0,bottom), io.DisplaySize, shade);
     }
 	g_mouse_captured = io.WantCaptureMouse;   /* (computed by NewFrame from where the pointer was: the bar, a menu, the tab) */
+	fog_preview_used = false;
 	build();
 	ImGui::Render();
 	ImDrawData *dd = ImGui::GetDrawData();
 	if (g_skip_draw || dd->DisplaySize.x <= 0 || dd->DisplaySize.y <= 0 || dd->TotalVtxCount == 0) return false;
+	if (fog_preview_used) book_fog_render_preview(cmd);
 	/* RECOMP_OVERLAY_DEBUG=1: what ImGui handed the backend this frame -- per draw command, the vertices it
 	 * indexes: their position box, how many are not finite, the first one's colour (a verification aid
 	 * for the headless dump, where the picture can't be watched being drawn) */
@@ -2239,6 +2305,14 @@ static void forced_frame(SDL_GPUDevice *device, SDL_GPUTexture *target, uint32_t
 void overlay_render_forced(SDL_GPUDevice *device, SDL_GPUTexture *target, uint32_t w, uint32_t h, const char *ui) {
 	if (!g_ctx || !device) return;
 	g_nmarks = 0; g_rear[2] = 0; g_nosd = 0;
+	if (ui && !strcmp(ui, "fog-preview")) {
+		const bool was_editing = fog_editing;
+		g_select_tab = TAB_DISPLAY;
+		fog_editing = true;
+		for (int i = 0; i < 3; i++) forced_frame(device, target, w, h, i == 2, build_ui);
+		fog_editing = was_editing;
+		return;
+	}
 	if (ui && !strcmp(ui,"hud-editor")) {
 		hud_edit_begin();
 		for (int i=0;i<3;i++) forced_frame(device,target,w,h,i==2,build_ui);

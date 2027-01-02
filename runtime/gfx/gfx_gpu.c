@@ -32,6 +32,7 @@
 #include "metrics.h"
 #include "settings.h"
 #include "book_layout.h"
+#include "book_fog_gpu.h"
 #include "ssao.h"
 #include "book_vr.h"
 #ifdef _WIN32
@@ -3079,6 +3080,35 @@ static const SsaoCamera *ao_camera(void) {   /* the scene's world camera: the mo
 		ao_cand[k].cam.p00, ao_cand[k].cam.p11, ao_cand[k].cam.p22, ao_cand[k].cam.p32, ao_cand[k].cam.zoff, ao_cand[k].cam.zscale);
 	return &ao_cand[best].cam;
 }
+
+/* Book of Memories' full-size lit HDR scene. It loads the world depth from
+ * the geometry pass, and finishes before the final composite and the HUD. */
+static BookFogCamera fog_camera;
+static int fog_scene;
+static float fog_depth_limit, fog_depth_numerator;
+
+static void book_fog_note_depth(const GfxDraw *draw) {
+    if (!draw->vuniforms || !draw->viewport_set || draw->viewport_disabled ||
+        draw->depth_func != 3 || !draw->depth_write || draw->vp_zscale <= 0 ||
+        draw->vp_xscale != 480.0f || draw->vp_yscale != -272.0f) return;
+
+    // The room's vertex uniforms start with a row-major model-view-projection
+    // matrix. Its third row is k times the fourth, with near-plane bias.
+    float z[4], w[4];
+    memcpy(z, G(draw->vuniforms + 8 * sizeof(float)), sizeof z);
+    memcpy(w, G(draw->vuniforms + 12 * sizeof(float)), sizeof w);
+    float length = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+    if (!(length > 0.01f && length < 10000.0f)) return;
+    float k = (z[0] * w[0] + z[1] * w[1] + z[2] * w[2]) / length;
+    if (!(k >= 0.999f && k <= 1.02f)) return;
+    for (int i = 0; i < 3; i++) {
+        if (!(fabsf(z[i] - k * w[i]) < 0.0001f)) return;
+    }
+    float bias = k * w[3] - z[3];
+    if (!(bias > 0.02f && bias < 2.0f)) return;
+    fog_depth_limit = draw->vp_zoff + k * draw->vp_zscale;
+    fog_depth_numerator = bias * draw->vp_zscale;
+}
 /* ---- motion vectors (RECOMP_MV=1; notes/motion-vectors.md, branch motion-vectors). The main 3D scene's opaque draws
  * that write depth are drawn a second time after each flush's own passes, into an RG16F target beside the scene's colour
  * target, depth-tested against the depth the scene left ("or equal", in the scene's own direction; no write): only the
@@ -3548,6 +3578,7 @@ void gfx_gpu_frame_queued(void) {
 }
 void gfx_gpu_begin_scene(const GfxTarget *t) {
 	scene_open = 1; scene_thread = pthread_self();
+	fog_scene = 0;
 	gfx_soft_use_interp();   /* the CPU fallback and check reference run the real shaders */
 	render_scale_init();
 	/* a requested render scale (F2) applies here, between scenes: present comes from the display
@@ -3629,6 +3660,12 @@ void gfx_gpu_begin_scene(const GfxTarget *t) {
 	if (scene_entry == &scratch_entry && !scene_depth_entry) { scene_entry = 0; scene_soft = 1; gfx_soft_begin_scene(t); }   /* a depth-only scene is its depth texture */
 	ao_draws = ao_ncand = 0;
 	ao_scene = ao_spec_ok() && scene_entry && scene_entry != &scratch_entry && scene_depth_entry && (t->format & ~0x3000u) == ao_spec.fmt && ssao_enabled();   /* (ambient occlusion, above) */
+	fog_depth_numerator = 0.0f;
+	fog_scene = t->width == 960 && t->height == 544 && (t->format & ~0x3000u) == 0x41200000u &&
+	    t->ds_force_load && scene_depth_entry && scene_entry && scene_entry->kind == TK_F16 &&
+	    TSX(scene_entry, scene_entry->width) == TSX(scene_depth_entry, scene_depth_entry->w) &&
+	    TSY(scene_entry, scene_entry->height) == TSY(scene_depth_entry, scene_depth_entry->h) &&
+	    book_fog_tracks_scene() && window_book_fog_camera(&fog_camera);
 	mv_scene = mv_on() && scene_depth_entry && mv_is_main(t, scene_entry);   /* (motion vectors, above) */
 	if (mv_scene_log()) {
 		static uint64_t f = ~0ull; if (f != mv_qframe) { f = mv_qframe; mv_scene_no = 0; }
@@ -3966,6 +4003,16 @@ void gfx_gpu_end_scene(void) {
 	if (scene_soft) { gfx_soft_end_scene(); scene_soft = 0; }
 	if (gpu()) {
 		batch_flush("end of scene");
+		if (fog_scene && fog_depth_numerator > 0 &&
+		    book_fog_apply(gpu(), scene_entry->color, kind_format(scene_entry->kind),
+		                   scene_depth_entry->tex, TSX(scene_entry, scene_entry->width),
+		                   TSY(scene_entry, scene_entry->height), fog_depth_limit,
+		                   fog_depth_numerator, &fog_camera, vr_scene_offset)) {
+			scene_entry->gpu_dirty = 1;
+			scene_entry->gen = ++write_clock;
+			box_all(scene_entry);
+		}
+		fog_scene = 0;
 		if (scene_depth_entry && scene_target.depth && scene_target.ds_force_store && scene_depth_entry->gpu_newer) scene_depth_entry->stored_ok = 0;   /* stored: tex is the surface (DepthEntry.stored) */
 		scene_ds_memory = 0;
 		const SsaoCamera *cam = ao_scene && ao_draws >= 30 && scene_entry && scene_depth_entry && scene_depth_entry->tex ? ao_camera() : 0;
@@ -6388,6 +6435,7 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	if (!gpu() || !scene_entry) { if (!gpu() || scene_soft) gfx_soft_draw(d); return; }   /* (no target and no software scene: nothing begun to draw into -- dropped) */
 	disp_note(DISP_DRAWS);
 	if (ao_scene) ao_note_draw(d);   /* the main scene's camera, for its ambient occlusion */
+	if (fog_scene && fog_depth_numerator == 0.0f) book_fog_note_depth(d);
 	if (d->clip_mode == 0x40000000u) return;   /* SCE_GXM_REGION_CLIP_ALL: nothing drawn (gfx_soft.c's record_tri agrees); scene_first_draw untouched so the next real draw still clears if it's the scene's first */
 	/* SCE_GXM_PRIMITIVE_POINTS: point sprites, expanded to quads on the CPU by gfx_soft.c's
 	 * render_points_interp (the pipelines here are triangle lists; a few dozen sprites per prompt).
